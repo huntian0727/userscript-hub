@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.11.0
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量时间快捷切换、用量日志默认查询、访问与文件策略命中日志增强筛选（含策略/操作/客户端类型与用户设备反查）、常用入口和侧栏管理。
+// @version      0.12.0
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量时间快捷切换、用量日志默认查询、访问与文件策略命中日志增强筛选（含策略/操作/客户端类型与用户设备反查）、常用入口、侧栏管理与 GitHub 定时自动同步。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @updateURL    https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
 // @downloadURL  https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.user.js
@@ -26,6 +26,9 @@
     const menuFilterKey = 'sidebarFilteringEnabled';
     const connectionKey = 'githubConnection';
     const baselineKey = 'githubSyncBaseline';
+    const autoSyncConfigKey = 'githubAutoSyncConfig';
+    const autoSyncStateKey = 'githubAutoSyncState';
+    const autoSyncLockKey = 'githubAutoSyncLock';
     const hitLogPageSizeKey = 'hitLogPageSize';
     const hitLogFetchSettingsKey = 'hitLogFetchSettings';
     const defaultGitHubRepo = 'huntian0727/personal-sync';
@@ -3524,6 +3527,31 @@
             .github-form a { color: var(--link); }
             .github-help { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
             .conflict-actions { margin-top: 10px; }
+            .auto-sync-panel {
+                margin-top: 12px; padding-top: 12px;
+                border-top: 1px dashed var(--line);
+            }
+            .auto-sync-row { margin-bottom: 8px; }
+            .auto-sync-detail[data-tone="conflict"] { color: #c46800; }
+            .auto-sync-detail[data-tone="error"] { color: #d83931; }
+            .auto-sync-options {
+                display: flex; flex-direction: column; gap: 8px;
+                padding: 8px 10px; border-radius: 8px; background: var(--subtle);
+                font-size: 13px;
+            }
+            .auto-sync-interval-row {
+                display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            }
+            .auto-sync-interval-row label { margin: 0; color: var(--muted); }
+            .auto-sync-interval-row select {
+                padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px;
+                background: var(--surface); color: inherit; font: inherit; cursor: pointer;
+            }
+            .auto-sync-check {
+                display: inline-flex; align-items: center; gap: 7px; margin: 0;
+                cursor: pointer; color: var(--text); user-select: none;
+            }
+            .auto-sync-check input { flex: none; margin: 0; width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
             @media (max-width: 370px) {
                 .panel-head, .panel-body { padding-inline: 11px; }
             }
@@ -3593,6 +3621,32 @@
                                     <p class="connection-detail"></p>
                                 </div>
                                 <button class="sync-now primary" type="button">立即同步</button>
+                            </div>
+                            <div class="auto-sync-panel" hidden>
+                                <div class="setting-row auto-sync-row">
+                                    <div>
+                                        <strong id="auto-sync-label">定时自动同步</strong>
+                                        <p class="setting-detail auto-sync-detail" id="auto-sync-detail"></p>
+                                    </div>
+                                    <button type="button" class="filter-switch auto-sync-switch" role="switch" aria-checked="false"
+                                        aria-labelledby="auto-sync-label" aria-describedby="auto-sync-detail"></button>
+                                </div>
+                                <div class="auto-sync-options" hidden>
+                                    <div class="auto-sync-interval-row">
+                                        <label for="auto-sync-interval">同步间隔</label>
+                                        <select id="auto-sync-interval" class="auto-sync-interval">
+                                            <option value="15">每 15 分钟</option>
+                                            <option value="30">每 30 分钟</option>
+                                            <option value="60">每 1 小时</option>
+                                            <option value="360">每 6 小时</option>
+                                            <option value="1440">每 24 小时</option>
+                                        </select>
+                                    </div>
+                                    <label class="auto-sync-check">
+                                        <input type="checkbox" class="auto-sync-push-change">
+                                        <span>本地修改收藏/侧栏后自动推送（8 秒防抖）</span>
+                                    </label>
+                                </div>
                             </div>
                             <details class="github-settings">
                                 <summary>连接设置</summary>
@@ -3744,6 +3798,7 @@
             y: maxTop ? widget.offsetTop / maxTop : (position?.y ?? 0),
         };
         GM_setValue(positionKey, position);
+        scheduleChangeAutoSync();
     }
 
     toggle.addEventListener('pointerdown', event => {
@@ -3817,6 +3872,7 @@
         GM_setValue(storageKey, favorites);
         render();
         status.textContent = message;
+        scheduleChangeAutoSync();
     }
 
     function changePosition(path, step) {
@@ -4034,11 +4090,13 @@
         GM_setValue(menuFilterKey, !menuFilteringIsEnabled());
         status.textContent = '';
         refreshSidebar();
+        scheduleChangeAutoSync();
     });
     root.querySelector('.cancel-menus').addEventListener('click', () => finishMenuEditing());
     root.querySelector('.save-menus').addEventListener('click', () => {
         GM_setValue(menuKey, [...selectedMenus()]);
         finishMenuEditing('左侧菜单设置已保存');
+        scheduleChangeAutoSync();
     });
     resetMenus.addEventListener('click', () => {
         for (const key of selectedMenus()) menuChanges.set(key, false);
@@ -4055,8 +4113,90 @@
     const conflictActions = root.querySelector('.conflict-actions');
     const useRemote = root.querySelector('.use-remote');
     const backupFile = root.querySelector('.backup-file');
+    const autoSyncPanel = root.querySelector('.auto-sync-panel');
+    const autoSyncSwitch = root.querySelector('.auto-sync-switch');
+    const autoSyncDetail = root.querySelector('.auto-sync-detail');
+    const autoSyncOptions = root.querySelector('.auto-sync-options');
+    const autoSyncInterval = root.querySelector('.auto-sync-interval');
+    const autoSyncPushChange = root.querySelector('.auto-sync-push-change');
+    const autoSyncIntervals = [15, 30, 60, 360, 1440];
+    const defaultAutoSyncConfig = { enabled: false, intervalMinutes: 30, pushOnChange: true };
+    const autoSyncTabId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let githubBusy = false;
     let pendingConflict = null;
+    let changeSyncTimer = 0;
+
+    function readAutoSyncConfig() {
+        const raw = GM_getValue(autoSyncConfigKey, defaultAutoSyncConfig);
+        const src = raw && typeof raw === 'object' ? raw : {};
+        const interval = Number(src.intervalMinutes);
+        return {
+            enabled: Boolean(src.enabled),
+            intervalMinutes: autoSyncIntervals.includes(interval) ? interval : defaultAutoSyncConfig.intervalMinutes,
+            pushOnChange: src.pushOnChange !== false,
+        };
+    }
+
+    function saveAutoSyncConfig(patch) {
+        const next = { ...readAutoSyncConfig(), ...patch };
+        GM_setValue(autoSyncConfigKey, next);
+        updateGitHubControls();
+        placePanel();
+        return next;
+    }
+
+    function readAutoSyncState() {
+        const raw = GM_getValue(autoSyncStateKey, null);
+        return raw && typeof raw === 'object' ? raw : {};
+    }
+
+    function recordSyncState(lastStatus, lastResult) {
+        GM_setValue(autoSyncStateKey, {
+            lastSyncAt: Date.now(),
+            lastStatus,
+            lastResult,
+        });
+        updateGitHubControls();
+    }
+
+    function formatSyncClock(timestamp) {
+        const ms = Number(timestamp);
+        if (!Number.isFinite(ms) || ms <= 0) return '';
+        const d = new Date(ms);
+        const now = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+            return time;
+        }
+        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+    }
+
+    function tryAcquireSyncLock(ttlMs = 30000) {
+        const now = Date.now();
+        const lock = GM_getValue(autoSyncLockKey, null);
+        if (lock && lock.owner !== autoSyncTabId && Number(lock.expiresAt) > now) return false;
+        GM_setValue(autoSyncLockKey, { owner: autoSyncTabId, expiresAt: now + ttlMs });
+        return true;
+    }
+
+    function releaseSyncLock() {
+        const lock = GM_getValue(autoSyncLockKey, null);
+        if (lock?.owner === autoSyncTabId) GM_setValue(autoSyncLockKey, null);
+    }
+
+    function scheduleChangeAutoSync() {
+        if (changeSyncTimer) {
+            clearTimeout(changeSyncTimer);
+            changeSyncTimer = 0;
+        }
+        const config = readAutoSyncConfig();
+        if (!config.enabled || !config.pushOnChange || !currentConnection()) return;
+        changeSyncTimer = window.setTimeout(() => {
+            changeSyncTimer = 0;
+            void maybeRunAutoSync('change');
+        }, 8000);
+    }
 
     function validPosition(value) {
         return [value?.x, value?.y].every(axis => Number.isFinite(axis) && axis >= 0 && axis <= 1);
@@ -4239,10 +4379,10 @@
         conflictActions.hidden = true;
     }
 
-    function resetBackupSettings() {
+    function resetBackupSettings(preserveConflict = false) {
         const connection = currentConnection();
         tokenInput.value = '';
-        clearConflict();
+        if (!preserveConflict) clearConflict();
         repoInput.value = connection?.repo ?? defaultGitHubRepo;
         githubSettings.open = false;
         updateGitHubControls();
@@ -4259,65 +4399,114 @@
         for (const button of conflictActions.querySelectorAll('button')) button.disabled = githubBusy;
         syncNow.textContent = connection ? '立即同步' : '连接仓库';
         syncNow.disabled = githubBusy || Boolean(connection && edited);
+
+        const config = readAutoSyncConfig();
+        const state = readAutoSyncState();
+        autoSyncPanel.hidden = !connection;
+        autoSyncSwitch.setAttribute('aria-checked', String(config.enabled));
+        autoSyncOptions.hidden = !config.enabled;
+        autoSyncInterval.value = String(config.intervalMinutes);
+        autoSyncPushChange.checked = config.pushOnChange;
+        if (!config.enabled) {
+            autoSyncDetail.textContent = state.lastSyncAt
+                ? `已关闭 · 上次同步 ${formatSyncClock(state.lastSyncAt)}`
+                : '已关闭，开启后将按周期自动同步';
+            autoSyncDetail.dataset.tone = '';
+        } else if (state.lastSyncAt) {
+            autoSyncDetail.textContent = `上次同步：${formatSyncClock(state.lastSyncAt)} · ${state.lastResult || '已完成'}`;
+            autoSyncDetail.dataset.tone = state.lastStatus || '';
+        } else {
+            const label = config.intervalMinutes >= 60 ? `${config.intervalMinutes / 60} 小时` : `${config.intervalMinutes} 分钟`;
+            autoSyncDetail.textContent = `已启用 · 每 ${label}检查一次`;
+            autoSyncDetail.dataset.tone = '';
+        }
     }
 
-    async function runGitHub(operation) {
+    async function runGitHub(operation, { silent = false } = {}) {
         if (githubBusy) return;
         githubBusy = true;
-        status.textContent = '正在连接 GitHub…';
+        if (!silent) status.textContent = '正在连接 GitHub…';
         updateGitHubControls();
         try {
             await operation();
         } catch (error) {
-            status.textContent = error instanceof Error ? error.message : 'GitHub 请求失败。';
+            const message = error instanceof Error ? error.message : 'GitHub 请求失败。';
+            recordSyncState('error', message);
+            if (!silent || (!panel.hidden && !backupView.hidden)) status.textContent = message;
         } finally {
             githubBusy = false;
             updateGitHubControls();
         }
     }
 
-    async function syncWithGitHub(choice) {
+    async function syncWithGitHub(choice, { silent = false } = {}) {
         if (githubBusy) return;
         const conflict = pendingConflict;
-        clearConflict();
+        if (!silent) clearConflict();
         const connection = currentConnection();
         if (!connection) {
-            status.textContent = '请先保存 GitHub 仓库连接。';
+            if (!silent) status.textContent = '请先保存 GitHub 仓库连接。';
             return;
         }
-        await runGitHub(async () => {
-            const { branch, scope } = await verifyRepository(connection);
-            const baseline = GM_getValue(baselineKey, null);
-            let remote = await loadRemoteBackup(connection, branch, githubFile);
-            if (!remote && !(baseline?.scope === scope && baseline.path === githubFile)) {
-                remote = await loadRemoteBackup(connection, branch, legacyGitHubFile);
-            }
-            const saved = currentConnection();
-            if (saved?.repo !== connection.repo || saved.token !== connection.token) {
-                throw new Error('GitHub 连接已在其他标签页更改，请重新同步。');
-            }
-            const local = snapshot();
-            const localJson = JSON.stringify(local);
-            let action = getSyncAction(localJson, remote, scope);
-            const path = remote?.path ?? githubFile;
-            if (choice && conflict?.scope === scope && conflict.path === path &&
-                conflict.sha === (remote?.sha ?? null) && conflict.localJson === localJson) {
-                action = choice;
-            }
-            if (action === 'review') {
-                pendingConflict = { localJson, scope, path, sha: remote?.sha ?? null };
-                useRemote.hidden = !remote;
-                conflictActions.hidden = false;
-                status.textContent = remote
-                    ? '本机和仓库的配置不同，请选择保留哪一份。'
-                    : '仓库中的配置文件已移除。可以选择上传本机配置，重新创建文件。';
-                return;
-            }
-            if (action === 'pull') applyBackup(remote.value);
-            if (action === 'push') await uploadBackup(connection, branch, local, remote);
-            GM_setValue(baselineKey, { scope, path, json: action === 'pull' ? remote.json : localJson });
-            status.textContent = { pull: '已应用仓库配置。', push: '已备份到 GitHub。', same: '本机与 GitHub 配置一致。' }[action];
-        });
+        if (silent) {
+            if (document.visibilityState !== 'visible' || pendingConflict) return;
+            if (!tryAcquireSyncLock(30000)) return;
+        }
+        try {
+            await runGitHub(async () => {
+                const { branch, scope } = await verifyRepository(connection);
+                const baseline = GM_getValue(baselineKey, null);
+                let remote = await loadRemoteBackup(connection, branch, githubFile);
+                if (!remote && !(baseline?.scope === scope && baseline.path === githubFile)) {
+                    remote = await loadRemoteBackup(connection, branch, legacyGitHubFile);
+                }
+                const saved = currentConnection();
+                if (saved?.repo !== connection.repo || saved.token !== connection.token) {
+                    throw new Error('GitHub 连接已在其他标签页更改，请重新同步。');
+                }
+                const local = snapshot();
+                const localJson = JSON.stringify(local);
+                let action = getSyncAction(localJson, remote, scope);
+                const path = remote?.path ?? githubFile;
+                if (choice && conflict?.scope === scope && conflict.path === path &&
+                    conflict.sha === (remote?.sha ?? null) && conflict.localJson === localJson) {
+                    action = choice;
+                }
+                if (action === 'review') {
+                    pendingConflict = { localJson, scope, path, sha: remote?.sha ?? null };
+                    useRemote.hidden = !remote;
+                    conflictActions.hidden = false;
+                    const conflictMsg = remote
+                        ? '本机和仓库的配置不同，请选择保留哪一份。'
+                        : '仓库中的配置文件已移除。可以选择上传本机配置，重新创建文件。';
+                    recordSyncState('conflict', '存在配置冲突，需手动选择');
+                    if (!silent || (!panel.hidden && !backupView.hidden)) status.textContent = conflictMsg;
+                    return;
+                }
+                if (action === 'pull') applyBackup(remote.value);
+                if (action === 'push') await uploadBackup(connection, branch, local, remote);
+                GM_setValue(baselineKey, { scope, path, json: action === 'pull' ? remote.json : localJson });
+                const resultText = { pull: '已应用仓库配置', push: '已备份到 GitHub', same: '配置一致' }[action];
+                recordSyncState('ok', resultText);
+                if (!silent || (!panel.hidden && !backupView.hidden)) {
+                    status.textContent = { pull: '已应用仓库配置。', push: '已备份到 GitHub。', same: '本机与 GitHub 配置一致。' }[action];
+                }
+            }, { silent });
+        } finally {
+            if (silent) releaseSyncLock();
+        }
+    }
+
+    async function maybeRunAutoSync(reason = 'timer') {
+        const config = readAutoSyncConfig();
+        if (!config.enabled || !currentConnection() || githubBusy || pendingConflict) return;
+        if (document.visibilityState !== 'visible') return;
+        if (reason !== 'change') {
+            const state = readAutoSyncState();
+            const intervalMs = config.intervalMinutes * 60 * 1000;
+            if (state.lastSyncAt && Date.now() - Number(state.lastSyncAt) < intervalMs) return;
+        }
+        await syncWithGitHub(undefined, { silent: true });
     }
 
     root.querySelector('.export-backup').addEventListener('click', () => {
@@ -4396,13 +4585,51 @@
     });
     useRemote.addEventListener('click', () => void syncWithGitHub('pull'));
     root.querySelector('.use-local').addEventListener('click', () => void syncWithGitHub('push'));
+    autoSyncSwitch.addEventListener('click', () => {
+        const next = saveAutoSyncConfig({ enabled: !readAutoSyncConfig().enabled });
+        if (next.enabled) {
+            status.textContent = '已开启定时自动同步。';
+            void maybeRunAutoSync('timer');
+        } else {
+            if (changeSyncTimer) {
+                clearTimeout(changeSyncTimer);
+                changeSyncTimer = 0;
+            }
+            status.textContent = '已关闭定时自动同步。';
+        }
+    });
+    autoSyncInterval.addEventListener('change', () => {
+        const minutes = Number(autoSyncInterval.value);
+        if (!autoSyncIntervals.includes(minutes)) return;
+        saveAutoSyncConfig({ intervalMinutes: minutes });
+        status.textContent = `已更新自动同步间隔为每 ${minutes >= 60 ? `${minutes / 60} 小时` : `${minutes} 分钟`}。`;
+        void maybeRunAutoSync('timer');
+    });
+    autoSyncPushChange.addEventListener('change', () => {
+        const enabled = autoSyncPushChange.checked;
+        saveAutoSyncConfig({ pushOnChange: enabled });
+        if (!enabled && changeSyncTimer) {
+            clearTimeout(changeSyncTimer);
+            changeSyncTimer = 0;
+        }
+        status.textContent = enabled ? '已开启本地修改后自动推送。' : '已关闭本地修改后自动推送。';
+    });
+
+    window.setTimeout(() => void maybeRunAutoSync('timer'), 5000);
+    window.setInterval(() => void maybeRunAutoSync('timer'), 60000);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') void maybeRunAutoSync('visibility');
+    });
+    window.addEventListener('online', () => void maybeRunAutoSync('online'));
 
     function selectTab(tab) {
         if (tab.getAttribute('aria-selected') === 'true') return;
         if (draft) closeForm();
         if (menuChanges) finishMenuEditing();
-        if (!backupView.hidden || tab === backupTab) resetBackupSettings();
-        status.textContent = '';
+        if (!backupView.hidden || tab === backupTab) resetBackupSettings(tab === backupTab);
+        status.textContent = tab === backupTab && pendingConflict
+            ? '自动同步检测到配置冲突，请选择保留哪一份。'
+            : '';
         for (const item of tabs) {
             const selected = item === tab;
             item.setAttribute('aria-selected', String(selected));
@@ -4515,5 +4742,14 @@
     });
     GM_addValueChangeListener(menuFilterKey, (_key, _oldValue, _newValue, remote) => {
         if (remote) refreshSidebar();
+    });
+    GM_addValueChangeListener(autoSyncConfigKey, (_key, _oldValue, _newValue, remote) => {
+        if (remote) updateGitHubControls();
+    });
+    GM_addValueChangeListener(autoSyncStateKey, (_key, _oldValue, _newValue, remote) => {
+        if (remote) updateGitHubControls();
+    });
+    GM_addValueChangeListener(connectionKey, (_key, _oldValue, _newValue, remote) => {
+        if (remote) updateGitHubControls();
     });
 })();
