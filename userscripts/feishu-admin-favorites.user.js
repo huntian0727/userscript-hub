@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.12.0
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量时间快捷切换、用量日志默认查询、访问与文件策略命中日志增强筛选（含策略/操作/客户端类型与用户设备反查）、常用入口、侧栏管理与 GitHub 定时自动同步。
+// @version      0.15.1
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、常用入口、侧栏管理、GitHub 自动同步及指定应用的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
+// @match        https://open.feishu.cn/app/cli_ab9a000faf789c00
+// @match        https://open.feishu.cn/app/cli_ab9a000faf789c00/*
 // @updateURL    https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
 // @downloadURL  https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.user.js
 // @run-at       document-idle
@@ -19,6 +21,11 @@
 
 (() => {
     'use strict';
+
+    if (location.origin === 'https://open.feishu.cn') {
+        installVersionRelease();
+        return;
+    }
 
     const storageKey = 'favorites';
     const positionKey = 'launcherPosition';
@@ -69,6 +76,501 @@
     installUsageLogDefaults();
     installHitLogDecisionFilter();
     installDeviceOldDeepLink();
+
+    function installVersionRelease() {
+        const appPath = '/app/cli_ab9a000faf789c00';
+        const versionPath = `${appPath}/version`;
+        const createPath = `${versionPath}/create`;
+        const onTargetApp = () => location.pathname === appPath || location.pathname.startsWith(`${appPath}/`);
+        const panelId = 'feishu-auto-version-release';
+        if (!onTargetApp() || document.getElementById(panelId)) return;
+
+        const settingsKey = `${panelId}:settings:${appPath}`;
+        const legacyEnabledKey = `${panelId}:enabled:${appPath}`;
+        const panelPositionKey = `${panelId}:position:${appPath}`;
+        const runKey = `${panelId}:run:${appPath}`;
+        const tabKey = `${panelId}:tab`;
+        const tabId = sessionStorage.getItem(tabKey) || crypto.randomUUID();
+        sessionStorage.setItem(tabKey, tabId);
+        const stepLabels = { create: '自动创建', save: '自动保存', publish: '自动申请发布' };
+        const stageSteps = { creating: 'create', saving: 'save', submitting: 'publish', confirming: 'publish' };
+        const steps = Object.keys(stepLabels);
+        function readSettings() {
+            const saved = localStorage.getItem(settingsKey);
+            if (saved) return JSON.parse(saved);
+            const legacyEnabled = localStorage.getItem(legacyEnabledKey) === 'true';
+            return { create: legacyEnabled, save: legacyEnabled, publish: legacyEnabled };
+        }
+        const versionPattern = /^\d+\.\d+\.\d+$/;
+        const releaseLabels = ['确认发布', '申请线上发布', '申请上线', '提交发布'];
+        const publishedLabels = ['已发布', '已上线'];
+        const reviewLabels = ['审核中', '审批中', '待审核', '待审批', '待管理员审核', '已提交审核'];
+        const readyLabel = '待申请';
+        const dialogSelector = '[role="dialog"], [role="alertdialog"], dialog[open], .ud__modal, .semi-modal, .arco-modal, .ant-modal';
+        const controlSelector = 'button, a, [role="button"], [role="link"], input[type="submit"], input[type="button"]';
+        const stepTimeout = 30_000;
+        const stageText = {
+            creating: '正在打开创建表单',
+            saving: '已点击保存，等待飞书返回版本详情',
+            submitting: '已点击发布，等待确认或发布结果',
+            confirming: '已提交，等待飞书返回结果',
+        };
+
+        const panel = document.createElement('div');
+        panel.id = panelId;
+        panel.style.cssText = 'position:fixed;left:0;top:0;z-index:9999;width:36px;height:36px;font:13px/1.4 system-ui,sans-serif;touch-action:none;user-select:none';
+        const launcher = document.createElement('button');
+        launcher.type = 'button';
+        launcher.textContent = '版';
+        launcher.setAttribute('aria-label', '版本自动化');
+        launcher.setAttribute('aria-expanded', 'false');
+        launcher.style.cssText = 'display:grid;place-items:center;box-sizing:border-box;width:100%;height:100%;padding:0;border:1px solid #dee0e3;border-radius:10px;background:#fff;color:#1f2329;box-shadow:0 2px 8px #0002;font:600 15px/1 system-ui,sans-serif;cursor:pointer';
+        const menu = document.createElement('div');
+        menu.id = `${panelId}-settings`;
+        menu.hidden = true;
+        menu.setAttribute('role', 'group');
+        menu.setAttribute('aria-label', '版本自动化设置');
+        menu.style.cssText = 'position:absolute;box-sizing:border-box;width:min(164px,calc(100vw - 8px));max-height:calc(100vh - 8px);overflow:auto;padding:6px;border:1px solid #dee0e3;border-radius:9px;background:#fff;color:#1f2329;box-shadow:0 4px 16px #0002';
+        launcher.setAttribute('aria-controls', menu.id);
+        const controls = document.createElement('div');
+        controls.style.cssText = 'display:grid;gap:4px';
+        const buttons = new Map();
+        for (const step of steps) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.step = step;
+            button.style.cssText = 'padding:4px 7px;border:1px solid #dee0e3;border-radius:5px;background:#fff;color:#1f2329;text-align:left;cursor:pointer;font:inherit';
+            controls.append(button);
+            buttons.set(step, button);
+        }
+        const status = document.createElement('div');
+        status.setAttribute('role', 'status');
+        status.style.cssText = 'padding:5px 3px 0;color:#646a73;overflow-wrap:anywhere;font-size:12px';
+        menu.append(controls, status);
+        panel.append(launcher, menu);
+        document.body.append(panel);
+
+        let savedPosition = JSON.parse(localStorage.getItem(panelPositionKey) || 'null');
+        let drag = null;
+        let suppressClick = false;
+
+        function panelBounds() {
+            return {
+                maxLeft: Math.max(0, document.documentElement.clientWidth - panel.offsetWidth),
+                maxTop: Math.max(0, document.documentElement.clientHeight - panel.offsetHeight),
+            };
+        }
+
+        function movePanel(left, top, { maxLeft, maxTop } = panelBounds()) {
+            panel.style.left = `${clamp(left, maxLeft)}px`;
+            panel.style.top = `${clamp(top, maxTop)}px`;
+            placeMenu();
+        }
+
+        function restorePanelPosition() {
+            if (panel.hidden || drag) return;
+            const bounds = panelBounds();
+            const { maxLeft, maxTop } = bounds;
+            movePanel(savedPosition ? maxLeft * savedPosition.x : 24,
+                savedPosition ? maxTop * savedPosition.y : maxTop - 24, bounds);
+        }
+
+        function placeMenu() {
+            if (menu.hidden || panel.hidden) return;
+            const { clientWidth, clientHeight } = document.documentElement;
+            const { left, top, right, bottom } = panel.getBoundingClientRect();
+            const { offsetWidth, offsetHeight } = menu;
+            const gap = 6;
+            let menuLeft = right + gap;
+            let menuTop = top;
+            if (menuLeft + offsetWidth > clientWidth) {
+                menuLeft = left - gap - offsetWidth;
+                if (menuLeft < 0) {
+                    menuLeft = left;
+                    menuTop = clientHeight - bottom >= top ? bottom + gap : top - gap - offsetHeight;
+                }
+            }
+            menu.style.left = `${clamp(menuLeft, clientWidth - offsetWidth) - left}px`;
+            menu.style.top = `${clamp(menuTop, clientHeight - offsetHeight) - top}px`;
+        }
+
+        function setMenuOpen(open) {
+            menu.hidden = !open;
+            launcher.setAttribute('aria-expanded', String(open));
+            placeMenu();
+        }
+
+        function finishDrag(event) {
+            if (drag?.pointerId !== event.pointerId) return;
+            const { moved } = drag;
+            drag = null;
+            if (!moved) return;
+            suppressClick = true;
+            launcher.style.cursor = 'pointer';
+            if (event.type === 'pointerup') {
+                const { maxLeft, maxTop } = panelBounds();
+                savedPosition = {
+                    x: maxLeft ? panel.offsetLeft / maxLeft : (savedPosition?.x ?? 0),
+                    y: maxTop ? panel.offsetTop / maxTop : (savedPosition?.y ?? 1),
+                };
+                localStorage.setItem(panelPositionKey, JSON.stringify(savedPosition));
+            }
+            restorePanelPosition();
+        }
+
+        panel.addEventListener('pointerdown', event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            suppressClick = false;
+            drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+                left: panel.offsetLeft, top: panel.offsetTop, moved: false };
+            const target = event.target.closest('button') ?? panel;
+            target.setPointerCapture(event.pointerId);
+        });
+        panel.addEventListener('pointermove', event => {
+            if (drag?.pointerId !== event.pointerId) return;
+            const dx = event.clientX - drag.x;
+            const dy = event.clientY - drag.y;
+            if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+            drag.moved = true;
+            launcher.style.cursor = 'grabbing';
+            movePanel(drag.left + dx, drag.top + dy);
+        });
+        for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+            panel.addEventListener(eventName, finishDrag);
+        }
+        window.addEventListener('resize', restorePanelPosition);
+        new ResizeObserver(placeMenu).observe(menu);
+        document.addEventListener('pointerdown', event => {
+            if (!menu.hidden && !panel.contains(event.target)) setMenuOpen(false);
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || menu.hidden) return;
+            const focusInside = panel.contains(document.activeElement);
+            setMenuOpen(false);
+            if (focusInside) launcher.focus({ preventScroll: true });
+        });
+
+        function show(message) {
+            const settings = readSettings();
+            for (const [step, button] of buttons) {
+                const active = settings[step] === true;
+                const label = `${stepLabels[step]}：${active ? '开' : '关'}`;
+                if (button.textContent === label) continue;
+                button.textContent = label;
+                button.setAttribute('aria-pressed', String(active));
+                button.style.background = active ? '#eaf0ff' : '#fff';
+                button.style.borderColor = active ? '#3370ff' : '#dee0e3';
+            }
+            const active = steps.some(step => settings[step]);
+            launcher.style.background = active ? '#eaf0ff' : '#fff';
+            launcher.style.borderColor = active ? '#3370ff' : '#dee0e3';
+            launcher.style.color = active ? '#245bdb' : '#1f2329';
+            launcher.title = message ? `版本自动化 · ${message}` : '版本自动化（可拖动）';
+            if (status.textContent !== message) status.textContent = message;
+            status.hidden = !message;
+        }
+
+        const cleanText = value => value.replace(/[\s，,。*：:]/g, '');
+        const content = element => cleanText(element.textContent);
+        function visible(element) {
+            return Boolean(element?.getClientRects().length) && getComputedStyle(element).visibility === 'visible' &&
+                !element.closest('[hidden], [aria-hidden="true"], [inert]');
+        }
+
+        function textElements(root, labels) {
+            const normalizedLabels = labels.map(cleanText);
+            const elements = new Set();
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                if (normalizedLabels.includes(cleanText(node.nodeValue)) && visible(node.parentElement)) elements.add(node.parentElement);
+            }
+            return [...elements];
+        }
+
+        function enabledControl(element) {
+            return visible(element) && !element.closest(':disabled, [aria-disabled="true"], [aria-busy="true"]') &&
+                getComputedStyle(element).pointerEvents !== 'none';
+        }
+
+        function action(root, labels) {
+            const controls = [...root.querySelectorAll(controlSelector)].filter(element =>
+                labels.includes(cleanText(element.value || element.textContent)) && visible(element));
+            if (controls.length) return controls.length === 1 && enabledControl(controls[0]) ? controls[0] : null;
+
+            const clickableText = textElements(root, labels).filter(element => !element.closest(controlSelector) &&
+                enabledControl(element) && getComputedStyle(element).cursor === 'pointer');
+            return clickableText.length === 1 ? clickableText[0] : null;
+        }
+
+        function nearLabel(root, label, find) {
+            for (const element of textElements(root, [label])) {
+                for (let region = element; region && region !== root; region = region.parentElement) {
+                    const match = find(region);
+                    if (match) return match;
+                }
+            }
+            return null;
+        }
+
+        function createVersionAction() {
+            const pendingNotice = '版本发布后，当前修改方可生效';
+            const headerAction = nearLabel(document.body, pendingNotice, region => {
+                if (content(region) !== '版本发布后当前修改方可生效创建版本') return null;
+                return action(region, ['创建版本']);
+            });
+            if (headerAction) return headerAction;
+            if (!textElements(document.body, [pendingNotice]).length) return null;
+
+            // The version list may show the notice without a link in the header.
+            return nearLabel(document.body, '版本管理与发布', region => {
+                if (!textElements(region, ['版本号']).length || !textElements(region, ['版本状态']).length) return null;
+                return action(region, ['创建版本']);
+            });
+        }
+
+        function versionPanel() {
+            return nearLabel(document.body, '版本详情', region => {
+                const text = content(region);
+                return text.includes('应用版本号') && text.includes('更新说明') && text.includes('权限变更') &&
+                    textElements(region, ['返回']).length ? region : null;
+            });
+        }
+
+        function formVersion(details) {
+            if (!details) return null;
+            const field = nearLabel(details.parentElement, '应用版本号', region => {
+                if (!details.contains(region)) return null;
+                const fields = [...region.querySelectorAll('input:not([type]), input[type="text"]')].filter(visible);
+                return fields.length === 1 ? fields[0] : null;
+            });
+            const notes = [...details.querySelectorAll('textarea')].filter(visible);
+            if (!field || notes.length !== 1 || !notes[0].value.trim()) return null;
+            const version = field.value.trim();
+            return versionPattern.test(version) ? version : null;
+        }
+
+        function detailsVersion(details) {
+            if (!details) return null;
+            return nearLabel(details.parentElement, '应用版本号', region =>
+                details.contains(region) && /^应用版本号(\d+\.\d+\.\d+)$/.exec(content(region))?.[1]);
+        }
+
+        function detailStatus(details, labels) {
+            return nearLabel(details.parentElement, '版本详情', region =>
+                details.contains(region) && !content(region).includes('应用版本号') &&
+                textElements(region, labels).length > 0);
+        }
+
+        function getVersionRow(version) {
+            if (location.pathname.replace(/\/$/, '') !== versionPath) return null;
+            return [...document.querySelectorAll('tr, [role="row"]')].find(row =>
+                visible(row) && textElements(row, [version]).length);
+        }
+
+        function dialogsOnPage() {
+            const dialogs = [...document.querySelectorAll(dialogSelector)].filter(visible);
+            return dialogs.filter(element => !dialogs.some(other => other !== element && element.contains(other)));
+        }
+
+        function confirmAction(dialogs) {
+            if (dialogs.length !== 1) return null;
+            const dialog = dialogs[0];
+            return action(dialog, releaseLabels) ||
+                (/确认发布|申请线上发布|申请上线|提交发布|确认上线/.test(content(dialog)) ? action(dialog, ['确认', '确定']) : null);
+        }
+
+        function readRun() {
+            return JSON.parse(localStorage.getItem(runKey) || 'null');
+        }
+
+        function writeRun(run) {
+            localStorage.setItem(runKey, JSON.stringify(run));
+        }
+
+        function advance(run, stage, button, extra = {}, step = stageSteps[stage]) {
+            if (!readSettings()[step] || document.hidden || !onTargetApp() || !enabledControl(button)) return;
+            // Record the click before navigation or a request can start.
+            writeRun({ ...run, ...extra, stage, deadline: Date.now() + stepTimeout });
+            show(stageText[stage]);
+            button.click();
+        }
+
+        function finishRun(run, message, extra = {}) {
+            writeRun({ stage: 'finished', lastVersion: run?.lastVersion, lastSubmittedVersion: run?.lastSubmittedVersion,
+                ...extra, path: location.pathname, message });
+            show(message);
+        }
+
+        function saveForm(path, details, run, autoCreated) {
+            const version = formVersion(details);
+            const save = details && action(details, ['保存']);
+            if (!version || !save) return;
+            if (autoCreated && textElements(document.body, ['当前修改均已发布']).length) {
+                finishRun(run, '当前修改均已发布。可以手动检查创建表单。', { skipSavePath: path });
+                return;
+            }
+            if (version === run.lastVersion) return show(`${version} 已保存，请核对当前版本号`);
+            advance(run, 'saving', save, { version });
+        }
+
+        function checkRelease() {
+            const onApp = onTargetApp();
+            if (panel.hidden === onApp) {
+                panel.hidden = !onApp;
+                panel.style.display = onApp ? 'block' : 'none';
+                if (!onApp) setMenuOpen(false);
+                restorePanelPosition();
+            }
+            if (panel.hidden || document.hidden) return;
+            const settings = readSettings();
+            if (!steps.some(step => settings[step])) return show('');
+
+            const path = location.pathname.replace(/\/$/, '');
+            const run = readRun();
+            const dialogs = dialogsOnPage();
+            const onVersionList = path === versionPath;
+            const onCreatePage = path === createPath;
+            const onDetailsPage = path.startsWith(`${versionPath}/`) && /^\d+$/.test(path.slice(versionPath.length + 1));
+            const details = onCreatePage || onDetailsPage ? versionPanel() : null;
+            const version = onDetailsPage ? detailsVersion(details) : null;
+            const draft = version && detailStatus(details, [readyLabel]);
+
+            if (!run || run.stage === 'finished') {
+                const nextRun = { tabId, lastVersion: run?.lastVersion, lastSubmittedVersion: run?.lastSubmittedVersion };
+                const message = run?.path === location.pathname ? run.message : '';
+                if (run?.skipSavePath && !onCreatePage) finishRun(run, '');
+                if (onCreatePage && settings.save && run?.skipSavePath !== path && !dialogs.length) {
+                    show('等待创建表单就绪');
+                    saveForm(path, details, nextRun, false);
+                } else if (draft && settings.publish && version !== nextRun.lastSubmittedVersion) {
+                    show('等待「申请发布」按钮就绪');
+                    if (!dialogs.length) {
+                        const publish = action(details, releaseLabels);
+                        if (publish) advance(nextRun, 'submitting', publish, { version, detailPath: path });
+                    } else if (run?.pausedPublishPath === path && run.pausedVersion === version) {
+                        const confirm = confirmAction(dialogs);
+                        if (confirm) advance(nextRun, 'confirming', confirm, { version, detailPath: path });
+                    }
+                } else if (settings.create && onVersionList && !dialogs.length) {
+                    show(message || '等待出现待发布的修改');
+                    const entry = createVersionAction();
+                    if (entry) advance(nextRun, 'creating', entry);
+                } else {
+                    show(message || (settings.create && !onVersionList
+                        ? '进入「版本管理与发布」列表页后才会自动创建'
+                        : '等待到达已启用步骤的页面'));
+                }
+                return;
+            }
+            if (run.tabId !== tabId && run.deadline > Date.now()) return show('另一个标签页正在处理发布');
+            if (run.stage === 'stopped') return show(run.message);
+
+            const row = run.version ? getVersionRow(run.version) : null;
+            const sameVersion = Boolean(version && version === run.version);
+            const hasStatus = labels => sameVersion ? detailStatus(details, labels) : Boolean(row && textElements(row, labels).length);
+            const published = hasStatus(publishedLabels);
+            if (published || hasStatus(reviewLabels)) {
+                finishRun(run, `${run.version} ${published ? '已发布' : '已提交，等待审核'}`, {
+                    lastVersion: run.stage === 'saving' ? run.version : run.lastVersion,
+                    lastSubmittedVersion: run.version,
+                });
+                return;
+            }
+
+            if (run.deadline <= Date.now()) {
+                const message = `等待飞书响应超时。请核对版本页，关闭后重新开启相应开关可继续监听。`;
+                writeRun({ ...run, stage: 'stopped', message });
+                return show(message);
+            }
+
+            show(stageText[run.stage]);
+            if (run.stage === 'creating' && onCreatePage && details && !dialogs.length) {
+                if (settings.save) saveForm(path, details, run, true);
+                else finishRun(run, '已打开创建表单，等待手动保存');
+                return;
+            }
+
+            if (run.stage === 'saving' && hasStatus([readyLabel])) {
+                const savedRun = { ...run, lastVersion: run.version };
+                if (!settings.publish) {
+                    finishRun(savedRun, `${run.version} 已保存，待申请发布`);
+                } else if (sameVersion) {
+                    const publish = dialogs.length ? confirmAction(dialogs) : action(details, releaseLabels);
+                    if (publish) advance(savedRun, dialogs.length ? 'confirming' : 'submitting', publish, { detailPath: path });
+                } else if (row && !dialogs.length) {
+                    const link = action(row, [run.version, '查看详情', '版本详情']);
+                    if (link && run.openedRow !== path) advance(savedRun, 'saving', link, { openedRow: path }, 'publish');
+                }
+                return;
+            }
+
+            if (run.stage === 'submitting' && path === run.detailPath && sameVersion) {
+                const confirm = confirmAction(dialogs);
+                if (!confirm) return;
+                if (settings.publish) advance(run, 'confirming', confirm);
+                else finishRun(run, '申请发布已暂停，等待手动确认', { pausedPublishPath: path, pausedVersion: version });
+            }
+        }
+
+        let scheduled = false;
+        function schedule() {
+            if (scheduled) return;
+            scheduled = true;
+            window.setTimeout(async () => {
+                scheduled = false;
+                try {
+                    if (navigator.locks) await navigator.locks.request(runKey, { ifAvailable: true }, lock => {
+                        if (lock) checkRelease();
+                    });
+                    else show('此浏览器无法协调多标签页发布');
+                } catch (error) {
+                    console.error('[飞书自动发布]', error);
+                    show('自动发布遇到错误，请核对版本页');
+                }
+            }, 180);
+        }
+
+        panel.addEventListener('click', async event => {
+            if (suppressClick && event.detail !== 0) return;
+            const button = event.target.closest('button');
+            if (button === launcher) {
+                setMenuOpen(menu.hidden);
+                return;
+            }
+            const step = button?.dataset.step;
+            if (menu.hidden || !steps.includes(step) || !navigator.locks) return;
+            await navigator.locks.request(runKey, {}, () => {
+                const settings = readSettings();
+                settings[step] = !settings[step];
+                localStorage.setItem(settingsKey, JSON.stringify(settings));
+                const run = readRun();
+                if (settings[step] && (run?.stage === 'stopped' || (step === 'save' && run?.skipSavePath))) {
+                    finishRun(run, '');
+                } else show('');
+            });
+            schedule();
+        });
+
+        new MutationObserver(records => {
+            if (records.some(record => !panel.contains(record.target))) schedule();
+        }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+            attributeFilter: ['class', 'style', 'disabled', 'hidden', 'aria-disabled', 'aria-hidden', 'aria-busy'] });
+        window.addEventListener('storage', event => {
+            if ([settingsKey, legacyEnabledKey, runKey, null].includes(event.key)) schedule();
+            if (event.key === panelPositionKey) {
+                savedPosition = JSON.parse(event.newValue || 'null');
+                restorePanelPosition();
+            }
+        });
+        document.addEventListener('visibilitychange', schedule);
+        window.addEventListener('popstate', schedule);
+        window.setInterval(() => {
+            if (steps.some(step => readSettings()[step]) || panel.hidden === onTargetApp()) schedule();
+        }, 1000);
+        show('');
+        restorePanelPosition();
+        schedule();
+    }
 
     function findDatePreset(picker, label) {
         if (!picker.classList.contains('ud__picker-open')) return null;
