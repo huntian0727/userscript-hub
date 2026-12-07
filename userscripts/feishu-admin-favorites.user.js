@@ -1,11 +1,10 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.15.1
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、常用入口、侧栏管理、GitHub 自动同步及指定应用的自动版本发布。
+// @version      0.16.0
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
-// @match        https://open.feishu.cn/app/cli_ab9a000faf789c00
-// @match        https://open.feishu.cn/app/cli_ab9a000faf789c00/*
+// @match        https://open.feishu.cn/app*
 // @updateURL    https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
 // @downloadURL  https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.user.js
 // @run-at       document-idle
@@ -23,7 +22,7 @@
     'use strict';
 
     if (location.origin === 'https://open.feishu.cn') {
-        installVersionRelease();
+        if (location.pathname === '/app' || location.pathname.startsWith('/app/')) installVersionRelease();
         return;
     }
 
@@ -77,17 +76,57 @@
     installHitLogDecisionFilter();
     installDeviceOldDeepLink();
 
+    function releaseAppPath(path) {
+        return /^\/app\/cli_[a-z\d_-]+(?=\/|$)/i.exec(path)?.[0] ?? null;
+    }
+
     function installVersionRelease() {
-        const appPath = '/app/cli_ab9a000faf789c00';
+        const panelId = 'feishu-auto-version-release';
+        if (document.getElementById(panelId)) return;
+
+        const settingsKey = `${panelId}:settings`;
+        const panelPositionKey = `${panelId}:position`;
+
+        function previousAppValue(setting) {
+            const prefix = `${panelId}:${setting}:`;
+            const key = Object.keys(localStorage).find(item => {
+                if (!item.startsWith(prefix)) return false;
+                const path = item.slice(prefix.length);
+                return releaseAppPath(path) === path;
+            });
+            return key ? localStorage.getItem(key) : null;
+        }
+
+        const legacyEnabled = previousAppValue('enabled') === 'true';
+        const previousSettings = previousAppValue('settings');
+        const previousPosition = previousAppValue('position');
+        const readSettings = () => JSON.parse(localStorage.getItem(settingsKey) ?? previousSettings ?? 'null') ??
+            { create: legacyEnabled, save: legacyEnabled, publish: legacyEnabled };
+        const readPosition = () => JSON.parse(localStorage.getItem(panelPositionKey) ?? previousPosition ?? 'null');
+
+        let mountedApp = null;
+        let unmount = null;
+        function updateApp() {
+            const appPath = releaseAppPath(location.pathname);
+            if (appPath === mountedApp) return;
+            unmount?.();
+            mountedApp = appPath;
+            unmount = appPath ? mountVersionRelease(appPath, { panelId, settingsKey, panelPositionKey, readSettings, readPosition }) : null;
+        }
+
+        window.navigation?.addEventListener('currententrychange', updateApp);
+        window.addEventListener('popstate', updateApp);
+        window.setInterval(updateApp, 500);
+        updateApp();
+    }
+
+    function mountVersionRelease(appPath, preferences) {
+        const { panelId, settingsKey, panelPositionKey, readSettings, readPosition } = preferences;
         const versionPath = `${appPath}/version`;
         const createPath = `${versionPath}/create`;
-        const onTargetApp = () => location.pathname === appPath || location.pathname.startsWith(`${appPath}/`);
-        const panelId = 'feishu-auto-version-release';
-        if (!onTargetApp() || document.getElementById(panelId)) return;
-
-        const settingsKey = `${panelId}:settings:${appPath}`;
-        const legacyEnabledKey = `${panelId}:enabled:${appPath}`;
-        const panelPositionKey = `${panelId}:position:${appPath}`;
+        const lifecycle = new AbortController();
+        const { signal } = lifecycle;
+        const onTargetApp = () => !signal.aborted && releaseAppPath(location.pathname) === appPath;
         const runKey = `${panelId}:run:${appPath}`;
         const tabKey = `${panelId}:tab`;
         const tabId = sessionStorage.getItem(tabKey) || crypto.randomUUID();
@@ -95,12 +134,6 @@
         const stepLabels = { create: '自动创建', save: '自动保存', publish: '自动申请发布' };
         const stageSteps = { creating: 'create', saving: 'save', submitting: 'publish', confirming: 'publish' };
         const steps = Object.keys(stepLabels);
-        function readSettings() {
-            const saved = localStorage.getItem(settingsKey);
-            if (saved) return JSON.parse(saved);
-            const legacyEnabled = localStorage.getItem(legacyEnabledKey) === 'true';
-            return { create: legacyEnabled, save: legacyEnabled, publish: legacyEnabled };
-        }
         const versionPattern = /^\d+\.\d+\.\d+$/;
         const releaseLabels = ['确认发布', '申请线上发布', '申请上线', '提交发布'];
         const publishedLabels = ['已发布', '已上线'];
@@ -129,7 +162,7 @@
         menu.id = `${panelId}-settings`;
         menu.hidden = true;
         menu.setAttribute('role', 'group');
-        menu.setAttribute('aria-label', '版本自动化设置');
+        menu.setAttribute('aria-label', '版本自动化设置（所有应用共用）');
         menu.style.cssText = 'position:absolute;box-sizing:border-box;width:min(164px,calc(100vw - 8px));max-height:calc(100vh - 8px);overflow:auto;padding:6px;border:1px solid #dee0e3;border-radius:9px;background:#fff;color:#1f2329;box-shadow:0 4px 16px #0002';
         launcher.setAttribute('aria-controls', menu.id);
         const controls = document.createElement('div');
@@ -150,7 +183,7 @@
         panel.append(launcher, menu);
         document.body.append(panel);
 
-        let savedPosition = JSON.parse(localStorage.getItem(panelPositionKey) || 'null');
+        let savedPosition = readPosition();
         let drag = null;
         let suppressClick = false;
 
@@ -238,17 +271,18 @@
         for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
             panel.addEventListener(eventName, finishDrag);
         }
-        window.addEventListener('resize', restorePanelPosition);
-        new ResizeObserver(placeMenu).observe(menu);
+        window.addEventListener('resize', restorePanelPosition, { signal });
+        const menuResize = new ResizeObserver(placeMenu);
+        menuResize.observe(menu);
         document.addEventListener('pointerdown', event => {
             if (!menu.hidden && !panel.contains(event.target)) setMenuOpen(false);
-        });
+        }, { signal });
         document.addEventListener('keydown', event => {
             if (event.key !== 'Escape' || menu.hidden) return;
             const focusInside = panel.contains(document.activeElement);
             setMenuOpen(false);
             if (focusInside) launcher.focus({ preventScroll: true });
-        });
+        }, { signal });
 
         function show(message) {
             const settings = readSettings();
@@ -265,7 +299,7 @@
             launcher.style.background = active ? '#eaf0ff' : '#fff';
             launcher.style.borderColor = active ? '#3370ff' : '#dee0e3';
             launcher.style.color = active ? '#245bdb' : '#1f2329';
-            launcher.title = message ? `版本自动化 · ${message}` : '版本自动化（可拖动）';
+            launcher.title = message ? `版本自动化 · ${message}` : '版本自动化（所有应用共用，可拖动）';
             if (status.textContent !== message) status.textContent = message;
             status.hidden = !message;
         }
@@ -387,8 +421,21 @@
             localStorage.setItem(runKey, JSON.stringify(run));
         }
 
+        function appPathForLink(link) {
+            return link?.origin === location.origin ? releaseAppPath(link.pathname) : null;
+        }
+
+        function versionViewMatchesApp() {
+            // The previous app's sidebar can still be visible during in-place navigation.
+            const sidebarLinks = [...document.querySelectorAll('a[href*="/app/cli_"]')].filter(link =>
+                visible(link) && content(link) === '版本管理与发布' && appPathForLink(link));
+            return !sidebarLinks.length || sidebarLinks.some(link => appPathForLink(link) === appPath);
+        }
+
         function advance(run, stage, button, extra = {}, step = stageSteps[stage]) {
-            if (!readSettings()[step] || document.hidden || !onTargetApp() || !enabledControl(button)) return;
+            const targetApp = appPathForLink(button.closest('a[href]'));
+            if (!readSettings()[step] || document.hidden || !onTargetApp() || !enabledControl(button) ||
+                (targetApp && targetApp !== appPath)) return;
             // Record the click before navigation or a request can start.
             writeRun({ ...run, ...extra, stage, deadline: Date.now() + stepTimeout });
             show(stageText[stage]);
@@ -414,18 +461,14 @@
         }
 
         function checkRelease() {
-            const onApp = onTargetApp();
-            if (panel.hidden === onApp) {
-                panel.hidden = !onApp;
-                panel.style.display = onApp ? 'block' : 'none';
-                if (!onApp) setMenuOpen(false);
-                restorePanelPosition();
-            }
-            if (panel.hidden || document.hidden) return;
+            if (!onTargetApp() || document.hidden) return;
             const settings = readSettings();
             if (!steps.some(step => settings[step])) return show('');
 
             const path = location.pathname.replace(/\/$/, '');
+            if ((path === versionPath || path.startsWith(`${versionPath}/`)) && !versionViewMatchesApp()) {
+                return show('等待当前应用的版本页面加载');
+            }
             const run = readRun();
             const dialogs = dialogsOnPage();
             const onVersionList = path === versionPath;
@@ -512,12 +555,12 @@
             }
         }
 
-        let scheduled = false;
+        let scheduled = 0;
         function schedule() {
-            if (scheduled) return;
-            scheduled = true;
-            window.setTimeout(async () => {
-                scheduled = false;
+            if (scheduled || !onTargetApp()) return;
+            scheduled = window.setTimeout(async () => {
+                scheduled = 0;
+                if (!onTargetApp()) return;
                 try {
                     if (navigator.locks) await navigator.locks.request(runKey, { ifAvailable: true }, lock => {
                         if (lock) checkRelease();
@@ -531,7 +574,7 @@
         }
 
         panel.addEventListener('click', async event => {
-            if (suppressClick && event.detail !== 0) return;
+            if (!onTargetApp() || (suppressClick && event.detail !== 0)) return;
             const button = event.target.closest('button');
             if (button === launcher) {
                 setMenuOpen(menu.hidden);
@@ -539,7 +582,8 @@
             }
             const step = button?.dataset.step;
             if (menu.hidden || !steps.includes(step) || !navigator.locks) return;
-            await navigator.locks.request(runKey, {}, () => {
+            await navigator.locks.request(runKey, {}, () => navigator.locks.request(settingsKey, {}, () => {
+                if (!onTargetApp()) return;
                 const settings = readSettings();
                 settings[step] = !settings[step];
                 localStorage.setItem(settingsKey, JSON.stringify(settings));
@@ -547,29 +591,38 @@
                 if (settings[step] && (run?.stage === 'stopped' || (step === 'save' && run?.skipSavePath))) {
                     finishRun(run, '');
                 } else show('');
-            });
+            }));
             schedule();
         });
 
-        new MutationObserver(records => {
+        const pageObserver = new MutationObserver(records => {
             if (records.some(record => !panel.contains(record.target))) schedule();
-        }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
-            attributeFilter: ['class', 'style', 'disabled', 'hidden', 'aria-disabled', 'aria-hidden', 'aria-busy'] });
+        });
+        pageObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+            attributeFilter: ['class', 'style', 'href', 'disabled', 'hidden', 'aria-disabled', 'aria-hidden', 'aria-busy'] });
         window.addEventListener('storage', event => {
-            if ([settingsKey, legacyEnabledKey, runKey, null].includes(event.key)) schedule();
-            if (event.key === panelPositionKey) {
-                savedPosition = JSON.parse(event.newValue || 'null');
+            if ([settingsKey, runKey, null].includes(event.key)) schedule();
+            if (event.key === panelPositionKey || event.key === null) {
+                savedPosition = readPosition();
                 restorePanelPosition();
             }
-        });
-        document.addEventListener('visibilitychange', schedule);
-        window.addEventListener('popstate', schedule);
-        window.setInterval(() => {
-            if (steps.some(step => readSettings()[step]) || panel.hidden === onTargetApp()) schedule();
+        }, { signal });
+        document.addEventListener('visibilitychange', schedule, { signal });
+        window.addEventListener('popstate', schedule, { signal });
+        const periodicCheck = window.setInterval(() => {
+            if (steps.some(step => readSettings()[step])) schedule();
         }, 1000);
         show('');
         restorePanelPosition();
         schedule();
+        return () => {
+            lifecycle.abort();
+            window.clearTimeout(scheduled);
+            window.clearInterval(periodicCheck);
+            menuResize.disconnect();
+            pageObserver.disconnect();
+            panel.remove();
+        };
     }
 
     function findDatePreset(picker, label) {
