@@ -36,7 +36,7 @@
     {
       "id": "98tang-115-download",
       "source": "userscripts/98tang-115-download.user.js",
-      "channel": "正式版 · TXT预览单次故障补取",
+      "channel": "正式版 · TXT预览在附件下方展开",
       "enabled": true
     },
     {

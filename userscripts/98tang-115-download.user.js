@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.3
+// @version      1.15.4
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -91,6 +91,8 @@
     record.request = null
     record.box?.remove()
     record.box = null
+    record.slot?.remove()
+    record.slot = null
     record.state = 'closed'
     record.button.textContent = '[预览内容]'
     record.button.title = '预览TXT附件内容'
@@ -117,11 +119,7 @@
       }
       const anchor = link.closest('.attnm') || link
       if (anchor.nextElementSibling !== record.controls) anchor.insertAdjacentElement('afterend', record.controls)
-      if (record.box) {
-        // 预览不能放回附件行：Discuz附件的p/dd常有限高或overflow:hidden。
-        if (record.box.parentElement !== document.body) document.body.appendChild(record.box)
-        positionTxtAttachmentPreview(record)
-      }
+      if (record.box) placeTxtAttachmentPreview(record)
     }
     document.querySelectorAll('a[href]').forEach((link) => {
       if (link.closest(addonOwnUI + ', .quote, blockquote, .sign, ' + ignoredLinkContainer) || txtAttachmentPreviews.has(link)) return
@@ -307,7 +305,7 @@
     record.box?.remove()
     const box = document.createElement('div')
     box.className = 'tm115-txt-panel'
-    box.style.cssText = 'position:fixed!important;z-index:2147483600!important;display:flex!important;flex-direction:column!important;box-sizing:border-box!important;min-width:0!important;min-height:0!important;max-width:calc(100vw - 24px)!important;margin:0!important;padding:0!important;border:1px solid #777!important;border-radius:6px!important;background:#181a1b!important;color:#ddd!important;text-align:left!important;overflow:hidden!important;box-shadow:0 8px 28px rgba(0,0,0,.45)!important;'
+    box.style.cssText = 'position:static!important;float:none!important;clear:both!important;display:flex!important;flex-direction:column!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;min-height:0!important;max-width:100%!important;margin:8px 0!important;padding:0!important;border:1px solid #777!important;border-radius:6px!important;background:#181a1b!important;color:#ddd!important;text-align:left!important;overflow:hidden!important;'
     box.setAttribute('role', 'region')
     box.setAttribute('aria-label', 'TXT预览：' + record.name)
     const header = document.createElement('div')
@@ -339,52 +337,35 @@
     content.textContent = text
     content.style.cssText = 'padding:12px;min-height:0;max-height:360px;flex:1 1 auto;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 Consolas,"Microsoft YaHei",monospace;'
     box.append(header, content)
-    document.body.appendChild(box)
     record.box = box
     record.state = 'open'
     record.button.textContent = '[关闭预览]'
     record.button.title = '关闭TXT预览'
     record.button.setAttribute('aria-expanded', 'true')
+    placeTxtAttachmentPreview(record)
     findLinksAndCreateButtons()
-    positionTxtAttachmentPreview(record)
   }
 
-  function positionTxtAttachmentPreview(record) {
-    const box = record.box
-    if (!box?.isConnected || !record.controls.isConnected) return
-    const viewportWidth = window.innerWidth || document.documentElement.clientWidth
-    const viewportHeight = window.innerHeight || document.documentElement.clientHeight
-    const margin = 12
-    const width = Math.max(0, Math.min(960, viewportWidth - margin * 2))
-    const maxHeight = Math.max(0, Math.min(560, viewportHeight - margin * 2))
-    // 只写入变化的值，避免自身样式变化持续触发页面扫描。
-    const setStyle = (name, value) => {
-      if (box.style.getPropertyValue(name) !== value || box.style.getPropertyPriority(name) !== 'important') box.style.setProperty(name, value, 'important')
+  function placeTxtAttachmentPreview(record) {
+    if (!record.box || !record.controls.isConnected) return
+    const attachment = record.link.closest('dd')
+    if (attachment) {
+      // 单独的dd承接预览，不进入原附件限高/裁剪的文件名行，也不改动原附件样式。
+      if (!record.slot) {
+        record.slot = document.createElement('dd')
+        record.slot.className = 'tm115-txt-slot'
+        record.slot.style.cssText = 'position:static!important;float:none!important;clear:both!important;height:auto!important;min-height:0!important;max-height:none!important;width:auto!important;min-width:0!important;overflow:visible!important;margin:0!important;padding:0!important;'
+      }
+      if (attachment.nextElementSibling !== record.slot) attachment.after(record.slot)
+      const display = isVisibleAttachmentPreview(record.link) ? 'block' : 'none'
+      if (record.slot.style.getPropertyValue('display') !== display) record.slot.style.setProperty('display', display, 'important')
+      if (record.box.parentElement !== record.slot) record.slot.appendChild(record.box)
+    } else {
+      record.slot?.remove()
+      record.slot = null
+      const anchor = record.controls.closest('p, .attnm, .attachment-item, .attachitem') || record.controls
+      if (anchor.nextElementSibling !== record.box) anchor.after(record.box)
     }
-    setStyle('width', `${width}px`)
-    setStyle('max-height', `${maxHeight}px`)
-    const anchor = record.controls.getBoundingClientRect()
-    const height = Math.min(box.getBoundingClientRect().height || 360, maxHeight)
-    const left = Math.max(margin, Math.min(anchor.left, viewportWidth - width - margin))
-    const below = anchor.bottom + 8
-    const preferredTop = below + height <= viewportHeight - margin ? below : anchor.top - height - 8
-    const top = Math.max(margin, Math.min(preferredTop, viewportHeight - height - margin))
-    setStyle('left', `${Math.round(left)}px`)
-    setStyle('top', `${Math.round(top)}px`)
-  }
-
-  function startTxtPreviewPositioning() {
-    let scheduled = false
-    const reposition = () => {
-      if (scheduled || ![...txtAttachmentPreviews.values()].some((record) => record.box)) return
-      scheduled = true
-      requestAnimationFrame(() => {
-        scheduled = false
-        for (const record of txtAttachmentPreviews.values()) positionTxtAttachmentPreview(record)
-      })
-    }
-    window.addEventListener('resize', reposition)
-    window.addEventListener('scroll', reposition, true)
   }
 
   function getDownloadLocations() {
@@ -2043,7 +2024,6 @@
     init115ClipboardRename()
   } else {
     findLinksAndCreateButtons()
-    startTxtPreviewPositioning()
     startAttachmentObserver()
   }
   initCookieLoginButton()
