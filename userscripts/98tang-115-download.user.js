@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.2
+// @version      1.15.3
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -85,6 +85,8 @@
 
   function resetTxtAttachmentPreview(record) {
     record.generation++
+    clearTimeout(record.retryTimer)
+    record.retryTimer = null
     record.request?.abort?.()
     record.request = null
     record.box?.remove()
@@ -211,7 +213,7 @@
   }
 
   function loadTxtAttachmentPreview(record) {
-    if (!record.link.isConnected) return
+    if (!record.link.isConnected || record.state === 'loading') return
     record.url = record.link.href
     const url = record.url
     const generation = ++record.generation
@@ -228,25 +230,77 @@
       record.button.title = message
       customNotify('TXT预览失败：' + message)
     }
+    const httpMessage = (status) => {
+      if (status === 404 || status === 410) return 'HTTP ' + status + '，附件不存在或下载地址已失效，可点击附件文件名核对'
+      if (status === 401 || status === 403) return 'HTTP ' + status + '，请检查登录状态或附件权限'
+      if (status === 429) return 'HTTP 429，站点请求限频，请稍后手动重试'
+      return 'HTTP ' + status + '，附件服务器暂时不可用，请稍后重试'
+    }
+    let requestFinished = false
+    const showResponse = (response, retry) => {
+      if (!isCurrent()) return
+      const status = Number(response.status)
+      if (status < 200 || status >= 300) {
+        const message = httpMessage(status)
+        if (status === 0 || status === 404 || status >= 500) retry(message)
+        else fail(message)
+        return
+      }
+      let text
+      try { text = decodeTxtAttachment(response.response) }
+      catch (error) {
+        const message = error?.message || String(error)
+        if (message === '附件内容为空') retry(message)
+        else fail(message)
+        return
+      }
+      record.request = null
+      showTxtAttachmentPreview(record, text)
+    }
+    const recover = (firstMessage) => {
+      if (!isCurrent()) return
+      record.request = null
+      // 偶发404或网络故障仅补取一次，不修改aid或签名，不猜测其他下载地址。
+      // 浏览器通道使用当前站点登录会话与禁用缓存的GET；跨源附件仍按原路径手动重试。
+      if (typeof fetch !== 'function' || new URL(url).origin !== location.origin) { fail(firstMessage); return }
+      record.button.title = '第一次加载失败，正在使用浏览器会话重试；点击可取消'
+      record.retryTimer = setTimeout(async () => {
+        record.retryTimer = null
+        if (!isCurrent()) return
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 20000)
+        record.request = { abort: () => { clearTimeout(timeout); controller.abort() } }
+        try {
+          const response = await fetch(url, {
+            method: 'GET', credentials: 'include', cache: 'no-store', mode: 'same-origin', signal: controller.signal,
+          })
+          if (!isCurrent()) return
+          const body = response.ok ? await response.arrayBuffer() : null
+          showResponse({ status: response.status, response: body }, fail)
+        } catch (_) {
+          fail(firstMessage + '；浏览器补取也未成功，可点击附件文件名核对后重试')
+        } finally {
+          clearTimeout(timeout)
+          if (isCurrent()) record.request = null
+        }
+      }, 800)
+    }
+    const once = (callback) => (response) => {
+      if (requestFinished || !isCurrent()) return
+      requestFinished = true
+      callback(response)
+    }
     try {
       const request = GM_xmlhttpRequest({
         method: 'GET', url, responseType: 'arraybuffer', timeout: 20000, anonymous: false,
         headers: { Referer: location.href, Accept: 'text/plain,*/*;q=0.8' },
-        onload: (response) => {
-          if (!isCurrent()) return
-          if (response.status < 200 || response.status >= 300) { fail(`HTTP ${response.status}，请检查登录状态或附件权限`); return }
-          try {
-            const text = decodeTxtAttachment(response.response)
-            record.request = null
-            showTxtAttachmentPreview(record, text)
-          } catch (error) { fail(error?.message || String(error)) }
-        },
-        onerror: () => fail('网络请求失败，请稍后重试'),
-        ontimeout: () => fail('请求超时，请重试'),
-        onabort: () => fail('请求已中止，请重试'),
+        onload: once((response) => showResponse(response, recover)),
+        onerror: once(() => recover('网络请求失败，请稍后重试')),
+        ontimeout: once(() => recover('请求超时，请重试')),
+        onabort: once(() => fail('请求已中止，请重试')),
       })
-      if (isCurrent()) record.request = request
-    } catch (error) { fail(error?.message || String(error)) }
+      if (!requestFinished && isCurrent()) record.request = request
+    } catch (error) { once(() => recover(error?.message || String(error)))() }
   }
 
   function showTxtAttachmentPreview(record, text) {
