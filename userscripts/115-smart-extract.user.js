@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.6
+// @version      2026.12.12.7
 // @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -350,10 +350,14 @@ color:#FF4B30;
     }
 
     async function addDir(pid, name) {
-        const response = requireSuccess(await request115("创建解压目录", "//webapi.115.com/files/add", {
+        const response = await request115("创建解压目录", "//webapi.115.com/files/add", {
             pid,
             cname: name
-        }, "POST"), "无法创建文件夹「" + name + "」");
+        }, "POST");
+        if (+(response?.errno ?? response?.errNo ?? response?.code) === 20004) {
+            throw new Error("目标目录已有同名文件夹「" + name + "」，请先处理重名");
+        }
+        requireSuccess(response, "无法创建文件夹「" + name + "」");
         const cid = response.cid ?? response.id ?? response.data?.cid;
         if (!cid) throw new Error("115 未返回新建文件夹的编号");
         return cid;
@@ -621,7 +625,8 @@ color:#FF4B30;
         const {cid, pick_code: pickCode, file_name: archiveName} = archive;
         const entries = await readArchiveDirectory(pickCode);
         const plan = planExtraction(archiveName, entries);
-        await assertOutputAvailable(cid, plan.outputName);
+        // 新建包名文件夹时由 115 处理重名，只接受成功新建的目录编号。
+        if (!plan.wrap) await assertOutputAvailable(cid, plan.outputName);
 
         const emptyFolders = [];
         collectEmptyFolders(plan.entries, emptyFolders);

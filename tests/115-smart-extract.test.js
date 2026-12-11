@@ -108,6 +108,10 @@ function startScript(archiveName, index, options = {}) {
             const page = itemIndex[data.file_name + "|" + data.next_marker] ?? itemIndex[data.file_name];
             response = Array.isArray(page) ? {state: true, data: {list: page}} : page;
         } else if (path === "/files/search") {
+            if (options.incompleteNameSearch && data.type !== 5) {
+                success({state: true, data: {}});
+                return;
+            }
             if (options.rejectSearch) {
                 error({status: 405}, "error");
                 return;
@@ -160,7 +164,11 @@ function startScript(archiveName, index, options = {}) {
         } else if (path === "/files/add") {
             const parent = cloud.get(String(data.pid));
             assert.ok(parent, "cloud parent exists");
-            assert.ok(!parent.some(item => item.n === data.cname), "no duplicate folder creations");
+            const existing = parent.find(item => item.n === data.cname);
+            if (existing) {
+                success({state: false, errno: 20004, cid: getId(existing), error: "该目录名称已存在。"});
+                return;
+            }
             const id = "dir-" + ++nextId;
             parent.push({n: data.cname, cid: id});
             cloud.set(id, []);
@@ -538,4 +546,27 @@ test("提交前确认临时目录可读取，405 时不提交解压并清理空�
     assert.deepEqual(batch.tree(), {});
     assert.ok(batch.cloud.get("root").some(item => item.archive));
     assert.ok(!batch.calls.some(call => call.url.endsWith("/files/add_extract_file")));
+});
+
+test("两个视频原名解压到新建的包名目录，不依赖格式不完整的同名搜索", async () => {
+    const batch = startScript("电影 ❤️.zip", {"": [file("原名一.mp4"), file("原名二.mp4")]}, {
+        incompleteNameSearch: true
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影 ❤️": {"原名一.mp4": "file", "原名二.mp4": "file"}});
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/files/search") ||
+        call.url.endsWith("/files/batch_rename") || call.url.endsWith("/files/move")));
+});
+
+test("115 拒绝创建同名文件夹时，停止解压并保留现有目录和源包", async () => {
+    const batch = startScript("电影.zip", {"": [file("原名一.mp4"), file("原名二.mp4")]}, {
+        initial: [{n: "电影", cid: "existing"}],
+        incompleteNameSearch: true
+    });
+    await batch.click(true);
+    assert.match(batch.alerts[0], /已有同名文件夹「电影」/);
+    assert.equal(batch.cloud.get("root").find(item => item.n === "电影").cid, "existing");
+    assert.ok(batch.cloud.get("root").some(item => item.archive));
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/files/add_extract_file") || call.url.endsWith("/rb/delete")));
 });
