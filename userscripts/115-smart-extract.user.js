@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.7
-// @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
+// @version      2026.12.12.8
+// @description  根据压缩包内容选择解压文件、自动命名，可逐一解压 115 文件列表中勾选的压缩包。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=115.com
@@ -199,13 +199,7 @@ color:#FF4B30;
         // 在列表处理点击之前接收脚本自己的按钮，列表刷新后也使用同一监听器。
         event.preventDefault();
         event.stopPropagation();
-        const row = button.closest(".list-contents li");
-        const archive = {
-            pick_code: row?.getAttribute("pick_code"),
-            file_name: row?.getAttribute("title"),
-            cid: row?.getAttribute("cid") || row?.getAttribute("p_id"),
-            fid: row?.getAttribute("file_id")
-        };
+        const archive = archiveFromRow(button.closest(".list-contents li"));
         if (!archive.pick_code || !archive.file_name || !archive.cid) {
             window.alert("无法读取这个压缩包的信息，请刷新文件列表后重试");
             return;
@@ -220,6 +214,33 @@ color:#FF4B30;
     const extractQueue = new Map();
     let processingExtractions = false;
     let unziplist = new Map();
+
+    function archiveFromRow(row) {
+        return {
+            pick_code: row?.getAttribute("pick_code"),
+            file_name: row?.getAttribute("title"),
+            cid: row?.getAttribute("cid") || row?.getAttribute("p_id"),
+            fid: row?.getAttribute("file_id")
+        };
+    }
+
+    function getCheckedArchives() {
+        const rows = document.querySelectorAll(".list-contents li[file_id], .list-thumb li[file_id], #js_data_list li[file_id]");
+        const archives = [];
+        for (const row of rows) {
+            if (!row.getClientRects().length || row.getAttribute("file_type") === "0") continue;
+
+            const checkbox = row.querySelector('input[type="checkbox"]');
+            const checked = checkbox ? checkbox.checked : row.matches('.selected, [aria-selected="true"]');
+            if (!checked) continue;
+
+            const archive = archiveFromRow(row);
+            if (archive.pick_code && archive.fid && archive.cid && archiveExtension.test(archive.file_name || "")) {
+                archives.push(archive);
+            }
+        }
+        return archives;
+    }
 
     function request115(operation, url, data, type = "GET") {
         return new Promise((resolve, reject) => {
@@ -862,16 +883,14 @@ color:#FF4B30;
 
     const pcDomlist = new Map();
     const batchButton = createtag(
-        '<a href="javascript:void(0)" class="button btn-line unzipall">' +
+        '<a href="javascript:void(0)" class="button btn-line unzipall" title="逐一解压勾选的压缩包">' +
         '<i class="icon-operate ifo-share"></i><span>批量解压</span></a>'
     );
     batchButton.addEventListener("click", async function() {
-        const first = document.querySelector(".list-contents li");
-        const cid = first?.getAttribute(first.getAttribute("file_type") === "0" ? "p_id" : "cid") || 0;
         try {
-            const archives = await findCloudArchives(cid);
+            const archives = getCheckedArchives();
             if (archives.length) await queueExtractions(archives);
-            else window.alert("当前目录没有可批量解压的压缩包");
+            else window.alert("请先勾选需要解压的压缩包");
         } catch (error) {
             window.alert(error.message);
         }

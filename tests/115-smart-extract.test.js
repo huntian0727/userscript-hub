@@ -13,6 +13,7 @@ function startScript(archiveName, index, options = {}) {
     const alerts = [];
     const progress = [];
     const workerCalls = [];
+    const taskEvents = [];
     const clickHandlers = new Map();
     const documentHandlers = new Map();
     const cloud = new Map([["root", [
@@ -33,20 +34,32 @@ function startScript(archiveName, index, options = {}) {
     };
     let pendingExtraction;
     const getId = (entry) => entry.fid || entry.cid;
-    const row = {
-        getAttribute(key) {
-            return {
-                file_type: "1",
-                cid: options.parentIdOnly ? null : "root",
-                p_id: options.parentIdOnly ? "root" : null,
-                title: options.noArchiveTitle ? null : archiveName,
-                pick_code: "pc",
-                file_id: "archive"
-            }[key];
-        },
-        closest: () => row,
-        querySelector: () => actions
-    };
+    function makeFileRow(entry) {
+        const selected = () => options.checkedIds ? options.checkedIds.includes(entry.fid) : Boolean(entry.archive);
+        const row = {
+            getAttribute(key) {
+                return {
+                    file_type: entry.file_type ?? (entry.fid ? "1" : "0"),
+                    cid: options.parentIdOnly ? null : "root",
+                    p_id: options.parentIdOnly ? "root" : null,
+                    title: options.noArchiveTitle ? null : entry.n,
+                    pick_code: entry.pc,
+                    file_id: entry.fid
+                }[key];
+            },
+            closest: () => row,
+            matches: () => entry.selectedClass ?? selected(),
+            getClientRects: () => entry.hidden ? [] : [{}],
+            querySelector(selector) {
+                if (selector === ".file-opr") return actions;
+                if (selector === 'input[type="checkbox"]' && !entry.customSelection) return {checked: selected()};
+                return null;
+            }
+        };
+        return row;
+    }
+    const rows = cloud.get("root").map(makeFileRow);
+    const row = rows[0];
 
     function copyToCloud(cid, items, itemIndex, prefix = "") {
         const destination = cloud.get(cid);
@@ -91,6 +104,7 @@ function startScript(archiveName, index, options = {}) {
                 }
                 const percent = extractProgress.shift() ?? "100";
                 if (+percent === 100) {
+                    taskEvents.push(["finished", pendingExtraction.pickCode]);
                     copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex, pendingExtraction.sourcePath);
                 }
                 this.onmessage({data: {type: "update", data: {percent}}});
@@ -174,6 +188,7 @@ function startScript(archiveName, index, options = {}) {
             cloud.set(id, []);
             response.cid = id;
         } else if (path === "/files/add_extract_file" && type === "POST") {
+            taskEvents.push(["submitted", data.pick_code]);
             assert.ok(data.paths === "文件" || data.paths.startsWith("文件/"));
             if (options.submitTimeout) {
                 error({status: 0}, "timeout");
@@ -189,7 +204,7 @@ function startScript(archiveName, index, options = {}) {
                     ...(itemIndex[sourcePath + "|page2"]?.data.list ?? [])
                 ];
                 pendingExtraction = {
-                    cid: String(data.to_pid), itemIndex, sourcePath,
+                    cid: String(data.to_pid), itemIndex, sourcePath, pickCode: data.pick_code,
                     items: roots.filter(item => selection.has(item.file_name))
                 };
                 response.data = {extract_id: "task"};
@@ -241,6 +256,7 @@ function startScript(archiveName, index, options = {}) {
             documentHandlers.set(event, handlers);
         },
         createElement: () => ({}),
+        querySelectorAll: () => rows,
         querySelector: (selector) => {
             if (selector === ".left-tvf") return options.withoutToolbar ? null : toolbar;
             if (selector === ".list-contents li") return row;
@@ -292,12 +308,16 @@ function startScript(archiveName, index, options = {}) {
         assert.ok(event.stopped);
     }
 
+    function clickBatchButton() {
+        const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
+        return batch[1]();
+    }
+
     async function click(single = false) {
         if (single) {
             clickArchiveButton();
         } else {
-            const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
-            await batch[1]();
+            await clickBatchButton();
         }
         for (let tick = 0; !progress.at(-1)?.includes("本次解压处理结束") && tick < 100; tick++) {
             await new Promise(resolve => setImmediate(resolve));
@@ -305,7 +325,7 @@ function startScript(archiveName, index, options = {}) {
         assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
     }
 
-    return {calls, alerts, cloud, progress, tree, click, clickArchiveButton, workerCalls};
+    return {calls, alerts, cloud, progress, tree, click, clickArchiveButton, clickBatchButton, workerCalls, taskEvents};
 }
 
 const successfulCases = [
@@ -569,4 +589,42 @@ test("115 拒绝创建同名文件夹时，停止解压并保留现有目录和�
     assert.equal(batch.cloud.get("root").find(item => item.n === "电影").cid, "existing");
     assert.ok(batch.cloud.get("root").some(item => item.archive));
     assert.ok(!batch.calls.some(call => call.url.endsWith("/files/add_extract_file") || call.url.endsWith("/rb/delete")));
+});
+
+test("批量只解压点击时勾选的压缩包，跳过混选条目并按文件列表顺序执行", async () => {
+    const checkedIds = ["archive", "second", "movie", "folder", "hidden"];
+    const batch = startScript("第一个.zip", {"": [file("第一个.mp4")]}, {
+        checkedIds,
+        initial: [
+            {n: "未勾选.rar", fid: "unchecked", pc: "unchecked-pc", archive: true, selectedClass: true},
+            {n: "混选.mp4", fid: "movie", pc: "movie-pc"},
+            {n: "混选文件夹.zip", cid: "folder-dir", fid: "folder", pc: "folder-pc", file_type: "0"},
+            {n: "隐藏视图.zip", fid: "hidden", pc: "hidden-pc", archive: true, hidden: true},
+            {n: "第二个.7Z", fid: "second", pc: "second-pc", archive: true, customSelection: true}
+        ],
+        indexByPickCode: {"second-pc": {"": [file("第二个.mp4")]}}
+    });
+    const pending = batch.click();
+    checkedIds.push("unchecked");
+    await pending;
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.taskEvents, [
+        ["submitted", "pc"], ["finished", "pc"],
+        ["submitted", "second-pc"], ["finished", "second-pc"]
+    ]);
+    assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/files/extract_info")).map(call => call.data.pick_code), ["pc", "second-pc"]);
+    assert.ok(batch.cloud.get("root").some(item => item.fid === "unchecked"));
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/files/search") && call.data.type === 5));
+});
+
+test("未勾选、或只勾选非压缩文件时，批量解压提示且不发请求", async () => {
+    for (const checkedIds of [[], ["movie"]]) {
+        const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+            checkedIds,
+            initial: [{n: "电影.mp4", fid: "movie", pc: "movie-pc"}]
+        });
+        await batch.clickBatchButton();
+        assert.deepEqual(batch.alerts, ["请先勾选需要解压的压缩包"]);
+        assert.deepEqual(batch.calls, []);
+    }
 });

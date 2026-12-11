@@ -16,7 +16,7 @@
 |---|---|
 | [98堂搜索加强版 v1.9.5](https://huntian0727.github.io/userscript-hub/userscripts/98tang-search-enhanced.user.js) | 同步 Greasy Fork 已发布的正式版本 |
 | [98堂_资源一键快速下载(115) v1.15.5](https://huntian0727.github.io/userscript-hub/userscripts/98tang-115-download.user.js) | 附件名含“目录”或“百度”不预览，其他TXT保持附件下方展开、故障补取 |
-| [【蚂蚁脚本】115批量解压 · 智能规则版 v2026.12.12.7](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 公开测试版，需要包名文件夹时直接创建，遇到重名停止该包的解压 |
+| [【蚂蚁脚本】115批量解压 · 智能规则版 v2026.12.12.8](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 公开测试版，在文件列表勾选压缩包后，点击「批量解压」逐一处理 |
 | [115 多画面播放器 · 随机探索 v2.0](https://huntian0727.github.io/userscript-hub/userscripts/115-multiview-random-v2.user.js) | 正式版，支持指定文件夹关键词搜索 |
 | [拉面视频宇宙 · 3D 探索版 v0.3.1](https://huntian0727.github.io/userscript-hub/userscripts/115-video-universe.user.js) | HOME真实账号试用候选：已发现星球/视频搜索、卫星换批、当前目录路径导航；默认真实115模式，完整播放交给115官方播放器。真实账号验收待进行 |
 | [拉面视频宇宙 · 3D 独立试用版 v0.3.4](https://huntian0727.github.io/userscript-hub/userscripts/115-video-universe-lab.user.js) | 与 v0.3.1 并行的试用入口，支持本机星球收藏 |
