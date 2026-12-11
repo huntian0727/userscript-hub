@@ -20,6 +20,11 @@ function startScript(archiveName, index, options = {}) {
     ]]]);
     let nextId = 0;
     const extractProgress = [...(options.extractProgress ?? [])];
+    let progressErrors = options.progressErrors ?? 0;
+    let stagedVisibilityReads = options.stagedVisibilityReads ?? 0;
+    let destinationVisibilityReads = options.destinationVisibilityReads ?? 0;
+    let cleanupVisibilityReads = options.cleanupVisibilityReads ?? 0;
+    let lastMove;
     let localButton;
     const actions = {
         querySelector: () => localButton,
@@ -54,7 +59,7 @@ function startScript(archiveName, index, options = {}) {
                 cloud.set(id, []);
                 copyToCloud(id, children, itemIndex, path);
             } else {
-                destination.push({n: item.file_name, fid: "file-" + ++nextId, cid});
+                destination.push({n: options.releasedFileName ?? item.file_name, fid: "file-" + ++nextId, cid, s: item.size});
             }
         }
     }
@@ -80,7 +85,19 @@ function startScript(archiveName, index, options = {}) {
         } else if (path === "/natsort/files.php") {
             const entries = cloud.get(String(data.cid));
             assert.ok(entries, "cloud folder exists " + data.cid);
-            const filtered = data.type === 5 ? entries.filter(entry => entry.archive) : entries;
+            let filtered = data.type === 5 ? entries.filter(entry => entry.archive) : entries;
+            if (pendingExtraction?.cid === data.cid && !lastMove && filtered.length && stagedVisibilityReads > 0) {
+                stagedVisibilityReads--;
+                filtered = [];
+            }
+            if (lastMove && data.cid === lastMove.destination && destinationVisibilityReads > 0) {
+                destinationVisibilityReads--;
+                filtered = filtered.filter(item => item !== lastMove.item);
+            }
+            if (lastMove && data.cid === lastMove.source && cleanupVisibilityReads > 0) {
+                cleanupVisibilityReads--;
+                filtered = [lastMove.item];
+            }
             const pageSize = options.cloudPageSize ?? data.limit;
             response = {state: true, count: String(filtered.length), data: filtered.slice(data.offset, data.offset + pageSize)};
         } else if (path === "/files/add") {
@@ -103,7 +120,7 @@ function startScript(archiveName, index, options = {}) {
             }
         } else if (path === "/files/add_extract_file") {
             assert.equal(data.extract_id, "task");
-            if (options.progressFailed) {
+            if (options.progressFailed || progressErrors-- > 0) {
                 error();
                 return;
             }
@@ -120,10 +137,12 @@ function startScript(archiveName, index, options = {}) {
                 match.n = name;
             }
         } else if (path === "/files/move") {
-            const source = [...cloud.values()].find(entries => entries.some(entry => getId(entry) === data.fid));
-            assert.ok(source);
-            const [moved] = source.splice(source.findIndex(entry => getId(entry) === data.fid), 1);
-            cloud.get(String(data.pid)).push(moved);
+            if (!options.moveWithoutEffect) {
+                const [sourceId, source] = [...cloud].find(([, entries]) => entries.some(entry => getId(entry) === data.fid));
+                const [moved] = source.splice(source.findIndex(entry => getId(entry) === data.fid), 1);
+                cloud.get(String(data.pid)).push(moved);
+                lastMove = {source: sourceId, destination: data.pid, item: moved};
+            }
         } else if (path === "/rb/delete") {
             const parent = cloud.get(String(data.pid));
             parent.splice(parent.findIndex(entry => getId(entry) === data.fid[0]), 1);
@@ -201,7 +220,7 @@ function startScript(archiveName, index, options = {}) {
             const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
             await batch[1]();
         }
-        for (let tick = 0; !progress.at(-1)?.includes("本次解压处理结束") && tick < 20; tick++) {
+        for (let tick = 0; !progress.at(-1)?.includes("本次解压处理结束") && tick < 100; tick++) {
             await new Promise(resolve => setImmediate(resolve));
         }
         assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
@@ -343,4 +362,32 @@ test("文件行缺少名称时，单包按钮提示错误而不发出请求", ()
     batch.clickArchiveButton();
     assert.match(batch.alerts[0], /无法读取这个压缩包的信息/);
     assert.deepEqual(batch.calls, []);
+});
+
+test("115 调整视频名且列表延迟更新时，仍将唯一视频改名后移回并清理临时目录", async () => {
+    const batch = startScript("电影.zip", {"": [
+        {...file("电影 示例.mp4"), size: "2163123400"},
+        file("其他.xlsx")
+    ]}, {
+        releasedFileName: "电影_示例.mp4",
+        stagedVisibilityReads: 5,
+        destinationVisibilityReads: 3,
+        cleanupVisibilityReads: 1,
+        progressErrors: 1
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/files/move")).length, 1);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+});
+
+test("115 返回移动成功却未在原目录显示结果时，保留临时目录与原包并提示", async () => {
+    const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, {moveWithoutEffect: true});
+    await batch.click(true);
+    assert.match(batch.alerts[0], /115 尚未确认原目录中的结果/);
+    assert.deepEqual(batch.tree(), {"解压临时-test": {"电影.mp4": "file"}});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
 });

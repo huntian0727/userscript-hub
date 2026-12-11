@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.2
+// @version      2026.12.12.3
 // @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -272,7 +272,7 @@ color:#FF4B30;
                 if (!isFolder && archiveExtension.test(name)) {
                     throw new Error("包内还有压缩包「" + [path, name].filter(Boolean).join("/") + "」，已跳过解压");
                 }
-                entries.push({name, isFolder});
+                entries.push({name, isFolder, size: item.size});
             }
             marker = String(response.data.next_marker || "");
             if (marker && seenMarkers.has(marker)) {
@@ -421,6 +421,38 @@ color:#FF4B30;
         }
     }
 
+    function isCloudFile(entry) {
+        return Boolean(entry.fid && entry.fid !== "0");
+    }
+
+    async function waitForVisibleResult(findResult, attempts = 16) {
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            const result = await findResult();
+            if (result) return result;
+            if (attempt + 1 < attempts) await extractionDelay(1000);
+        }
+        return undefined;
+    }
+
+    async function readStagedOutput(cid, source) {
+        // 这里是专供单一条目解压的新目录。115 返回的结果名字可能已被调整。
+        const response = await listCloudFiles(cid);
+        const count = +(response.count ?? -1);
+        if (!Array.isArray(response.data) || ![0, 1].includes(count) || response.data.length > 1) {
+            throw new Error("临时目录结果不唯一，无法确认要整理的条目");
+        }
+        if (count !== 1 || response.data.length !== 1) return undefined;
+        const output = response.data[0];
+        const isFile = isCloudFile(output);
+        const id = isFile ? output.fid : output.cid;
+        if (!id || isFile === source.isFolder) throw new Error("临时目录中的结果类型与预期不符");
+        if (isFile && /^\d+$/.test(source.size) && /^\d+$/.test(output.s) && +source.size !== +output.s) {
+            // 文件列表可能先出现条目，再显示完整大小。
+            return undefined;
+        }
+        return {id, name: output.n};
+    }
+
     async function releaseArchiveEntries(pickCode, cid, entries, onProgress) {
         const response = await request115("//webapi.115.com/files/add_extract_file", {
             pick_code: pickCode,
@@ -441,10 +473,19 @@ color:#FF4B30;
         const stallTimeout = 5 * 60 * 1000;
         let deadline = Date.now() + stallTimeout;
         let previousProgress = -1;
+        let failedReads = 0;
         while (Date.now() < deadline) {
-            const progress = await request115("//webapi.115.com/files/add_extract_file", {
-                extract_id: extractId
-            });
+            let progress;
+            try {
+                progress = await request115("//webapi.115.com/files/add_extract_file", {
+                    extract_id: extractId
+                });
+                failedReads = 0;
+            } catch (error) {
+                if (++failedReads >= 3) throw error;
+                await extractionDelay(1000);
+                continue;
+            }
             try {
                 requireSuccess(progress, "无法读取 115 解压进度");
             } catch (error) {
@@ -476,6 +517,7 @@ color:#FF4B30;
         const folderName = plan.wrap ? plan.outputName : temporaryName;
         const targetCid = folderName ? await addDir(cid, folderName) : cid;
         let releaseAttempted = false;
+        let completionStatus = 100;
         try {
             if (releasable.length) {
                 releaseAttempted = true;
@@ -483,25 +525,32 @@ color:#FF4B30;
             }
             await ensureEmptyFolders(targetCid, emptyFolders);
             if (plan.rename) {
-                // 只在当前任务的临时文件夹内查找待改名条目，避免改到已有文件。
+                onProgress("正在整理结果");
                 const source = plan.entries[0];
-                let output;
-                for (let attempt = 0; attempt < 4; attempt++) {
-                    output = await findCloudEntry(targetCid, source.name);
-                    if (output) break;
-                    await extractionDelay(350);
-                }
-                const id = source.isFolder && !output?.fid ? output?.cid : output?.fid;
-                if (!id || Boolean(output.fid) === source.isFolder) {
-                    throw new Error("找不到待重命名的解压结果「" + source.name + "」");
-                }
+                const output = await waitForVisibleResult(() => readStagedOutput(targetCid, source));
+                if (!output) throw new Error("尚未在临时目录中确认完整的解压结果");
                 await assertOutputAvailable(cid, plan.outputName);
-                requireSuccess(await rename(id, plan.outputName), "重命名解压结果失败");
+                if (output.name !== plan.outputName) {
+                    requireSuccess(await rename(output.id, plan.outputName), "重命名解压结果失败");
+                }
                 requireSuccess(await request115("//webapi.115.com/files/move", {
                     pid: cid,
-                    fid: id
+                    fid: output.id
                 }, "POST"), "无法把重命名后的结果移到原目录");
-                await removeEmptyOutputFolder(cid, targetCid);
+                const confirmed = await waitForVisibleResult(async () => {
+                    const destination = await findCloudEntry(cid, plan.outputName);
+                    if (!destination) return false;
+                    const id = isCloudFile(destination) ? destination.fid : destination.cid;
+                    if (String(id) !== String(output.id)) {
+                        throw new Error("原目录里的同名条目与本次解压结果不符");
+                    }
+                    return true;
+                });
+                if (!confirmed) throw new Error("已提交移回操作，115 尚未确认原目录中的结果");
+                if (!await waitForVisibleResult(() => removeEmptyOutputFolder(cid, targetCid), 3)) {
+                    console.warn("解压结果已移回，无法清理临时目录", temporaryName);
+                    completionStatus = "已解压，临时目录待清理";
+                }
             }
         } catch (error) {
             if (folderName) {
@@ -521,7 +570,7 @@ color:#FF4B30;
                 return "已解压，原包保留";
             }
         }
-        return 100;
+        return completionStatus;
     }
 
     async function removeEmptyOutputFolder(parent, cid) {
