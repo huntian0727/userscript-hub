@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.1
+// @version      2026.12.12.2
 // @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -12,8 +12,6 @@
 (function() {
     'use strict';
 
-    const toolbar = document.querySelector(".left-tvf");
-    if (!toolbar) return;
     const preUpzip_timeout = 10 * 1000;
 
     var style = `
@@ -169,31 +167,51 @@ color:#FF4B30;
         const createdElement = doc.body.firstChild;
         return createdElement;
     }
-    var $style = document.createElement('style');
-    $style.type = "text/css";
-    $style.innerHTML = style;
-    document.body.appendChild($style);
-
-
+    let progressDocument = document;
+    try {
+        progressDocument = window.top.document;
+    } catch {
+        // 跨源框架可以在自己的文档中显示进度。
+    }
+    const styleId = "115-smart-extract-progress-style";
+    if (!progressDocument.getElementById(styleId)) {
+        const progressStyle = progressDocument.createElement("style");
+        progressStyle.id = styleId;
+        progressStyle.textContent = style;
+        (progressDocument.head || progressDocument.body).appendChild(progressStyle);
+    }
     let win;
-    let $leftbtn = `<a class="unzip"><i></i><div style="background:white"><span>解压缩</span></div></a>`;
-    $(document).on("mouseenter",".list-contents li",function(){
-        let li = this;
-        if($(li).attr("pick_code") && $(li).find(".unzip").length==0){
-            let leftbtn = createtag($leftbtn);
-            $(li).find(".file-opr").prepend(leftbtn);
-            leftbtn.addEventListener("click", function(){
-                let li = $(leftbtn).closest("li");
-                let domObj = {
-                    pick_code:li.attr("pick_code"),
-                    file_name:li.attr("title"),
-                    cid:li.attr("cid"),
-                    fid:li.attr("file_id"),
-                }
-                queueExtractions([domObj]);
-            });
+    const archiveButton = "[data-115-smart-extract]";
+    document.addEventListener("mouseover", event => {
+        const row = event.target?.closest?.(".list-contents li");
+        if (!row?.getAttribute("pick_code")) return;
+        const actions = row.querySelector(".file-opr");
+        if (actions && !actions.querySelector(archiveButton)) {
+            actions.prepend(createtag(
+                '<a href="#" role="button" class="unzip" data-115-smart-extract>' +
+                '<i></i><div style="background:white"><span>解压缩</span></div></a>'
+            ));
         }
-    });
+    }, true);
+    document.addEventListener("click", event => {
+        const button = event.target?.closest?.(archiveButton);
+        if (!button) return;
+        // 在列表处理点击之前接收脚本自己的按钮，列表刷新后也使用同一监听器。
+        event.preventDefault();
+        event.stopPropagation();
+        const row = button.closest(".list-contents li");
+        const archive = {
+            pick_code: row?.getAttribute("pick_code"),
+            file_name: row?.getAttribute("title"),
+            cid: row?.getAttribute("cid") || row?.getAttribute("p_id"),
+            fid: row?.getAttribute("file_id")
+        };
+        if (!archive.pick_code || !archive.file_name || !archive.cid) {
+            window.alert("无法读取这个压缩包的信息，请刷新文件列表后重试");
+            return;
+        }
+        queueExtractions([archive]).catch(error => window.alert("无法启动解压：" + error.message));
+    }, true);
 
 
 
@@ -519,10 +537,11 @@ color:#FF4B30;
     }
 
     function showExtractionProgress(message) {
-        const body = $("body", top.document);
-        body.find(".topfloat-cell-fix").remove();
-        body.append(
-            '<div class="topfloat-cell-fix">' +
+        const body = progressDocument.body || document.body;
+        body.querySelector("[data-115-extract-progress]")?.remove();
+        body.insertAdjacentHTML(
+            "beforeend",
+            '<div class="topfloat-cell-fix" data-115-extract-progress>' +
             '<div class="unzip-suc"><i class="icon-crown"></i><div class="cont">' +
             message + '</div><a href="javascript:;" class="close"></a></div>' +
             createUnzipProgressList() + '</div>'
@@ -536,20 +555,23 @@ color:#FF4B30;
     function createUnzipProgressList() {
         let html = "";
         let index = 0;
-        for (const {name, status} of unziplist.values()) {
+        for (const {name, status, errorMessage} of unziplist.values()) {
             const value = typeof status === "number" ? status + "%" : status;
             html += '<div class="unzip-suc"><i class="unzip-index">' + ++index +
                 '.</i><div class="cont" style="cursor:pointer">' + escapeProgressName(name) +
                 '</div><a href="javascript:;" class="percent' + (status === 100 ? "" : " unfinished") +
-                '">(' + value + ')</a></div>';
+                '">(' + value + ')</a>' +
+                (errorMessage ? '<div class="cont2">' + escapeProgressName(errorMessage) + '</div>' : "") +
+                '</div>';
         }
         return html;
     }
 
 
     function showNativeExtractionError(error) {
-        if (error.code === 51018 && error.extractId && top.Core?.SimpleFrameDG && top.Core?.Message?.Confirm) {
-            top.Core.Message.Confirm({
+        const core = progressDocument.defaultView?.Core;
+        if (error.code === 51018 && error.extractId && core?.SimpleFrameDG && core?.Message?.Confirm) {
+            core.Message.Confirm({
                 text: "部分文件解压失败，含违规内容",
                 content: "检测正常的文件可解压成功。",
                 confirm_text: "查看",
@@ -583,7 +605,7 @@ color:#FF4B30;
                         };
                         const modalUrl = "//cdnres.115.com/site/static/components_vue/common/FileComplaintListModal.html";
                         const html_url = typeof __uri === "function" ? __uri(modalUrl) : modalUrl;
-                        top.Core.SimpleFrameDG.Open("complaint-list", html_url, {
+                        core.SimpleFrameDG.Open("complaint-list", html_url, {
                             title: "申诉列表",
                             width: 700,
                             height: 609,
@@ -625,14 +647,18 @@ color:#FF4B30;
             extractQueue.set(archive.pick_code, archive);
             unziplist.set(archive.pick_code, {name: archive.file_name, status: "排队中"});
         }
-        if (processingExtractions || !extractQueue.size) return;
+        if (processingExtractions) {
+            showExtractionProgress("正在检查和解压压缩包");
+            return;
+        }
+        if (!extractQueue.size) return;
         processingExtractions = true;
         try {
             for (const [pickCode, archive] of extractQueue) {
                 const item = unziplist.get(pickCode);
                 item.status = "检查中";
-                showExtractionProgress("正在检查和解压压缩包");
                 try {
+                    showExtractionProgress("正在检查和解压压缩包");
                     item.status = await extractArchive(archive, percent => {
                         item.status = percent;
                         showExtractionProgress("正在解压压缩包");
@@ -640,11 +666,13 @@ color:#FF4B30;
                 } catch (error) {
                     item.status = "失败";
                     const reason = [51017, 51018].includes(error.code) ? "115 检测到违规内容。" : "";
+                    item.errorMessage = reason + error.message;
                     if (!showNativeExtractionError(error)) {
-                        window.alert("「" + archive.file_name + "」\n" + reason + error.message);
+                        window.alert("「" + archive.file_name + "」\n" + item.errorMessage);
                     }
+                } finally {
+                    extractQueue.delete(pickCode);
                 }
-                extractQueue.delete(pickCode);
             }
             showExtractionProgress("本次解压处理结束");
         } finally {
@@ -652,12 +680,12 @@ color:#FF4B30;
         }
     }
 
-    $(top.document).on("click",".topfloat-cell-fix .cont", function() {
-        const archive = pcDomlist.get($(this).text());
-        if (archive) top.Core.FileAPI.OpenRAR(archive);
-    });
-    $(top.document).on("click",".topfloat-cell-fix .close", function() {
-        $("body", top.document).find(".topfloat-cell-fix").remove();
+    progressDocument.addEventListener("click", event => {
+        const close = event.target?.closest?.(".topfloat-cell-fix .close");
+        if (close) close.closest(".topfloat-cell-fix").remove();
+        const label = event.target?.closest?.(".topfloat-cell-fix .cont");
+        const archive = label && pcDomlist.get(label.textContent);
+        if (archive) progressDocument.defaultView?.Core?.FileAPI?.OpenRAR(archive);
     });
 
     const pcDomlist = new Map();
@@ -665,7 +693,6 @@ color:#FF4B30;
         '<a href="javascript:void(0)" class="button btn-line unzipall">' +
         '<i class="icon-operate ifo-share"></i><span>批量解压</span></a>'
     );
-    toolbar.appendChild(batchButton);
     batchButton.addEventListener("click", async function() {
         const first = document.querySelector(".list-contents li");
         const cid = first?.getAttribute(first.getAttribute("file_type") === "0" ? "p_id" : "cid") || 0;
@@ -696,7 +723,16 @@ color:#FF4B30;
     <span>预解压</span>
     <a>
     `;
-    toolbar.appendChild(createtag(unzipbtnPush));
+    const preButton = createtag(unzipbtnPush);
+    function mountToolbarButtons() {
+        if (batchButton.parentNode?.isConnected && preButton.parentNode === batchButton.parentNode) return;
+        const toolbar = document.querySelector(".left-tvf");
+        if (!toolbar) return;
+        if (batchButton.parentNode !== toolbar) toolbar.appendChild(batchButton);
+        if (preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
+    }
+    mountToolbarButtons();
+    new MutationObserver(mountToolbarButtons).observe(document.body, {childList: true, subtree: true});
     let unzipPreWait=false;
     //预解压进度
     let unzipPrelist= new Map();
@@ -708,7 +744,7 @@ color:#FF4B30;
             pushExtract(domObj);
         }
     }
-    document.querySelector(".unzipallpre").addEventListener("click", function(){
+    preButton.addEventListener("click", function(){
         unzipPrelist = new Map();
         let lis = document.querySelectorAll(".list-contents li");
         let cid = 0;

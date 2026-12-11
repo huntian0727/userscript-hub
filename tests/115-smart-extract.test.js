@@ -13,7 +13,7 @@ function startScript(archiveName, index, options = {}) {
     const alerts = [];
     const progress = [];
     const clickHandlers = new Map();
-    const delegated = new Map();
+    const documentHandlers = new Map();
     const cloud = new Map([["root", [
         {n: archiveName, fid: "archive", cid: "root", pc: "pc", archive: true},
         ...(options.initial ?? [])
@@ -21,12 +21,25 @@ function startScript(archiveName, index, options = {}) {
     let nextId = 0;
     const extractProgress = [...(options.extractProgress ?? [])];
     let localButton;
+    const actions = {
+        querySelector: () => localButton,
+        prepend: button => { localButton = button; }
+    };
     let pendingExtraction;
     const getId = (entry) => entry.fid || entry.cid;
     const row = {
         getAttribute(key) {
-            return {file_type: "1", cid: "root", title: archiveName, pick_code: "pc", file_id: "archive"}[key];
-        }
+            return {
+                file_type: "1",
+                cid: options.parentIdOnly ? null : "root",
+                p_id: options.parentIdOnly ? "root" : null,
+                title: options.noArchiveTitle ? null : archiveName,
+                pick_code: "pc",
+                file_id: "archive"
+            }[key];
+        },
+        closest: () => row,
+        querySelector: () => actions
     };
 
     function copyToCloud(cid, items, itemIndex, prefix = "") {
@@ -54,23 +67,7 @@ function startScript(archiveName, index, options = {}) {
         });
     }
 
-    function $(target) {
-        if (target === row) {
-            return {
-                attr: key => row.getAttribute(key),
-                find: selector => ({
-                    length: selector === ".unzip" && localButton ? 1 : 0,
-                    prepend: node => { localButton = node; }
-                })
-            };
-        }
-        if (target?.button) return {closest: () => $(row)};
-        return {
-            on: (event, selector, callback) => delegated.set(selector, callback),
-            find: () => ({remove() {}}),
-            append: (html) => progress.push(html)
-        };
-    }
+    function $() {}
 
     $.ajax = ({url, data, type, success, error}) => {
         calls.push({url, data, type});
@@ -136,20 +133,30 @@ function startScript(archiveName, index, options = {}) {
         success(response);
     };
 
+    const toolbar = {isConnected: true, appendChild(node) { node.parentNode = this; }};
     const document = {
-        body: {appendChild() {}},
+        body: {
+            appendChild() {},
+            querySelector: () => null,
+            insertAdjacentHTML: (position, html) => progress.push(html)
+        },
+        getElementById: () => null,
+        addEventListener(event, fn, capture = false) {
+            const handlers = documentHandlers.get(event) ?? [];
+            handlers.push({fn, capture});
+            documentHandlers.set(event, handlers);
+        },
         createElement: () => ({}),
         querySelector: (selector) => {
-            if (selector === ".left-tvf") return {appendChild() {}};
+            if (selector === ".left-tvf") return options.withoutToolbar ? null : toolbar;
             if (selector === ".list-contents li") return row;
-            if (selector === ".unzipallpre") return {addEventListener() {}};
             return null;
         }
     };
     class DOMParser {
         parseFromString(html) {
             return {body: {firstChild: {
-                button: true,
+                closest: () => row,
                 addEventListener: (event, fn) => clickHandlers.set(html, fn)
             }}};
         }
@@ -159,8 +166,9 @@ function startScript(archiveName, index, options = {}) {
         $,
         document,
         top: {document},
-        window: {alert: value => alerts.push(value)},
+        window: {top: {document}, alert: value => alerts.push(value)},
         DOMParser,
+        MutationObserver: class { observe() {} },
         setTimeout: fn => setImmediate(fn),
         Number: options.numberBinding ?? Number,
         crypto: {randomUUID: () => "test"},
@@ -173,10 +181,22 @@ function startScript(archiveName, index, options = {}) {
         ]));
     }
 
+    function clickArchiveButton() {
+        documentHandlers.get("mouseover").find(handler => handler.capture).fn({target: row});
+        assert.ok(localButton);
+        const event = {
+            stopped: false,
+            target: {closest: selector => selector === "[data-115-smart-extract]" ? localButton : null},
+            preventDefault() {},
+            stopPropagation() { this.stopped = true; }
+        };
+        documentHandlers.get("click").filter(handler => handler.capture).forEach(handler => handler.fn(event));
+        assert.ok(event.stopped);
+    }
+
     async function click(single = false) {
         if (single) {
-            delegated.get(".list-contents li").call(row);
-            clickHandlers.get([...clickHandlers.keys()].find(html => html.includes("class=\"unzip\"")))();
+            clickArchiveButton();
         } else {
             const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
             await batch[1]();
@@ -187,7 +207,7 @@ function startScript(archiveName, index, options = {}) {
         assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
     }
 
-    return {calls, alerts, cloud, progress, tree, click};
+    return {calls, alerts, cloud, progress, tree, click, clickArchiveButton};
 }
 
 const successfulCases = [
@@ -304,4 +324,23 @@ test("页面的 Number 没有静态方法时，目录检查和解压进度仍可
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.ok(batch.progress.some(html => html.includes("(45%)")));
     assert.ok(batch.progress.at(-1).includes("(100%)"));
+});
+
+test("顶部工具栏未出现时仍能点击单包解压，并立即显示检查进度", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        withoutToolbar: true,
+        parentIdOnly: true
+    });
+    const pending = batch.click(true);
+    assert.match(batch.progress.at(-1), /正在检查和解压压缩包/);
+    await pending;
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+});
+
+test("文件行缺少名称时，单包按钮提示错误而不发出请求", () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {noArchiveTitle: true});
+    batch.clickArchiveButton();
+    assert.match(batch.alerts[0], /无法读取这个压缩包的信息/);
+    assert.deepEqual(batch.calls, []);
 });
