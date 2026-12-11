@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.3
+// @version      2026.12.12.4
 // @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -221,7 +221,7 @@ color:#FF4B30;
     let processingExtractions = false;
     let unziplist = new Map();
 
-    function request115(url, data, type = "GET") {
+    function request115(operation, url, data, type = "GET") {
         return new Promise((resolve, reject) => {
             $.ajax({
                 url,
@@ -232,7 +232,13 @@ color:#FF4B30;
                 traditional: false,
                 timeout: 20000,
                 success: resolve,
-                error: () => reject(new Error("连接 115 失败，请稍后重试"))
+                error: (xhr, status) => {
+                    let detail = "无法连接 115";
+                    if (status === "timeout") detail = "请求超时";
+                    else if (xhr?.status >= 400) detail = "HTTP " + xhr.status;
+                    else if (status === "parsererror") detail = "115 返回了无法读取的响应";
+                    reject(new Error(operation + "失败：" + detail));
+                }
             });
         });
     }
@@ -251,7 +257,7 @@ color:#FF4B30;
         const seenMarkers = new Set();
         let marker = "";
         do {
-            const response = requireSuccess(await request115("//webapi.115.com/files/extract_info", {
+            const response = requireSuccess(await request115("读取压缩包目录", "//webapi.115.com/files/extract_info", {
                 pick_code: pickCode,
                 file_name: path,
                 paths: "文件",
@@ -336,8 +342,8 @@ color:#FF4B30;
         return hasFiles;
     }
 
-    async function listCloudFiles(cid, {type = "", offset = 0} = {}) {
-        return requireSuccess(await request115("//aps.115.com/natsort/files.php", {
+    async function listCloudFiles(cid, {type = "", offset = 0, operation = "读取网盘目录"} = {}) {
+        return requireSuccess(await request115(operation, "//aps.115.com/natsort/files.php", {
             cid,
             aid: 1,
             o: "user_ptime",
@@ -352,10 +358,10 @@ color:#FF4B30;
         }), "无法读取 115 文件列表");
     }
 
-    async function findCloudEntry(cid, name) {
+    async function findCloudEntry(cid, name, operation = "检查目标目录") {
         let offset = 0;
         while (true) {
-            const response = await listCloudFiles(cid, {offset});
+            const response = await listCloudFiles(cid, {offset, operation});
             // 脚本运行在页面环境，避免依赖页面绑定的 Number 静态方法。
             const count = +(response.count ?? -1);
             if (!Array.isArray(response.data) || !(count >= 0 && count < 2 ** 53 && count % 1 === 0)) {
@@ -370,7 +376,7 @@ color:#FF4B30;
     }
 
     async function addDir(pid, name) {
-        const response = requireSuccess(await request115("//webapi.115.com/files/add", {
+        const response = requireSuccess(await request115("创建解压目录", "//webapi.115.com/files/add", {
             pid,
             cname: name
         }, "POST"), "无法创建文件夹「" + name + "」");
@@ -380,7 +386,7 @@ color:#FF4B30;
     }
 
     function deleteFiles(pid, ids) {
-        return request115("//webapi.115.com/rb/delete", {
+        return request115("移入回收站", "//webapi.115.com/rb/delete", {
             pid,
             fid: ids,
             ignore_warn: 1
@@ -388,7 +394,7 @@ color:#FF4B30;
     }
 
     function rename(id, name) {
-        return request115("//webapi.115.com/files/batch_rename", {
+        return request115("重命名解压文件", "//webapi.115.com/files/batch_rename", {
             files_new_name: {[id]: name}
         }, "POST");
     }
@@ -436,7 +442,7 @@ color:#FF4B30;
 
     async function readStagedOutput(cid, source) {
         // 这里是专供单一条目解压的新目录。115 返回的结果名字可能已被调整。
-        const response = await listCloudFiles(cid);
+        const response = await listCloudFiles(cid, {operation: "读取临时目录中的解压结果"});
         const count = +(response.count ?? -1);
         if (!Array.isArray(response.data) || ![0, 1].includes(count) || response.data.length > 1) {
             throw new Error("临时目录结果不唯一，无法确认要整理的条目");
@@ -454,7 +460,7 @@ color:#FF4B30;
     }
 
     async function releaseArchiveEntries(pickCode, cid, entries, onProgress) {
-        const response = await request115("//webapi.115.com/files/add_extract_file", {
+        const response = await request115("提交云解压任务", "//webapi.115.com/files/add_extract_file", {
             pick_code: pickCode,
             to_pid: cid,
             paths: "文件",
@@ -469,39 +475,98 @@ color:#FF4B30;
         }
         const extractId = response.data?.extract_id;
         if (!extractId) throw new Error("115 未返回解压任务编号，请检查目标目录");
+        onProgress("115 正在解压");
+        await waitForNativeExtraction(extractId, onProgress);
+    }
 
-        const stallTimeout = 5 * 60 * 1000;
-        let deadline = Date.now() + stallTimeout;
-        let previousProgress = -1;
-        let failedReads = 0;
-        while (Date.now() < deadline) {
-            let progress;
+    function waitForNativeExtraction(extractId, onProgress) {
+        return new Promise((resolve, reject) => {
+            // 沿用 115 原版云解压的 Worker 与消息格式。
+            let worker;
             try {
-                progress = await request115("//webapi.115.com/files/add_extract_file", {
-                    extract_id: extractId
-                });
+                worker = new window.Worker("/static/plug/main_2014_wl/bg_unzip.js");
+            } catch {
+                reject(new Error("无法启动 115 原生解压进度组件"));
+                return;
+            }
+            const stallTimeout = 5 * 60 * 1000;
+            let deadline = Date.now() + stallTimeout;
+            let previousProgress = -1;
+            let failedReads = 0;
+            let pollTimer;
+            let replyTimer;
+            let finished = false;
+
+            function finish(error) {
+                if (finished) return;
+                finished = true;
+                clearTimeout(pollTimer);
+                clearTimeout(replyTimer);
+                worker.terminate();
+                if (error) {
+                    error.extractId = extractId;
+                    reject(error);
+                } else {
+                    resolve();
+                }
+            }
+
+            function poll() {
+                if (finished) return;
+                if (Date.now() >= deadline) {
+                    finish(new Error("115 云解压进度长时间未更新，任务可能仍在运行"));
+                    return;
+                }
+                replyTimer = setTimeout(() => retry(new Error("115 原生解压进度请求超时")), 20000);
+                try {
+                    worker.postMessage({type: "unZip", data: {extract_id: extractId}});
+                } catch {
+                    finish(new Error("无法向 115 原生解压组件查询进度"));
+                }
+            }
+
+            function retry(error) {
+                if (++failedReads >= 3) finish(error);
+                else pollTimer = setTimeout(poll, 1000);
+            }
+
+            worker.onmessage = ({data: reply}) => {
+                if (finished || !["update", "error"].includes(reply?.type)) return;
+                clearTimeout(replyTimer);
+                clearTimeout(pollTimer);
+                if (reply.type === "error") {
+                    const error = new Error("115 原生解压进度查询失败" +
+                        (reply.data?.message ? "：" + reply.data.message : ""));
+                    error.code = +(reply.data?.code || reply.data?.errno);
+                    if (error.code > 0) finish(error);
+                    else retry(error);
+                    return;
+                }
+                const percent = +(reply.data?.percent ?? -1);
+                if (!(percent >= 0 && percent < Infinity)) {
+                    retry(new Error("115 原生解压组件返回了无效进度"));
+                    return;
+                }
+                if (percent >= 100) {
+                    finish();
+                    return;
+                }
                 failedReads = 0;
-            } catch (error) {
-                if (++failedReads >= 3) throw error;
-                await extractionDelay(1000);
-                continue;
-            }
-            try {
-                requireSuccess(progress, "无法读取 115 解压进度");
-            } catch (error) {
-                error.extractId = extractId;
-                throw error;
-            }
-            const percent = +(progress.data?.percent ?? -1);
-            if (percent >= 100 && percent < Infinity) return;
-            if (percent >= 0 && percent < 100 && percent > previousProgress) {
-                onProgress(percent);
-                previousProgress = percent;
-                deadline = Date.now() + stallTimeout;
-            }
-            await extractionDelay(1000);
-        }
-        throw new Error("等待 115 解压超时，云端任务可能仍在运行");
+                if (percent > previousProgress) {
+                    try {
+                        onProgress(percent);
+                    } catch (error) {
+                        finish(error);
+                        return;
+                    }
+                    previousProgress = percent;
+                    deadline = Date.now() + stallTimeout;
+                }
+                pollTimer = setTimeout(poll, 1000);
+            };
+            worker.onerror = () => finish(new Error("无法启动 115 原生解压进度组件"));
+            poll();
+        });
     }
 
     async function extractArchive(archive, onProgress) {
@@ -533,12 +598,12 @@ color:#FF4B30;
                 if (output.name !== plan.outputName) {
                     requireSuccess(await rename(output.id, plan.outputName), "重命名解压结果失败");
                 }
-                requireSuccess(await request115("//webapi.115.com/files/move", {
+                requireSuccess(await request115("将结果移回原目录", "//webapi.115.com/files/move", {
                     pid: cid,
                     fid: output.id
                 }, "POST"), "无法把重命名后的结果移到原目录");
                 const confirmed = await waitForVisibleResult(async () => {
-                    const destination = await findCloudEntry(cid, plan.outputName);
+                    const destination = await findCloudEntry(cid, plan.outputName, "确认结果已移回原目录");
                     if (!destination) return false;
                     const id = isCloudFile(destination) ? destination.fid : destination.cid;
                     if (String(id) !== String(output.id)) {

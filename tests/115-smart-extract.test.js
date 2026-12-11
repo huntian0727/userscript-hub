@@ -12,6 +12,7 @@ function startScript(archiveName, index, options = {}) {
     const calls = [];
     const alerts = [];
     const progress = [];
+    const workerCalls = [];
     const clickHandlers = new Map();
     const documentHandlers = new Map();
     const cloud = new Map([["root", [
@@ -74,6 +75,28 @@ function startScript(archiveName, index, options = {}) {
 
     function $() {}
 
+    class Worker {
+        constructor(url) {
+            assert.equal(url, "/static/plug/main_2014_wl/bg_unzip.js");
+            if (options.workerStartupFailed) throw new Error("Worker blocked");
+        }
+        postMessage(message) {
+            assert.equal(message.type, "unZip");
+            assert.equal(message.data.extract_id, "task");
+            workerCalls.push(message);
+            setImmediate(() => {
+                if (options.progressFailed || progressErrors-- > 0) {
+                    this.onmessage({data: {type: "error"}});
+                    return;
+                }
+                const percent = extractProgress.shift() ?? "100";
+                if (+percent === 100) copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex);
+                this.onmessage({data: {type: "update", data: {percent}}});
+            });
+        }
+        terminate() {}
+    }
+
     $.ajax = ({url, data, type, success, error}) => {
         calls.push({url, data, type});
         const path = url.split(".com")[1];
@@ -110,6 +133,10 @@ function startScript(archiveName, index, options = {}) {
             response.cid = id;
         } else if (path === "/files/add_extract_file" && type === "POST") {
             assert.equal(data.paths, "文件");
+            if (options.submitTimeout) {
+                error({status: 0}, "timeout");
+                return;
+            }
             if (options.submitRejected) {
                 response = {state: false, message: "提交被拒绝"};
             } else {
@@ -118,15 +145,6 @@ function startScript(archiveName, index, options = {}) {
                 pendingExtraction = {cid: String(data.to_pid), itemIndex, items: roots.filter(item => selection.has(item.file_name))};
                 response.data = {extract_id: "task"};
             }
-        } else if (path === "/files/add_extract_file") {
-            assert.equal(data.extract_id, "task");
-            if (options.progressFailed || progressErrors-- > 0) {
-                error();
-                return;
-            }
-            const percent = extractProgress.shift() ?? "100";
-            if (+percent === 100) copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex);
-            response.data = {percent};
         } else if (path === "/files/batch_rename") {
             if (options.renameRejected) {
                 response = {state: false, message: "改名被拒绝"};
@@ -137,6 +155,10 @@ function startScript(archiveName, index, options = {}) {
                 match.n = name;
             }
         } else if (path === "/files/move") {
+            if (options.moveTimeout) {
+                error({status: 0}, "timeout");
+                return;
+            }
             if (!options.moveWithoutEffect) {
                 const [sourceId, source] = [...cloud].find(([, entries]) => entries.some(entry => getId(entry) === data.fid));
                 const [moved] = source.splice(source.findIndex(entry => getId(entry) === data.fid), 1);
@@ -185,10 +207,14 @@ function startScript(archiveName, index, options = {}) {
         $,
         document,
         top: {document},
-        window: {top: {document}, alert: value => alerts.push(value)},
+        window: {top: {document}, alert: value => alerts.push(value), Worker},
         DOMParser,
         MutationObserver: class { observe() {} },
-        setTimeout: fn => setImmediate(fn),
+        setTimeout: (fn, delay) => delay >= 20000 ? setTimeout(fn, delay) : setImmediate(fn),
+        clearTimeout: timer => {
+            clearTimeout(timer);
+            clearImmediate(timer);
+        },
         Number: options.numberBinding ?? Number,
         crypto: {randomUUID: () => "test"},
         console
@@ -226,7 +252,7 @@ function startScript(archiveName, index, options = {}) {
         assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
     }
 
-    return {calls, alerts, cloud, progress, tree, click, clickArchiveButton};
+    return {calls, alerts, cloud, progress, tree, click, clickArchiveButton, workerCalls};
 }
 
 const successfulCases = [
@@ -308,9 +334,11 @@ test("115 拒绝提交时清理本次创建的空目录并保留源包", async (
 test("无法查询云端进度时保留可能仍在写入的目录和源包", async () => {
     const batch = startScript("电影.zip", {"": [file("a.mp4"), file("b.mp4")]}, {progressFailed: true});
     await batch.click();
+    assert.match(batch.alerts[0], /原生解压进度查询失败/);
     assert.match(batch.alerts[0], /已创建的目标目录「电影」/);
     assert.deepEqual(batch.tree(), {"电影": {}});
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.workerCalls.length, 3);
 });
 
 test("重命名失败时保留已解压的视频和原包", async () => {
@@ -388,6 +416,37 @@ test("115 返回移动成功却未在原目录显示结果时，保留临时目�
     await batch.click(true);
     assert.match(batch.alerts[0], /115 尚未确认原目录中的结果/);
     assert.deepEqual(batch.tree(), {"解压临时-test": {"电影.mp4": "file"}});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
+});
+
+test("单视频经 115 Worker 查询进度，全程只提交一次云解压请求", async () => {
+    const batch = startScript("电影.zip", {"": [file("原名.mp4"), file("说明.xlsx")]}, {
+        extractProgress: ["27", "64", "100"]
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/files/add_extract_file")).length, 1);
+    assert.equal(batch.workerCalls.length, 3);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+});
+
+test("提交超时和移回超时分别指出失败的操作", async () => {
+    const submit = startScript("电影.zip", {"": [file("原名.mp4")]}, {submitTimeout: true});
+    await submit.click(true);
+    assert.match(submit.alerts[0], /提交云解压任务失败：请求超时/);
+    assert.equal(submit.workerCalls.length, 0);
+
+    const move = startScript("电影.zip", {"": [file("原名.mp4")]}, {moveTimeout: true});
+    await move.click(true);
+    assert.match(move.alerts[0], /将结果移回原目录失败：请求超时/);
+    assert.deepEqual(move.tree(), {"解压临时-test": {"电影.mp4": "file"}});
+});
+
+test("原生进度组件无法启动时，单独显示原因并保留源包", async () => {
+    const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, {workerStartupFailed: true});
+    await batch.click(true);
+    assert.match(batch.alerts[0], /无法启动 115 原生解压进度组件/);
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
 });
