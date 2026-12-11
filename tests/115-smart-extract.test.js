@@ -1,0 +1,292 @@
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {test} = require("node:test");
+const vm = require("node:vm");
+
+const script = readFileSync(join(__dirname, "..", "userscripts/115-smart-extract.user.js"), "utf8");
+const file = (name) => ({file_name: name, file_category: "1"});
+const folder = (name) => ({file_name: name, file_category: 0});
+
+function startScript(archiveName, index, options = {}) {
+    const calls = [];
+    const alerts = [];
+    const progress = [];
+    const clickHandlers = new Map();
+    const delegated = new Map();
+    const cloud = new Map([["root", [
+        {n: archiveName, fid: "archive", cid: "root", pc: "pc", archive: true},
+        ...(options.initial ?? [])
+    ]]]);
+    let nextId = 0;
+    let localButton;
+    let pendingExtraction;
+    const getId = (entry) => entry.fid || entry.cid;
+    const row = {
+        getAttribute(key) {
+            return {file_type: "1", cid: "root", title: archiveName, pick_code: "pc", file_id: "archive"}[key];
+        }
+    };
+
+    function copyToCloud(cid, items, itemIndex, prefix = "") {
+        const destination = cloud.get(cid);
+        for (const item of items) {
+            if (Number(item.file_category) === 0) {
+                const path = prefix ? prefix + "/" + item.file_name : item.file_name;
+                const children = itemIndex[path] ?? [];
+                if (!containsFiles(children, path, itemIndex)) continue;
+                const id = "dir-" + ++nextId;
+                destination.push({n: item.file_name, cid: id});
+                cloud.set(id, []);
+                copyToCloud(id, children, itemIndex, path);
+            } else {
+                destination.push({n: item.file_name, fid: "file-" + ++nextId, cid});
+            }
+        }
+    }
+
+    function containsFiles(items, prefix, itemIndex) {
+        return items.some(item => {
+            if (Number(item.file_category) === 1) return true;
+            const path = prefix + "/" + item.file_name;
+            return containsFiles(itemIndex[path] ?? [], path, itemIndex);
+        });
+    }
+
+    function $(target) {
+        if (target === row) {
+            return {
+                attr: key => row.getAttribute(key),
+                find: selector => ({
+                    length: selector === ".unzip" && localButton ? 1 : 0,
+                    prepend: node => { localButton = node; }
+                })
+            };
+        }
+        if (target?.button) return {closest: () => $(row)};
+        return {
+            on: (event, selector, callback) => delegated.set(selector, callback),
+            find: () => ({remove() {}}),
+            append: (html) => progress.push(html)
+        };
+    }
+
+    $.ajax = ({url, data, type, success, error}) => {
+        calls.push({url, data, type});
+        const path = url.split(".com")[1];
+        const itemIndex = options.indexByPickCode?.[data.pick_code] ?? index;
+        let response = {state: true};
+        if (path === "/files/extract_info") {
+            const page = itemIndex[data.file_name + "|" + data.next_marker] ?? itemIndex[data.file_name];
+            response = Array.isArray(page) ? {state: true, data: {list: page}} : page;
+        } else if (path === "/natsort/files.php") {
+            const entries = cloud.get(String(data.cid));
+            assert.ok(entries, "cloud folder exists " + data.cid);
+            const filtered = data.type === 5 ? entries.filter(entry => entry.archive) : entries;
+            const pageSize = options.cloudPageSize ?? data.limit;
+            response = {state: true, count: String(filtered.length), data: filtered.slice(data.offset, data.offset + pageSize)};
+        } else if (path === "/files/add") {
+            const parent = cloud.get(String(data.pid));
+            assert.ok(parent, "cloud parent exists");
+            assert.ok(!parent.some(item => item.n === data.cname), "no duplicate folder creations");
+            const id = "dir-" + ++nextId;
+            parent.push({n: data.cname, cid: id});
+            cloud.set(id, []);
+            response.cid = id;
+        } else if (path === "/files/add_extract_file" && type === "POST") {
+            assert.equal(data.paths, "文件");
+            if (options.submitRejected) {
+                response = {state: false, message: "提交被拒绝"};
+            } else {
+                const selection = new Set([...data.extract_file, ...data.extract_dir]);
+                const roots = [...(itemIndex[""] ?? itemIndex["|"].data.list), ...(itemIndex["|page2"]?.data?.list ?? [])];
+                pendingExtraction = {cid: String(data.to_pid), itemIndex, items: roots.filter(item => selection.has(item.file_name))};
+                response.data = {extract_id: "task"};
+            }
+        } else if (path === "/files/add_extract_file") {
+            assert.equal(data.extract_id, "task");
+            if (options.progressFailed) {
+                error();
+                return;
+            }
+            copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex);
+            response.data = {percent: "100"};
+        } else if (path === "/files/batch_rename") {
+            if (options.renameRejected) {
+                response = {state: false, message: "改名被拒绝"};
+            } else {
+                const [id, name] = Object.entries(data.files_new_name)[0];
+                const match = [...cloud.values()].flat().find(entry => getId(entry) === id);
+                assert.ok(match && !match.archive);
+                match.n = name;
+            }
+        } else if (path === "/files/move") {
+            const source = [...cloud.values()].find(entries => entries.some(entry => getId(entry) === data.fid));
+            assert.ok(source);
+            const [moved] = source.splice(source.findIndex(entry => getId(entry) === data.fid), 1);
+            cloud.get(String(data.pid)).push(moved);
+        } else if (path === "/rb/delete") {
+            const parent = cloud.get(String(data.pid));
+            parent.splice(parent.findIndex(entry => getId(entry) === data.fid[0]), 1);
+        } else {
+            assert.fail("unexpected API " + path);
+        }
+        success(response);
+    };
+
+    const document = {
+        body: {appendChild() {}},
+        createElement: () => ({}),
+        querySelector: (selector) => {
+            if (selector === ".left-tvf") return {appendChild() {}};
+            if (selector === ".list-contents li") return row;
+            if (selector === ".unzipallpre") return {addEventListener() {}};
+            return null;
+        }
+    };
+    class DOMParser {
+        parseFromString(html) {
+            return {body: {firstChild: {
+                button: true,
+                addEventListener: (event, fn) => clickHandlers.set(html, fn)
+            }}};
+        }
+    }
+
+    vm.runInNewContext(script, {
+        $,
+        document,
+        top: {document},
+        window: {alert: value => alerts.push(value)},
+        DOMParser,
+        setTimeout: fn => setImmediate(fn),
+        crypto: {randomUUID: () => "test"},
+        console
+    });
+
+    function tree(cid = "root") {
+        return Object.fromEntries(cloud.get(cid).filter(entry => !entry.archive).map(entry => [
+            entry.n, entry.fid ? "file" : tree(entry.cid)
+        ]));
+    }
+
+    async function click(single = false) {
+        if (single) {
+            delegated.get(".list-contents li").call(row);
+            clickHandlers.get([...clickHandlers.keys()].find(html => html.includes("class=\"unzip\"")))();
+        } else {
+            const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
+            await batch[1]();
+        }
+        for (let tick = 0; !progress.at(-1)?.includes("本次解压处理结束") && tick < 20; tick++) {
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
+    }
+
+    return {calls, alerts, cloud, tree, click};
+}
+
+const successfulCases = [
+    ["同名单文件夹", [folder("电影")], {"电影": [file("原名.mp4"), file("封面.jpg")]},
+        {"电影": {"原名.mp4": "file", "封面.jpg": "file"}}, false],
+    ["异名单文件夹", [folder("原目录")], {"原目录": [folder("下层")], "原目录/下层": [file("原名.mp4")]},
+        {"电影": {"下层": {"原名.mp4": "file"}}}, false],
+    ["单个同名视频和 3 个其他文件", [file("电影.mp4"), file("a.txt"), file("b.txt"), file("c.jpg")], {},
+        {"电影.mp4": "file"}, true],
+    ["单个异名视频和 3 个其他文件", [file("任意长度的原始文件名.MKV"), file("a.txt"), file("b.txt"), file("c.jpg")], {},
+        {"电影.MKV": "file"}, true],
+    ["单个同名视频和 4 个其他文件", [file("电影.mp4"), file("a"), file("b"), file("c"), file("d")], {},
+        {"电影": {"电影.mp4": "file", a: "file", b: "file", c: "file", d: "file"}}, false],
+    ["单个异名视频和 4 个其他文件", [file("异名.mp4"), file("a"), file("b"), file("c"), file("d")], {},
+        {"电影": {"异名.mp4": "file", a: "file", b: "file", c: "file", d: "file"}}, false],
+    ["多个视频和其他文件", [file("01.mp4"), file("02.webm"), file("a"), file("b"), file("c"), file("d")], {},
+        {"电影": {"01.mp4": "file", "02.webm": "file"}}, true],
+    ["多个文件夹，含空目录", [folder("a"), folder("b")], {a: [folder("a1")], "a/a1": [], b: [file("c")]},
+        {"电影": {a: {a1: {}}, b: {c: "file"}}}, false],
+    ["单个异名空文件夹", [folder("old")], {old: []}, {"电影": {}}, false],
+    ["文件夹和散文件混合，保留全部", [folder("电影"), file("片段.mp4"), file("说明.txt")], {"电影": [file("x")]},
+        {"电影": {"电影": {x: "file"}, "片段.mp4": "file", "说明.txt": "file"}}, false],
+    ["多视频且没有副文件", [file("a.mp4"), file("b.m4v")], {}, {"电影": {"a.mp4": "file", "b.m4v": "file"}}, false],
+    ["只有一个异名视频", [file("a.mov")], {}, {"电影.mov": "file"}, false],
+];
+for (const [label, root, subdirs, expected, retainsArchive] of successfulCases) {
+    test(label, async () => {
+        const batch = startScript("电影.zip", {"": root, ...subdirs});
+        await batch.click(label === "只有一个异名视频");
+        assert.deepEqual(batch.tree(), expected);
+        assert.deepEqual(batch.alerts, []);
+        assert.equal(batch.cloud.get("root").some(item => item.archive), retainsArchive);
+    });
+}
+
+const failures = [
+    ["全是文档和图片", {"": [file("a.png"), file("b.txt")]}, /顶层没有视频或文件夹/],
+    ["空包", {"": []}, /压缩包为空/],
+    ["顶层包含压缩包，优先拒绝", {"": [file("a.mp4"), file("inside.TAR.GZ")]}, /inside.TAR.GZ/],
+    ["深层包含分卷压缩包，优先拒绝",
+        {"": [folder("a"), file("a.mp4")], a: [folder("b")], "a/b": [file("inside.7z.001")]}, /a\/b\/inside\.7z\.001/],
+    ["第二页包含嵌套压缩包",
+        {"|": {state: true, data: {list: [file("a.mp4")], next_marker: "page2"}},
+         "|page2": {state: true, data: {list: [file("b.rar")]}}}, /b\.rar/],
+    ["子目录不可读", {"": [folder("坏目录")], "坏目录": {state: false, message: "目录不可读"}}, /目录不可读/],
+    ["分页标记异常",
+        {"|": {state: true, data: {list: [file("a.mp4")], next_marker: "page2"}},
+         "|page2": {state: true, data: {list: [file("b.mp4")], next_marker: "page2"}}}, /分页标记/],
+];
+for (const [label, index, message] of failures) {
+    test(label, async () => {
+        const batch = startScript("电影.zip", index);
+        await batch.click();
+        assert.match(batch.alerts[0], message);
+        assert.deepEqual(batch.calls.filter(call => call.type === "POST"), []);
+        assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    });
+}
+
+test("目标重名在第二页，跳过该压缩包，已有文件保持完整", async () => {
+    const batch = startScript("电影.zip", {"": [file("other.mp4")]}, {
+        initial: [{n: "电影.mp4", fid: "existing", cid: "root"}],
+        cloudPageSize: 1
+    });
+    await batch.click();
+    assert.match(batch.alerts[0], /已有同名/);
+    assert.deepEqual(batch.calls.filter(call => call.type === "POST"), []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+});
+
+test("115 拒绝提交时清理本次创建的空目录并保留源包", async () => {
+    const batch = startScript("电影.zip", {"": [file("a.mp4"), file("b.mp4")]}, {submitRejected: true});
+    await batch.click();
+    assert.match(batch.alerts[0], /提交被拒绝/);
+    assert.deepEqual(batch.tree(), {});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+});
+
+test("无法查询云端进度时保留可能仍在写入的目录和源包", async () => {
+    const batch = startScript("电影.zip", {"": [file("a.mp4"), file("b.mp4")]}, {progressFailed: true});
+    await batch.click();
+    assert.match(batch.alerts[0], /已创建的目标目录「电影」/);
+    assert.deepEqual(batch.tree(), {"电影": {}});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+});
+
+test("重命名失败时保留已解压的视频和原包", async () => {
+    const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, {renameRejected: true});
+    await batch.click();
+    assert.match(batch.alerts[0], /改名被拒绝/);
+    assert.deepEqual(batch.tree(), {"解压临时-test": {"原名.mp4": "file"}});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+});
+
+test("批量解压跳过含嵌套压缩包的项目，并继续处理后续项目", async () => {
+    const batch = startScript("电影.zip", {"": [file("inner.zip")]}, {
+        initial: [{n: "第二个.zip", pc: "pc2", fid: "archive2", cid: "root", archive: true}],
+        indexByPickCode: {pc2: {"": [file("第二个.mp4")]}}
+    });
+    await batch.click();
+    assert.equal(batch.alerts.length, 1);
+    assert.match(batch.alerts[0], /电影.zip.*\n.*inner.zip/);
+    assert.deepEqual(batch.tree(), {"第二个.mp4": "file"});
+    assert.deepEqual(batch.cloud.get("root").filter(item => item.archive).map(item => item.fid), ["archive"]);
+});
