@@ -90,7 +90,9 @@ function startScript(archiveName, index, options = {}) {
                     return;
                 }
                 const percent = extractProgress.shift() ?? "100";
-                if (+percent === 100) copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex);
+                if (+percent === 100) {
+                    copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex, pendingExtraction.sourcePath);
+                }
                 this.onmessage({data: {type: "update", data: {percent}}});
             });
         }
@@ -112,13 +114,13 @@ function startScript(archiveName, index, options = {}) {
             }
             const entries = cloud.get(String(data.cid));
             assert.ok(entries, "search is scoped to a real folder");
-            let hits = entries.filter(item => item.n.includes(data.search_value));
+            let hits = entries.filter(item => item.n.includes(data.search_value) && (data.type !== 5 || item.archive));
             if (lastMove && data.cid === lastMove.destination && destinationVisibilityReads > 0) {
                 destinationVisibilityReads--;
                 hits = hits.filter(item => item !== lastMove.item);
             }
             hits = hits.map(item => options.nestedSearchEnvelope ? {
-                name: item.n, file_type: item.fid ? "1" : "0", file_id: getId(item), parent_id: data.cid
+                name: item.n, file_type: item.fid ? "1" : "0", file_id: getId(item), parent_id: data.cid, pick_code: item.pc
             } : {...item, ...(item.fid ? {cid: data.cid} : {pid: data.cid})});
             hits.unshift(...(options.externalSearchHits ?? []));
             const size = options.cloudPageSize ?? data.limit;
@@ -129,23 +131,32 @@ function startScript(archiveName, index, options = {}) {
                 response = {state: true, count: String(hits.length), data: page, offset: data.offset};
             }
         } else if (path === "/natsort/files.php") {
-            if (options.rejectRootList && String(data.cid) === "root" && data.type !== 5) {
+            error({status: 405}, "error");
+            return;
+        } else if (path === "/files/medialist") {
+            assert.equal(data.cur, 1);
+            assert.equal(data.type, -1);
+            if (options.rejectStagingRead) {
                 error({status: 405}, "error");
                 return;
             }
             const entries = cloud.get(String(data.cid));
             assert.ok(entries, "cloud folder exists " + data.cid);
-            let filtered = data.type === 5 ? entries.filter(entry => entry.archive) : entries;
+            let filtered = entries.filter(entry => entry.fid);
             if (pendingExtraction?.cid === data.cid && !lastMove && filtered.length && stagedVisibilityReads > 0) {
                 stagedVisibilityReads--;
                 filtered = [];
             }
-            if (lastMove && data.cid === lastMove.source && cleanupVisibilityReads > 0) {
-                cleanupVisibilityReads--;
-                filtered = [lastMove.item];
-            }
-            const pageSize = options.cloudPageSize ?? data.limit;
-            response = {state: true, count: String(filtered.length), data: filtered.slice(data.offset, data.offset + pageSize)};
+            response = {state: true, count: String(filtered.length), data: filtered.slice(0, data.limit)};
+        } else if (path === "/category/get") {
+            const entries = cloud.get(String(data.cid));
+            assert.ok(entries, "folder stats are scoped to a real folder");
+            const delayed = lastMove && data.cid === lastMove.source && cleanupVisibilityReads-- > 0;
+            response = {
+                state: true,
+                count: String(delayed ? 1 : entries.filter(entry => entry.fid).length),
+                folder_count: String(entries.filter(entry => !entry.fid).length)
+            };
         } else if (path === "/files/add") {
             const parent = cloud.get(String(data.pid));
             assert.ok(parent, "cloud parent exists");
@@ -155,7 +166,7 @@ function startScript(archiveName, index, options = {}) {
             cloud.set(id, []);
             response.cid = id;
         } else if (path === "/files/add_extract_file" && type === "POST") {
-            assert.equal(data.paths, "文件");
+            assert.ok(data.paths === "文件" || data.paths.startsWith("文件/"));
             if (options.submitTimeout) {
                 error({status: 0}, "timeout");
                 return;
@@ -164,8 +175,15 @@ function startScript(archiveName, index, options = {}) {
                 response = {state: false, message: "提交被拒绝"};
             } else {
                 const selection = new Set([...data.extract_file, ...data.extract_dir]);
-                const roots = [...(itemIndex[""] ?? itemIndex["|"].data.list), ...(itemIndex["|page2"]?.data?.list ?? [])];
-                pendingExtraction = {cid: String(data.to_pid), itemIndex, items: roots.filter(item => selection.has(item.file_name))};
+                const sourcePath = data.paths.slice("文件/".length);
+                const roots = itemIndex[sourcePath] ?? [
+                    ...(itemIndex[sourcePath + "|"]?.data.list ?? []),
+                    ...(itemIndex[sourcePath + "|page2"]?.data.list ?? [])
+                ];
+                pendingExtraction = {
+                    cid: String(data.to_pid), itemIndex, sourcePath,
+                    items: roots.filter(item => selection.has(item.file_name))
+                };
                 response.data = {extract_id: "task"};
             }
         } else if (path === "/files/batch_rename") {
@@ -187,6 +205,10 @@ function startScript(archiveName, index, options = {}) {
                 const [moved] = source.splice(source.findIndex(entry => getId(entry) === data.fid), 1);
                 cloud.get(String(data.pid)).push(moved);
                 lastMove = {source: sourceId, destination: data.pid, item: moved};
+                if (options.addUnexpectedFolderAfterMove) {
+                    source.push({n: "其他目录", cid: "unexpected-folder"});
+                    cloud.set("unexpected-folder", []);
+                }
             }
         } else if (path === "/rb/delete") {
             const parent = cloud.get(String(data.pid));
@@ -477,9 +499,8 @@ test("原生进度组件无法启动时，单独显示原因并保留源包", as
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
 });
 
-test("原目录列表返回 405 时，用名称搜索处理单视频并确认移回", async () => {
+test("目录列表全部返回 405 时，单视频仍能读取临时结果、移回并清理", async () => {
     const batch = startScript("电影.zip", {"": [file("异名.mp4"), file("说明.xlsx")]}, {
-        rejectRootList: true,
         nestedSearchEnvelope: true,
         externalSearchHits: [{name: "电影.mp4", file_type: "1", file_id: "elsewhere", parent_id: "child"}]
     });
@@ -487,7 +508,9 @@ test("原目录列表返回 405 时，用名称搜索处理单视频并确认移
     assert.deepEqual(batch.alerts, []);
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.ok(batch.calls.some(call => call.url.endsWith("/files/search") && call.data.search_value === "电影.mp4"));
-    assert.ok(!batch.calls.some(call => call.url.endsWith("/natsort/files.php") && call.data.cid === "root"));
+    assert.ok(batch.calls.some(call => call.url.endsWith("/files/medialist") && call.data.cid !== "root"));
+    assert.ok(batch.calls.some(call => call.url.endsWith("/category/get") && call.data.cid !== "root"));
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/natsort/files.php")));
 });
 
 test("名称搜索也返回 405 时提示具体阶段，且不创建目录或提交解压", async () => {
@@ -495,4 +518,24 @@ test("名称搜索也返回 405 时提示具体阶段，且不创建目录或提
     await batch.click(true);
     assert.match(batch.alerts[0], /检查目标目录同名项失败：HTTP 405/);
     assert.deepEqual(batch.calls.filter(call => call.type === "POST"), []);
+});
+
+test("临时目录里另有文件夹时保留该目录，即使视频已经成功移回", async () => {
+    const batch = startScript("电影.zip", {"": [file("异名.mp4"), file("保留.xlsx")]}, {
+        addUnexpectedFolderAfterMove: true
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file", "解压临时-test": {"其他目录": {}}});
+    assert.match(batch.progress.at(-1), /临时目录待清理/);
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/rb/delete")));
+});
+
+test("提交前确认临时目录可读取，405 时不提交解压并清理空目录", async () => {
+    const batch = startScript("电影.zip", {"": [file("异名.mp4")]}, {rejectStagingRead: true});
+    await batch.click(true);
+    assert.match(batch.alerts[0], /读取临时目录中的解压视频失败：HTTP 405/);
+    assert.deepEqual(batch.tree(), {});
+    assert.ok(batch.cloud.get("root").some(item => item.archive));
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/files/add_extract_file")));
 });

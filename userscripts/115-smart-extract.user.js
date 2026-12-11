@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.5
+// @version      2026.12.12.6
 // @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -306,7 +306,14 @@ color:#FF4B30;
         if (folders.length) {
             if (entries.length === 1) {
                 const folder = folders[0];
-                return {entries, outputName: packageName, rename: folder.name !== packageName, allEntries: true};
+                if (folder.name === packageName) return {entries, outputName: packageName, allEntries: true};
+                return {
+                    entries: folder.children,
+                    paths: "文件/" + folder.name,
+                    outputName: packageName,
+                    wrap: true,
+                    allEntries: true
+                };
             }
             return {entries, outputName: packageName, wrap: true, allEntries: true};
         }
@@ -342,39 +349,6 @@ color:#FF4B30;
         return hasFiles;
     }
 
-    async function listCloudFiles(cid, {type = "", offset = 0, operation = "读取网盘目录"} = {}) {
-        return requireSuccess(await request115(operation, "//aps.115.com/natsort/files.php", {
-            cid,
-            aid: 1,
-            o: "user_ptime",
-            asc: 0,
-            offset,
-            show_dir: 1,
-            limit: 115,
-            natsort: 1,
-            count_folders: 1,
-            type,
-            format: "json"
-        }), "无法读取 115 文件列表");
-    }
-
-    async function findCloudEntry(cid, name, operation = "检查目标目录") {
-        let offset = 0;
-        while (true) {
-            const response = await listCloudFiles(cid, {offset, operation});
-            // 脚本运行在页面环境，避免依赖页面绑定的 Number 静态方法。
-            const count = +(response.count ?? -1);
-            if (!Array.isArray(response.data) || !(count >= 0 && count < 2 ** 53 && count % 1 === 0)) {
-                throw new Error("115 返回的目标目录列表不完整");
-            }
-            const match = response.data.find(item => item.n === name);
-            if (match) return match;
-            offset += response.data.length;
-            if (offset >= count) return undefined;
-            if (!response.data.length) throw new Error("无法完整读取目标目录");
-        }
-    }
-
     async function addDir(pid, name) {
         const response = requireSuccess(await request115("创建解压目录", "//webapi.115.com/files/add", {
             pid,
@@ -406,11 +380,11 @@ color:#FF4B30;
             for (const name of path) {
                 const key = JSON.stringify([String(parent), name]);
                 if (!knownFolders.has(key)) {
-                    const existing = await findCloudEntry(parent, name);
-                    if (existing && (existing.fid || !existing.cid)) {
+                    const existing = await findOutputByName(parent, name, "检查空目录");
+                    if (existing?.isFile) {
                         throw new Error("无法补建空目录，已有同名文件「" + name + "」");
                     }
-                    knownFolders.set(key, existing?.cid ?? await addDir(parent, name));
+                    knownFolders.set(key, existing?.id ?? await addDir(parent, name));
                 }
                 parent = knownFolders.get(key);
             }
@@ -421,18 +395,19 @@ color:#FF4B30;
         return new Promise(resolve => setTimeout(resolve, milliseconds));
     }
 
-    async function findOutputByName(cid, name, operation = "检查目标目录同名项") {
+    async function* searchCloudItems(cid, query, operation, type) {
         let offset = 0;
         // 用网盘的文件名搜索查询目标，避免为了检查重名逐页读取原目录。
         while (true) {
             const response = requireSuccess(await request115(operation, "//webapi.115.com/files/search", {
                 aid: 1,
                 cid,
-                search_value: name,
+                search_value: query,
                 cur: 1,
                 offset,
                 limit: 115,
-                format: "json"
+                format: "json",
+                ...(type == null ? {} : {type})
             }), operation + "失败，115 未返回有效结果");
             const items = Array.isArray(response.data) ? response.data : response.data?.list;
             const total = +(response.count ?? response.data?.count ?? -1);
@@ -442,23 +417,47 @@ color:#FF4B30;
                 throw new Error(operation + "失败，115 返回的搜索结果不完整");
             }
             const entries = Array.isArray(items) ? items : [];
-            for (const item of entries) {
-                if ((item.n ?? item.name ?? item.file_name) !== name) continue;
-                const fileType = item.file_type ?? item.fc;
-                const isFile = fileType == null ? isCloudFile(item) : String(fileType) === "1";
-                const id = isFile ? item.fid ?? item.file_id : item.file_id ?? item.cid;
-                const parent = item.parent_id ?? item.pid ?? (isFile ? item.cid : undefined);
-                if (parent == null || !id) {
-                    throw new Error(operation + "失败，同名搜索结果缺少上级目录或文件编号");
-                }
-                if (String(parent) === String(cid)) return {id};
-            }
+            for (const item of entries) yield item;
             offset += entries.length;
             if (offset >= total) return undefined;
             if (!entries.length || offset >= 10000) {
                 throw new Error(operation + "失败，无法完整读取同名搜索结果");
             }
         }
+    }
+
+    function cloudSearchEntry(item) {
+        const fileType = item.file_type ?? item.fc;
+        const isFile = isCloudFile(item) || String(fileType) === "1";
+        return {
+            isFile,
+            name: item.n ?? item.name ?? item.file_name,
+            id: isFile ? item.fid ?? item.file_id : item.file_id ?? item.cid,
+            parent: item.parent_id ?? item.pid ?? (isFile ? item.cid : undefined),
+            pickCode: item.pc ?? item.pick_code
+        };
+    }
+
+    async function findOutputByName(cid, name, operation = "检查目标目录同名项") {
+        for await (const item of searchCloudItems(cid, name, operation)) {
+            const entry = cloudSearchEntry(item);
+            if (entry.name !== name) continue;
+            if (entry.parent == null || !entry.id) {
+                throw new Error(operation + "失败，同名搜索结果缺少上级目录或文件编号");
+            }
+            if (String(entry.parent) === String(cid)) return entry;
+        }
+    }
+
+    async function findCloudArchives(cid) {
+        const archives = [];
+        for await (const item of searchCloudItems(cid, ".", "查找当前目录的压缩包", 5)) {
+            const {isFile, name, id, parent, pickCode} = cloudSearchEntry(item);
+            if (isFile && id && pickCode && name && String(parent) === String(cid) && !name.includes("无法云解压")) {
+                archives.push({pick_code: pickCode, file_name: name, cid, fid: id});
+            }
+        }
+        return archives;
     }
 
     async function assertOutputAvailable(cid, name) {
@@ -481,29 +480,38 @@ color:#FF4B30;
     }
 
     async function readStagedOutput(cid, source) {
-        // 这里是专供单一条目解压的新目录。115 返回的结果名字可能已被调整。
-        const response = await listCloudFiles(cid, {operation: "读取临时目录中的解压结果"});
-        const count = +(response.count ?? -1);
-        if (!Array.isArray(response.data) || ![0, 1].includes(count) || response.data.length > 1) {
+        // 临时目录只接收一个视频，文件列表可直接按目录编号读取。
+        const response = requireSuccess(await request115("读取临时目录中的解压视频",
+            "//webapi.115.com/files/medialist", {
+                cid, aid: 1, cur: 1, type: -1, limit: 2, offset: 0
+            }), "无法读取解压视频");
+        const items = Array.isArray(response.data) ? response.data : response.data?.list;
+        const count = +(response.count ?? response.data?.count ?? -1);
+        if (count === 0 && (items == null || items.length === 0)) return undefined;
+        if (!Array.isArray(items) || ![0, 1].includes(count) || items.length > 1) {
             throw new Error("临时目录结果不唯一，无法确认要整理的条目");
         }
-        if (count !== 1 || response.data.length !== 1) return undefined;
-        const output = response.data[0];
-        const isFile = isCloudFile(output);
-        const id = isFile ? output.fid : output.cid;
-        if (!id || isFile === source.isFolder) throw new Error("临时目录中的结果类型与预期不符");
-        if (isFile && /^\d+$/.test(source.size) && /^\d+$/.test(output.s) && +source.size !== +output.s) {
+        if (count !== 1 || items.length !== 1) return undefined;
+        const output = items[0];
+        const id = output.fid ?? output.file_id;
+        const name = output.n ?? output.name ?? output.file_name;
+        const parent = output.parent_id ?? output.pid ?? output.cid;
+        const size = output.s ?? output.size ?? output.file_size;
+        if (!id || !name || (parent != null && String(parent) !== String(cid))) {
+            throw new Error("115 未返回临时目录中可确认的视频");
+        }
+        if (/^\d+$/.test(source.size) && /^\d+$/.test(size) && +source.size !== +size) {
             // 文件列表可能先出现条目，再显示完整大小。
             return undefined;
         }
-        return {id, name: output.n};
+        return {id, name};
     }
 
-    async function releaseArchiveEntries(pickCode, cid, entries, onProgress) {
+    async function releaseArchiveEntries(pickCode, cid, entries, onProgress, paths = "文件") {
         const response = await request115("提交云解压任务", "//webapi.115.com/files/add_extract_file", {
             pick_code: pickCode,
             to_pid: cid,
-            paths: "文件",
+            paths,
             extract_file: entries.filter(entry => !entry.isFolder).map(entry => entry.name),
             extract_dir: entries.filter(entry => entry.isFolder).map(entry => entry.name)
         }, "POST");
@@ -624,9 +632,12 @@ color:#FF4B30;
         let releaseAttempted = false;
         let completionStatus = 100;
         try {
+            if (plan.rename && await readStagedOutput(targetCid, plan.entries[0])) {
+                throw new Error("新建的临时目录里已有文件，请检查目录后重试");
+            }
             if (releasable.length) {
                 releaseAttempted = true;
-                await releaseArchiveEntries(pickCode, targetCid, releasable, onProgress);
+                await releaseArchiveEntries(pickCode, targetCid, releasable, onProgress, plan.paths);
             }
             await ensureEmptyFolders(targetCid, emptyFolders);
             if (plan.rename) {
@@ -679,8 +690,11 @@ color:#FF4B30;
 
     async function removeEmptyOutputFolder(parent, cid) {
         try {
-            const response = await listCloudFiles(cid);
-            if (+(response.count ?? -1) !== 0 || !Array.isArray(response.data) || response.data.length) return false;
+            const response = await request115("检查临时目录是否为空", "//webapi.115.com/category/get", {aid: 1, cid});
+            const count = response.count ?? response.data?.count;
+            const folderCount = response.folder_count ?? response.data?.folder_count;
+            if (response.state === false || response.state === 0 ||
+                ![0, "0"].includes(count) || ![0, "0"].includes(folderCount)) return false;
             requireSuccess(await deleteFiles(parent, [cid]), "无法清理空的解压目录");
             return true;
         } catch (error) {
@@ -850,19 +864,7 @@ color:#FF4B30;
         const first = document.querySelector(".list-contents li");
         const cid = first?.getAttribute(first.getAttribute("file_type") === "0" ? "p_id" : "cid") || 0;
         try {
-            const archives = [];
-            let offset = 0;
-            while (true) {
-                const response = await listCloudFiles(cid, {type: 5, offset});
-                if (!Array.isArray(response.data)) throw new Error("115 返回的压缩包列表不完整");
-                for (const item of response.data) {
-                    if (item.fid && item.pc && !item.n.includes("无法云解压")) {
-                        archives.push({pick_code: item.pc, file_name: item.n, cid: item.cid, fid: item.fid});
-                    }
-                }
-                offset += response.data.length;
-                if (!response.data.length || offset >= +(response.count ?? offset)) break;
-            }
+            const archives = await findCloudArchives(cid);
             if (archives.length) await queueExtractions(archives);
             else window.alert("当前目录没有可批量解压的压缩包");
         } catch (error) {
@@ -912,20 +914,11 @@ color:#FF4B30;
     });
     async function multiPushExtract(cid) {
         try {
-            const fileslist = await listCloudFiles(cid, {type: 5});
-            for (const f of fileslist.data) {
-                if (f.fid && f.pc && !f.n.includes("无法云解压")) {
-                    const domObj = {
-                        pick_code: f.pc,
-                        file_name: f.n,
-                        cid: f.cid,
-                        fid: f.fid,
-                        zipfilename: f.n
-                    };
-                    pcDomlist.set(f.n, domObj);
-                    unzipPrelist.set(f.n, 0);
-                    waitUnzipPre(domObj);
-                }
+            for (const archive of await findCloudArchives(cid)) {
+                const domObj = {...archive, zipfilename: archive.file_name};
+                pcDomlist.set(archive.file_name, domObj);
+                unzipPrelist.set(archive.file_name, 0);
+                waitUnzipPre(domObj);
             }
         } catch (error) {
             window.alert(error.message);
