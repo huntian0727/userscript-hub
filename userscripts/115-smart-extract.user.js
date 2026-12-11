@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.8
+// @version      2026.12.12.9
 // @description  根据压缩包内容选择解压文件、自动命名，可逐一解压 115 文件列表中勾选的压缩包。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -883,8 +883,10 @@ color:#FF4B30;
 
     const pcDomlist = new Map();
     const batchButton = createtag(
-        '<a href="javascript:void(0)" class="button btn-line unzipall" title="逐一解压勾选的压缩包">' +
-        '<i class="icon-operate ifo-share"></i><span>批量解压</span></a>'
+        '<button type="button" id="115-smart-extract-batch-button" title="逐一解压勾选的压缩包" ' +
+        'style="position:fixed;right:24px;bottom:32px;z-index:1000000000;min-height:36px;' +
+        'padding:0 14px;border:1px solid #3264d3;border-radius:8px;background:#2455c4;' +
+        'color:#fff;cursor:pointer;font:600 14px/1.4 sans-serif;white-space:nowrap">批量解压</button>'
     );
     batchButton.addEventListener("click", async function() {
         try {
@@ -903,15 +905,17 @@ color:#FF4B30;
     <a>
     `;
     const preButton = createtag(unzipbtnPush);
-    function mountToolbarButtons() {
-        if (batchButton.parentNode?.isConnected && preButton.parentNode === batchButton.parentNode) return;
+    function mountControls() {
+        // 115 勾选文件后可能隐藏或替换普通工具栏，批量按钮挂在文件页文档上。
+        const fileList = document.querySelector(".list-contents, .list-thumb, #js_data_list");
+        if (fileList && batchButton.parentNode !== document.body) document.body.appendChild(batchButton);
+        if (!fileList && batchButton.parentNode === document.body) batchButton.remove();
+
         const toolbar = document.querySelector(".left-tvf");
-        if (!toolbar) return;
-        if (batchButton.parentNode !== toolbar) toolbar.appendChild(batchButton);
-        if (preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
+        if (toolbar && preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
     }
-    mountToolbarButtons();
-    new MutationObserver(mountToolbarButtons).observe(document.body, {childList: true, subtree: true});
+    mountControls();
+    new MutationObserver(mountControls).observe(document.body, {childList: true, subtree: true});
     let unzipPreWait=false;
     //预解压进度
     let unzipPrelist= new Map();

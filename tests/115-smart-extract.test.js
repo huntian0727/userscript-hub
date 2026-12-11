@@ -15,6 +15,7 @@ function startScript(archiveName, index, options = {}) {
     const workerCalls = [];
     const taskEvents = [];
     const clickHandlers = new Map();
+    const parsedControls = new Map();
     const documentHandlers = new Map();
     const cloud = new Map([["root", [
         {n: archiveName, fid: "archive", cid: "root", pc: "pc", archive: true},
@@ -245,7 +246,7 @@ function startScript(archiveName, index, options = {}) {
     const toolbar = {isConnected: true, appendChild(node) { node.parentNode = this; }};
     const document = {
         body: {
-            appendChild() {},
+            appendChild(node) { node.parentNode = this; },
             querySelector: () => null,
             insertAdjacentHTML: (position, html) => progress.push(html)
         },
@@ -259,16 +260,21 @@ function startScript(archiveName, index, options = {}) {
         querySelectorAll: () => rows,
         querySelector: (selector) => {
             if (selector === ".left-tvf") return options.withoutToolbar ? null : toolbar;
+            if (selector === ".list-contents, .list-thumb, #js_data_list") return document.body;
             if (selector === ".list-contents li") return row;
             return null;
         }
     };
     class DOMParser {
         parseFromString(html) {
-            return {body: {firstChild: {
+            const parsedNode = {
+                isConnected: true,
+                parentNode: {isConnected: true},
                 closest: () => row,
                 addEventListener: (event, fn) => clickHandlers.set(html, fn)
-            }}};
+            };
+            parsedControls.set(html, parsedNode);
+            return {body: {firstChild: parsedNode}};
         }
     }
 
@@ -310,6 +316,7 @@ function startScript(archiveName, index, options = {}) {
 
     function clickBatchButton() {
         const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
+        assert.equal(parsedControls.get(batch[0]).parentNode, document.body);
         return batch[1]();
     }
 
@@ -627,4 +634,11 @@ test("未勾选、或只勾选非压缩文件时，批量解压提示且不发�
         assert.deepEqual(batch.alerts, ["请先勾选需要解压的压缩包"]);
         assert.deepEqual(batch.calls, []);
     }
+});
+
+test("文件列表有勾选项时，即使普通工具栏不存在也能批量解压", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {withoutToolbar: true});
+    await batch.click();
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
 });
