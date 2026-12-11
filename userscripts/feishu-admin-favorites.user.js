@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.16.0
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
+// @version      0.17.0
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、豆包开放平台技能页嵌入、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://open.feishu.cn/app*
 // @updateURL    https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
@@ -75,6 +75,7 @@
     installUsageLogDefaults();
     installHitLogDecisionFilter();
     installDeviceOldDeepLink();
+    installDoubaoConsoleSkillsTab();
 
     function releaseAppPath(path) {
         return /^\/app\/cli_[a-z\d_-]+(?=\/|$)/i.exec(path)?.[0] ?? null;
@@ -3343,6 +3344,332 @@
         window.addEventListener('hashchange', () => void openTargetDevice());
         window.addEventListener('popstate', () => void openTargetDevice());
         void openTargetDevice();
+    }
+
+    function installDoubaoConsoleSkillsTab() {
+        const targetUrl = 'https://open.doubao.com/console/skills';
+        const tabLabel = '豆包开放平台技能';
+        const styleId = 'feishu-doubao-console-skills-style';
+        const activeAttr = 'data-feishu-doubao-console-active';
+        const tabAttr = 'data-feishu-doubao-console-tab';
+        const tabBtnAttr = 'data-feishu-doubao-console-tab-btn';
+        const panelAttr = 'data-feishu-doubao-console-panel';
+        const boundOverflows = new WeakSet();
+        let timer = 0;
+
+        const onBuiltinSkillPage = () => location.pathname.replace(/\/$/, '') === '/admin/ask/doubao/builtin-skill';
+
+        function ensureStyle() {
+            if (document.getElementById(styleId)) return;
+            const style = document.createElement('style');
+            style.id = styleId;
+            style.textContent = `
+                [${tabBtnAttr}] {
+                    position: relative;
+                    cursor: pointer;
+                    user-select: none;
+                    transition: color 0.15s ease;
+                }
+                [${tabBtnAttr}]:hover {
+                    color: #3370ff !important;
+                }
+                [${activeAttr}="true"] .ud__tabs__tab:not([${tabBtnAttr}]) {
+                    color: #646a73 !important;
+                    font-weight: 400 !important;
+                }
+                [${activeAttr}="true"] .ud__tabs__tab-bar-ink {
+                    opacity: 0 !important;
+                }
+                [${activeAttr}="true"] [${tabBtnAttr}] {
+                    color: #3370ff !important;
+                    font-weight: 500 !important;
+                }
+                [${activeAttr}="true"] [${tabBtnAttr}]::after {
+                    content: "";
+                    position: absolute;
+                    left: 0;
+                    right: 0;
+                    bottom: 0;
+                    height: 2px;
+                    background: #3370ff;
+                    border-radius: 1px;
+                }
+                [${activeAttr}="true"] > :not(.ud__tabs):not([${panelAttr}]) {
+                    display: none !important;
+                }
+                [${panelAttr}] {
+                    display: none;
+                    flex: 1 1 auto;
+                    min-height: calc(100vh - 158px);
+                    flex-direction: column;
+                    margin: 0 -20px;
+                    background: #fff;
+                }
+                [${activeAttr}="true"] > [${panelAttr}] {
+                    display: flex;
+                }
+                [${panelAttr}] .feishu-doubao-bar {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 12px;
+                    height: 40px;
+                    padding: 0 20px;
+                    background: #f7f8fa;
+                    border-bottom: 1px solid #dee0e3;
+                    font-size: 12px;
+                    color: #646a73;
+                    flex-shrink: 0;
+                }
+                [${panelAttr}] .feishu-doubao-bar-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    min-width: 0;
+                }
+                [${panelAttr}] .feishu-doubao-bar-title {
+                    font-weight: 500;
+                    color: #1f2329;
+                    white-space: nowrap;
+                }
+                [${panelAttr}] .feishu-doubao-bar-url {
+                    color: #8f959e;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+                [${panelAttr}] .feishu-doubao-bar-actions {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    flex-shrink: 0;
+                }
+                [${panelAttr}] .feishu-doubao-btn {
+                    height: 26px;
+                    padding: 0 10px;
+                    border: 1px solid #d0d3d6;
+                    border-radius: 6px;
+                    background: #fff;
+                    color: #1f2329;
+                    font-size: 12px;
+                    line-height: 24px;
+                    cursor: pointer;
+                    text-decoration: none;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 4px;
+                }
+                [${panelAttr}] .feishu-doubao-btn:hover {
+                    border-color: #3370ff;
+                    color: #3370ff;
+                }
+                [${panelAttr}] .feishu-doubao-tip {
+                    padding: 10px 20px;
+                    background: #f0f4ff;
+                    border-bottom: 1px solid #d6e4ff;
+                    color: #1f2329;
+                    font-size: 12px;
+                    line-height: 1.6;
+                }
+                [${panelAttr}] .feishu-doubao-tip[hidden] {
+                    display: none;
+                }
+                [${panelAttr}] .feishu-doubao-tip code {
+                    padding: 1px 5px;
+                    border-radius: 4px;
+                    background: rgba(51, 112, 255, 0.1);
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                }
+                [${panelAttr}] .feishu-doubao-frame-wrap {
+                    flex: 1 1 auto;
+                    min-height: 600px;
+                    height: calc(100vh - 198px);
+                    display: flex;
+                    flex-direction: column;
+                }
+                [${panelAttr}] iframe {
+                    width: 100%;
+                    height: 100%;
+                    flex: 1 1 auto;
+                    border: 0;
+                    background: #fff;
+                }
+            `;
+            (document.head ?? document.documentElement).appendChild(style);
+        }
+
+        function ensureIframeLoaded(panel) {
+            const wrap = panel.querySelector('.feishu-doubao-frame-wrap');
+            if (!wrap) return null;
+            let iframe = wrap.querySelector('iframe');
+            if (!iframe) {
+                iframe = document.createElement('iframe');
+                iframe.src = targetUrl;
+                iframe.title = tabLabel;
+                iframe.allow = 'clipboard-read; clipboard-write';
+                iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+                wrap.appendChild(iframe);
+            }
+            return iframe;
+        }
+
+        function setConsoleActive(container, active) {
+            if (!container) return;
+            if (active) {
+                container.setAttribute(activeAttr, 'true');
+                const panel = container.querySelector(`:scope > [${panelAttr}]`);
+                if (panel) ensureIframeLoaded(panel);
+            } else {
+                container.removeAttribute(activeAttr);
+            }
+            const btn = container.querySelector(`[${tabBtnAttr}]`);
+            if (btn) btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+
+        function buildPanel(container) {
+            const panel = document.createElement('div');
+            panel.setAttribute(panelAttr, '1');
+
+            const bar = document.createElement('div');
+            bar.className = 'feishu-doubao-bar';
+
+            const left = document.createElement('div');
+            left.className = 'feishu-doubao-bar-left';
+            const title = document.createElement('span');
+            title.className = 'feishu-doubao-bar-title';
+            title.textContent = '豆包开放平台 · 技能列表';
+            const urlText = document.createElement('span');
+            urlText.className = 'feishu-doubao-bar-url';
+            urlText.textContent = targetUrl;
+            left.append(title, urlText);
+
+            const actions = document.createElement('div');
+            actions.className = 'feishu-doubao-bar-actions';
+
+            const reloadBtn = document.createElement('button');
+            reloadBtn.type = 'button';
+            reloadBtn.className = 'feishu-doubao-btn';
+            reloadBtn.textContent = '刷新页面';
+            reloadBtn.addEventListener('click', () => {
+                const iframe = ensureIframeLoaded(panel);
+                if (iframe) iframe.src = targetUrl;
+            });
+
+            const openLink = document.createElement('a');
+            openLink.className = 'feishu-doubao-btn';
+            openLink.href = targetUrl;
+            openLink.target = '_blank';
+            openLink.rel = 'noopener noreferrer';
+            openLink.textContent = '新窗口打开';
+
+            const tip = document.createElement('div');
+            tip.className = 'feishu-doubao-tip';
+            tip.hidden = true;
+            tip.innerHTML = '若下方显示空白或提示拒绝连接，是因为 <code>open.doubao.com</code> 返回了 <code>X-Frame-Options: SAMEORIGIN</code>。请在浏览器扩展（如 Header Editor）中添加“修改响应头”规则：匹配规则 <code>^https://open\\.doubao\\.com/</code>，头名称 <code>x-frame-options</code>（留空删除），刷新即可正常嵌入。';
+
+            const tipBtn = document.createElement('button');
+            tipBtn.type = 'button';
+            tipBtn.className = 'feishu-doubao-btn';
+            tipBtn.textContent = '白屏/跨域配置';
+            tipBtn.addEventListener('click', () => {
+                tip.hidden = !tip.hidden;
+            });
+
+            actions.append(reloadBtn, openLink, tipBtn);
+            bar.append(left, actions);
+
+            const frameWrap = document.createElement('div');
+            frameWrap.className = 'feishu-doubao-frame-wrap';
+
+            panel.append(bar, tip, frameWrap);
+            container.appendChild(panel);
+            return panel;
+        }
+
+        function deriveTabClass(overflow) {
+            const sample = overflow.querySelector(`.ud__tabs__tab:not([${tabBtnAttr}])`);
+            if (!sample) return 'ud__tabs__tab ud__tabs__tab--line ud-typography-title-5';
+            const classes = [...sample.classList].filter(name => name !== 'ud__tabs__tab--active' && name !== 'ud-typography-title-4');
+            if (!classes.includes('ud-typography-title-5')) classes.push('ud-typography-title-5');
+            return classes.join(' ');
+        }
+
+        function sync() {
+            if (!onBuiltinSkillPage()) return;
+            const tabBar = document.querySelector('.ud__tabs[class*="primaryTabs-"]') ??
+                document.querySelector('[class*="managementModule-"] > .ud__tabs');
+            const overflow = tabBar?.querySelector('.ud__overflow');
+            const container = tabBar?.parentElement;
+            if (!tabBar || !overflow || !container) return;
+
+            ensureStyle();
+
+            if (!boundOverflows.has(overflow)) {
+                boundOverflows.add(overflow);
+                overflow.addEventListener('click', event => {
+                    const nativeTab = event.target?.closest?.(`.ud__tabs__tab:not([${tabBtnAttr}])`);
+                    if (nativeTab) setConsoleActive(container, false);
+                });
+            }
+
+            if (!container.querySelector(`:scope > [${panelAttr}]`)) {
+                buildPanel(container);
+            }
+
+            if (!overflow.querySelector(`[${tabAttr}]`)) {
+                const nativeItems = [...overflow.querySelectorAll(`:scope > .ud__overflow__item:not([${tabAttr}])`)];
+                const item = document.createElement('div');
+                item.className = 'ud__overflow__item';
+                item.setAttribute(tabAttr, '1');
+                item.style.order = String(nativeItems.length);
+
+                const holder = document.createElement('div');
+                const btn = document.createElement('div');
+                btn.className = deriveTabClass(overflow);
+                btn.style.marginRight = '28px';
+                btn.setAttribute('role', 'tab');
+                btn.setAttribute('tabindex', '0');
+                btn.setAttribute('aria-selected', container.getAttribute(activeAttr) === 'true' ? 'true' : 'false');
+                btn.setAttribute(tabBtnAttr, '1');
+                btn.textContent = tabLabel;
+
+                const activate = event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setConsoleActive(container, true);
+                };
+                btn.addEventListener('click', activate);
+                btn.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') activate(event);
+                });
+
+                holder.appendChild(btn);
+                item.appendChild(holder);
+
+                const ink = overflow.querySelector(':scope > .ud__tabs__tab-bar-ink');
+                if (ink) overflow.insertBefore(item, ink);
+                else overflow.appendChild(item);
+            }
+        }
+
+        function schedule() {
+            if (timer) return;
+            timer = window.setTimeout(() => {
+                timer = 0;
+                sync();
+            }, 60);
+        }
+
+        const observer = new MutationObserver(() => {
+            if (onBuiltinSkillPage()) schedule();
+        });
+        if (document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+        }
+        window.navigation?.addEventListener('currententrychange', schedule);
+        window.addEventListener('popstate', schedule);
+        window.addEventListener('hashchange', schedule);
+        sync();
     }
 
     function installQuotaLookup() {
