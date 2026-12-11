@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.17.0
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、豆包开放平台技能页嵌入、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
+// @version      0.18.0
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、豆包开放平台技能页嵌入、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://open.feishu.cn/app*
 // @updateURL    https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
@@ -16,6 +16,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      api.github.com
+// @connect      huntian0727.github.io
 // ==/UserScript==
 
 (() => {
@@ -4341,6 +4342,9 @@
                 width: 30px; height: 30px; padding: 0;
                 color: var(--muted); border-color: transparent; font-size: 18px;
             }
+            .header-actions { display: flex; align-items: center; gap: 6px; }
+            .version-tag { font-size: 12px; color: var(--muted); font-weight: 500; }
+            .update-script { padding: 3px 8px; font-size: 12px; line-height: 1.4; }
             .tabs {
                 display: flex; gap: 4px; padding: 3px;
                 border-radius: 9px; background: var(--subtle);
@@ -4444,7 +4448,11 @@
                 <div class="panel-head">
                     <header>
                         <h2 id="title">飞书后台助手</h2>
-                        <button class="close" type="button" aria-label="关闭面板">×</button>
+                        <div class="header-actions">
+                            <span class="version-tag"></span>
+                            <button class="update-script" type="button" title="检查并更新到最新版本">更新脚本</button>
+                            <button class="close" type="button" aria-label="关闭面板">×</button>
+                        </div>
                     </header>
                     <div class="tabs" role="tablist" aria-label="后台助手功能">
                         <button type="button" role="tab" id="favorites-tab" aria-controls="favorites-view" aria-selected="true">常用入口</button>
@@ -4577,6 +4585,8 @@
     const addressField = root.querySelector('.address-field');
     const addressInput = root.querySelector('#favorite-address');
     const status = root.querySelector('.status');
+    const versionTag = root.querySelector('.version-tag');
+    const updateScriptButton = root.querySelector('.update-script');
     const tabs = [...root.querySelectorAll('[role="tab"]')];
     const backupTab = root.querySelector('#backup-tab');
     const editMenus = root.querySelector('.edit-menus');
@@ -5609,6 +5619,74 @@
         const message = editing ? '名称已更新' : (savedPath === null ? '已添加链接' : '已收藏当前页');
         saveFavorites(favorites, message);
         if (editing) manage.focus();
+    });
+
+    const scriptMetaUrl = 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js';
+    const scriptDownloadUrl = 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.user.js';
+    const localScriptVersion = typeof GM_info !== 'undefined' && GM_info?.script?.version ? String(GM_info.script.version) : '';
+    if (versionTag && localScriptVersion) versionTag.textContent = `v${localScriptVersion}`;
+
+    function compareScriptVersions(a, b) {
+        const pa = String(a ?? '').split('.').map(n => parseInt(n, 10) || 0);
+        const pb = String(b ?? '').split('.').map(n => parseInt(n, 10) || 0);
+        const len = Math.max(pa.length, pb.length);
+        for (let i = 0; i < len; i++) {
+            const diff = (pa[i] || 0) - (pb[i] || 0);
+            if (diff !== 0) return diff;
+        }
+        return 0;
+    }
+
+    let forceReinstallUntil = 0;
+    updateScriptButton?.addEventListener('click', () => {
+        if (forceReinstallUntil > Date.now()) {
+            forceReinstallUntil = 0;
+            window.open(scriptDownloadUrl, '_blank', 'noopener');
+            status.textContent = '已打开脚本更新安装页。';
+            return;
+        }
+        updateScriptButton.disabled = true;
+        updateScriptButton.textContent = '检查中…';
+        status.textContent = '正在检查最新版本…';
+
+        const finish = (message) => {
+            updateScriptButton.disabled = false;
+            updateScriptButton.textContent = '更新脚本';
+            if (message) status.textContent = message;
+        };
+
+        GM_xmlhttpRequest({
+            method: 'GET',
+            url: `${scriptMetaUrl}?t=${Date.now()}`,
+            headers: { 'Cache-Control': 'no-cache' },
+            timeout: 10000,
+            onload: (res) => {
+                const match = res.status >= 200 && res.status < 300
+                    ? String(res.responseText ?? '').match(/^\/\/\s*@version\s+([^\s]+)/m)
+                    : null;
+                const remoteVersion = match?.[1]?.trim() ?? '';
+                if (!remoteVersion) {
+                    window.open(scriptDownloadUrl, '_blank', 'noopener');
+                    finish('未能解析远端版本号，已直接打开最新版安装页。');
+                    return;
+                }
+                if (!localScriptVersion || compareScriptVersions(remoteVersion, localScriptVersion) > 0) {
+                    window.open(scriptDownloadUrl, '_blank', 'noopener');
+                    finish(`发现新版本 v${remoteVersion}，已打开更新安装页。`);
+                    return;
+                }
+                forceReinstallUntil = Date.now() + 8000;
+                finish(`当前已是最新版 v${localScriptVersion}（8 秒内再次点击可强制重装）。`);
+            },
+            onerror: () => {
+                window.open(scriptDownloadUrl, '_blank', 'noopener');
+                finish('检查版本失败，已直接打开最新版安装页。');
+            },
+            ontimeout: () => {
+                window.open(scriptDownloadUrl, '_blank', 'noopener');
+                finish('检查版本超时，已直接打开最新版安装页。');
+            }
+        });
     });
 
     GM_addValueChangeListener(storageKey, (_key, _oldValue, _newValue, remote) => {
