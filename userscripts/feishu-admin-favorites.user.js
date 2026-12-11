@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.18.0
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、豆包开放平台技能页嵌入、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
+// @version      0.19.0
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://open.feishu.cn/app*
 // @updateURL    https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
@@ -76,7 +76,7 @@
     installUsageLogDefaults();
     installHitLogDecisionFilter();
     installDeviceOldDeepLink();
-    installDoubaoConsoleSkillsTab();
+    installDoubaoConsoleTabs();
 
     function releaseAppPath(path) {
         return /^\/app\/cli_[a-z\d_-]+(?=\/|$)/i.exec(path)?.[0] ?? null;
@@ -3347,18 +3347,33 @@
         void openTargetDevice();
     }
 
-    function installDoubaoConsoleSkillsTab() {
-        const targetUrl = 'https://open.doubao.com/console/skills';
-        const tabLabel = '豆包开放平台技能';
+    function installDoubaoConsoleTabs() {
+        const routeConfigs = {
+            '/admin/ask/doubao/builtin-skill': {
+                targetUrl: 'https://open.doubao.com/console/skills',
+                tabLabel: '豆包开放平台技能',
+                barTitle: '豆包开放平台 · 技能列表',
+            },
+            '/admin/ask/doubao/skill-packages': {
+                targetUrl: 'https://open.doubao.com/console/plugins',
+                tabLabel: '豆包开放平台插件',
+                barTitle: '豆包开放平台 · 插件列表',
+            },
+        };
         const styleId = 'feishu-doubao-console-skills-style';
         const activeAttr = 'data-feishu-doubao-console-active';
         const tabAttr = 'data-feishu-doubao-console-tab';
         const tabBtnAttr = 'data-feishu-doubao-console-tab-btn';
         const panelAttr = 'data-feishu-doubao-console-panel';
+        const routeAttr = 'data-feishu-doubao-console-route';
         const boundOverflows = new WeakSet();
         let timer = 0;
 
-        const onBuiltinSkillPage = () => location.pathname.replace(/\/$/, '') === '/admin/ask/doubao/builtin-skill';
+        const currentRoutePath = () => location.pathname.replace(/\/$/, '');
+        const currentRouteConfig = () => {
+            const path = currentRoutePath();
+            return routeConfigs[path] ? { path, ...routeConfigs[path] } : null;
+        };
 
         function ensureStyle() {
             if (document.getElementById(styleId)) return;
@@ -3502,11 +3517,13 @@
         function ensureIframeLoaded(panel) {
             const wrap = panel.querySelector('.feishu-doubao-frame-wrap');
             if (!wrap) return null;
+            const targetUrl = panel.dataset.targetUrl || '';
+            if (!targetUrl) return null;
             let iframe = wrap.querySelector('iframe');
             if (!iframe) {
                 iframe = document.createElement('iframe');
                 iframe.src = targetUrl;
-                iframe.title = tabLabel;
+                iframe.title = panel.dataset.tabLabel || '豆包开放平台';
                 iframe.allow = 'clipboard-read; clipboard-write';
                 iframe.referrerPolicy = 'strict-origin-when-cross-origin';
                 wrap.appendChild(iframe);
@@ -3527,9 +3544,12 @@
             if (btn) btn.setAttribute('aria-selected', active ? 'true' : 'false');
         }
 
-        function buildPanel(container) {
+        function buildPanel(container, config) {
             const panel = document.createElement('div');
             panel.setAttribute(panelAttr, '1');
+            panel.setAttribute(routeAttr, config.path);
+            panel.dataset.targetUrl = config.targetUrl;
+            panel.dataset.tabLabel = config.tabLabel;
 
             const bar = document.createElement('div');
             bar.className = 'feishu-doubao-bar';
@@ -3538,10 +3558,10 @@
             left.className = 'feishu-doubao-bar-left';
             const title = document.createElement('span');
             title.className = 'feishu-doubao-bar-title';
-            title.textContent = '豆包开放平台 · 技能列表';
+            title.textContent = config.barTitle;
             const urlText = document.createElement('span');
             urlText.className = 'feishu-doubao-bar-url';
-            urlText.textContent = targetUrl;
+            urlText.textContent = config.targetUrl;
             left.append(title, urlText);
 
             const actions = document.createElement('div');
@@ -3553,12 +3573,12 @@
             reloadBtn.textContent = '刷新页面';
             reloadBtn.addEventListener('click', () => {
                 const iframe = ensureIframeLoaded(panel);
-                if (iframe) iframe.src = targetUrl;
+                if (iframe) iframe.src = config.targetUrl;
             });
 
             const openLink = document.createElement('a');
             openLink.className = 'feishu-doubao-btn';
-            openLink.href = targetUrl;
+            openLink.href = config.targetUrl;
             openLink.target = '_blank';
             openLink.rel = 'noopener noreferrer';
             openLink.textContent = '新窗口打开';
@@ -3566,7 +3586,7 @@
             const tip = document.createElement('div');
             tip.className = 'feishu-doubao-tip';
             tip.hidden = true;
-            tip.innerHTML = '若下方显示空白或提示拒绝连接，是因为 <code>open.doubao.com</code> 返回了 <code>X-Frame-Options: SAMEORIGIN</code>。请在浏览器扩展（如 Header Editor）中添加“修改响应头”规则：匹配规则 <code>^https://open\\.doubao\\.com/</code>，头名称 <code>x-frame-options</code>（留空删除），刷新即可正常嵌入。';
+            tip.innerHTML = '若下方显示空白或提示拒绝连接，是因为 <code>open.doubao.com</code> 返回了 <code>X-Frame-Options: SAMEORIGIN</code>。请在浏览器扩展（如 ModHeader / Header Editor）中移除 <code>https://open.doubao.com/*</code> 的 <code>x-frame-options</code> 响应头，然后点击右上角「刷新页面」。';
 
             const tipBtn = document.createElement('button');
             tipBtn.type = 'button';
@@ -3596,7 +3616,11 @@
         }
 
         function sync() {
-            if (!onBuiltinSkillPage()) return;
+            const config = currentRouteConfig();
+            if (!config) {
+                document.querySelectorAll(`[${activeAttr}="true"]`).forEach(el => el.removeAttribute(activeAttr));
+                return;
+            }
             const tabBar = document.querySelector('.ud__tabs[class*="primaryTabs-"]') ??
                 document.querySelector('[class*="managementModule-"] > .ud__tabs');
             const overflow = tabBar?.querySelector('.ud__overflow');
@@ -3613,8 +3637,19 @@
                 });
             }
 
+            const existingPanel = container.querySelector(`:scope > [${panelAttr}]`);
+            if (existingPanel && existingPanel.getAttribute(routeAttr) !== config.path) {
+                existingPanel.remove();
+                container.removeAttribute(activeAttr);
+            }
+            const existingTab = overflow.querySelector(`[${tabAttr}]`);
+            if (existingTab && existingTab.getAttribute(routeAttr) !== config.path) {
+                existingTab.remove();
+                container.removeAttribute(activeAttr);
+            }
+
             if (!container.querySelector(`:scope > [${panelAttr}]`)) {
-                buildPanel(container);
+                buildPanel(container, config);
             }
 
             if (!overflow.querySelector(`[${tabAttr}]`)) {
@@ -3622,6 +3657,7 @@
                 const item = document.createElement('div');
                 item.className = 'ud__overflow__item';
                 item.setAttribute(tabAttr, '1');
+                item.setAttribute(routeAttr, config.path);
                 item.style.order = String(nativeItems.length);
 
                 const holder = document.createElement('div');
@@ -3632,7 +3668,7 @@
                 btn.setAttribute('tabindex', '0');
                 btn.setAttribute('aria-selected', container.getAttribute(activeAttr) === 'true' ? 'true' : 'false');
                 btn.setAttribute(tabBtnAttr, '1');
-                btn.textContent = tabLabel;
+                btn.textContent = config.tabLabel;
 
                 const activate = event => {
                     event.preventDefault();
@@ -3662,7 +3698,7 @@
         }
 
         const observer = new MutationObserver(() => {
-            if (onBuiltinSkillPage()) schedule();
+            if (currentRouteConfig()) schedule();
         });
         if (document.body) {
             observer.observe(document.body, { childList: true, subtree: true });
