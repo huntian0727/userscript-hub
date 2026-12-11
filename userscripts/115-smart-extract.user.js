@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12
+// @version      2026.12.12.1
 // @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -222,7 +222,7 @@ color:#FF4B30;
     function requireSuccess(response, fallback) {
         if (!response?.state) {
             const error = new Error(response?.message || response?.error || fallback);
-            error.code = Number(response?.code || response?.errno);
+            error.code = +(response?.code || response?.errno);
             throw error;
         }
         return response;
@@ -338,14 +338,15 @@ color:#FF4B30;
         let offset = 0;
         while (true) {
             const response = await listCloudFiles(cid, {offset});
-            if (!Array.isArray(response.data) || response.count == null ||
-                !Number.isSafeInteger(Number(response.count)) || Number(response.count) < 0) {
+            // 脚本运行在页面环境，避免依赖页面绑定的 Number 静态方法。
+            const count = +(response.count ?? -1);
+            if (!Array.isArray(response.data) || !(count >= 0 && count < 2 ** 53 && count % 1 === 0)) {
                 throw new Error("115 返回的目标目录列表不完整");
             }
             const match = response.data.find(item => item.n === name);
             if (match) return match;
             offset += response.data.length;
-            if (offset >= Number(response.count)) return undefined;
+            if (offset >= count) return undefined;
             if (!response.data.length) throw new Error("无法完整读取目标目录");
         }
     }
@@ -432,9 +433,9 @@ color:#FF4B30;
                 error.extractId = extractId;
                 throw error;
             }
-            const percent = Number(progress.data?.percent);
-            if (percent >= 100) return;
-            if (Number.isFinite(percent) && percent >= 0 && percent > previousProgress) {
+            const percent = +(progress.data?.percent ?? -1);
+            if (percent >= 100 && percent < Infinity) return;
+            if (percent >= 0 && percent < 100 && percent > previousProgress) {
                 onProgress(percent);
                 previousProgress = percent;
                 deadline = Date.now() + stallTimeout;
@@ -508,7 +509,7 @@ color:#FF4B30;
     async function removeEmptyOutputFolder(parent, cid) {
         try {
             const response = await listCloudFiles(cid);
-            if (Number(response.count) !== 0 || !Array.isArray(response.data) || response.data.length) return false;
+            if (+(response.count ?? -1) !== 0 || !Array.isArray(response.data) || response.data.length) return false;
             requireSuccess(await deleteFiles(parent, [cid]), "无法清理空的解压目录");
             return true;
         } catch (error) {
@@ -680,7 +681,7 @@ color:#FF4B30;
                     }
                 }
                 offset += response.data.length;
-                if (!response.data.length || offset >= Number(response.count ?? offset)) break;
+                if (!response.data.length || offset >= +(response.count ?? offset)) break;
             }
             if (archives.length) await queueExtractions(archives);
             else window.alert("当前目录没有可批量解压的压缩包");

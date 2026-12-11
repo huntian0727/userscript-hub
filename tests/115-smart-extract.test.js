@@ -19,6 +19,7 @@ function startScript(archiveName, index, options = {}) {
         ...(options.initial ?? [])
     ]]]);
     let nextId = 0;
+    const extractProgress = [...(options.extractProgress ?? [])];
     let localButton;
     let pendingExtraction;
     const getId = (entry) => entry.fid || entry.cid;
@@ -109,8 +110,9 @@ function startScript(archiveName, index, options = {}) {
                 error();
                 return;
             }
-            copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex);
-            response.data = {percent: "100"};
+            const percent = extractProgress.shift() ?? "100";
+            if (+percent === 100) copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex);
+            response.data = {percent};
         } else if (path === "/files/batch_rename") {
             if (options.renameRejected) {
                 response = {state: false, message: "改名被拒绝"};
@@ -160,6 +162,7 @@ function startScript(archiveName, index, options = {}) {
         window: {alert: value => alerts.push(value)},
         DOMParser,
         setTimeout: fn => setImmediate(fn),
+        Number: options.numberBinding ?? Number,
         crypto: {randomUUID: () => "test"},
         console
     });
@@ -184,7 +187,7 @@ function startScript(archiveName, index, options = {}) {
         assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
     }
 
-    return {calls, alerts, cloud, tree, click};
+    return {calls, alerts, cloud, progress, tree, click};
 }
 
 const successfulCases = [
@@ -289,4 +292,16 @@ test("批量解压跳过含嵌套压缩包的项目，并继续处理后续项�
     assert.match(batch.alerts[0], /电影.zip.*\n.*inner.zip/);
     assert.deepEqual(batch.tree(), {"第二个.mp4": "file"});
     assert.deepEqual(batch.cloud.get("root").filter(item => item.archive).map(item => item.fid), ["archive"]);
+});
+
+test("页面的 Number 没有静态方法时，目录检查和解压进度仍可运行", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4"), file("说明.txt")]}, {
+        numberBinding: value => Number(value),
+        extractProgress: ["Infinity", "45", "100"]
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.ok(batch.progress.some(html => html.includes("(45%)")));
+    assert.ok(batch.progress.at(-1).includes("(100%)"));
 });
