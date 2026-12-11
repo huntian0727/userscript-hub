@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.4
+// @version      1.15.5
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -78,9 +78,10 @@
     try { url = new URL(link.href, location.href) } catch (_) { return '' }
     if (!/^https?:$/.test(url.protocol) ||
         (url.searchParams.get('mod') !== 'attachment' && !/\/attachment\.php$/i.test(url.pathname))) return ''
-    return [link.textContent, link.getAttribute('title'), link.getAttribute('download')]
+    const name = [link.textContent, link.getAttribute('title'), link.getAttribute('download')]
       .map((value) => String(value || '').replace(/\s+/g, ' ').trim())
       .find((value) => /\.txt$/i.test(value)) || ''
+    return /目录|百度/.test(name) ? '' : name
   }
 
   function resetTxtAttachmentPreview(record) {
