@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.4
+// @version      2026.12.12.5
 // @description  根据压缩包内容选择解压文件、自动命名，支持单个与批量处理。首次读取失败可先使用预解压。
 // @author       apwep
 // @match        https://115.com/*
@@ -421,8 +421,48 @@ color:#FF4B30;
         return new Promise(resolve => setTimeout(resolve, milliseconds));
     }
 
+    async function findOutputByName(cid, name, operation = "检查目标目录同名项") {
+        let offset = 0;
+        // 用网盘的文件名搜索查询目标，避免为了检查重名逐页读取原目录。
+        while (true) {
+            const response = requireSuccess(await request115(operation, "//webapi.115.com/files/search", {
+                aid: 1,
+                cid,
+                search_value: name,
+                cur: 1,
+                offset,
+                limit: 115,
+                format: "json"
+            }), operation + "失败，115 未返回有效结果");
+            const items = Array.isArray(response.data) ? response.data : response.data?.list;
+            const total = +(response.count ?? response.data?.count ?? -1);
+            const responseOffset = +(response.offset ?? response.data?.offset ?? offset);
+            if (!(total >= 0 && total < 2 ** 53 && total % 1 === 0) ||
+                responseOffset !== offset || (!Array.isArray(items) && total !== 0)) {
+                throw new Error(operation + "失败，115 返回的搜索结果不完整");
+            }
+            const entries = Array.isArray(items) ? items : [];
+            for (const item of entries) {
+                if ((item.n ?? item.name ?? item.file_name) !== name) continue;
+                const fileType = item.file_type ?? item.fc;
+                const isFile = fileType == null ? isCloudFile(item) : String(fileType) === "1";
+                const id = isFile ? item.fid ?? item.file_id : item.file_id ?? item.cid;
+                const parent = item.parent_id ?? item.pid ?? (isFile ? item.cid : undefined);
+                if (parent == null || !id) {
+                    throw new Error(operation + "失败，同名搜索结果缺少上级目录或文件编号");
+                }
+                if (String(parent) === String(cid)) return {id};
+            }
+            offset += entries.length;
+            if (offset >= total) return undefined;
+            if (!entries.length || offset >= 10000) {
+                throw new Error(operation + "失败，无法完整读取同名搜索结果");
+            }
+        }
+    }
+
     async function assertOutputAvailable(cid, name) {
-        if (await findCloudEntry(cid, name)) {
+        if (await findOutputByName(cid, name)) {
             throw new Error("目标目录已有同名文件或文件夹「" + name + "」，请先处理重名");
         }
     }
@@ -603,10 +643,9 @@ color:#FF4B30;
                     fid: output.id
                 }, "POST"), "无法把重命名后的结果移到原目录");
                 const confirmed = await waitForVisibleResult(async () => {
-                    const destination = await findCloudEntry(cid, plan.outputName, "确认结果已移回原目录");
+                    const destination = await findOutputByName(cid, plan.outputName, "确认结果已移回原目录");
                     if (!destination) return false;
-                    const id = isCloudFile(destination) ? destination.fid : destination.cid;
-                    if (String(id) !== String(output.id)) {
+                    if (String(destination.id) !== String(output.id)) {
                         throw new Error("原目录里的同名条目与本次解压结果不符");
                     }
                     return true;

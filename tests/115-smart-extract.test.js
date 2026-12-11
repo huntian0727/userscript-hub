@@ -105,17 +105,40 @@ function startScript(archiveName, index, options = {}) {
         if (path === "/files/extract_info") {
             const page = itemIndex[data.file_name + "|" + data.next_marker] ?? itemIndex[data.file_name];
             response = Array.isArray(page) ? {state: true, data: {list: page}} : page;
+        } else if (path === "/files/search") {
+            if (options.rejectSearch) {
+                error({status: 405}, "error");
+                return;
+            }
+            const entries = cloud.get(String(data.cid));
+            assert.ok(entries, "search is scoped to a real folder");
+            let hits = entries.filter(item => item.n.includes(data.search_value));
+            if (lastMove && data.cid === lastMove.destination && destinationVisibilityReads > 0) {
+                destinationVisibilityReads--;
+                hits = hits.filter(item => item !== lastMove.item);
+            }
+            hits = hits.map(item => options.nestedSearchEnvelope ? {
+                name: item.n, file_type: item.fid ? "1" : "0", file_id: getId(item), parent_id: data.cid
+            } : {...item, ...(item.fid ? {cid: data.cid} : {pid: data.cid})});
+            hits.unshift(...(options.externalSearchHits ?? []));
+            const size = options.cloudPageSize ?? data.limit;
+            const page = hits.slice(data.offset, data.offset + size);
+            if (options.nestedSearchEnvelope) {
+                response = {state: true, data: {count: hits.length, list: page, offset: data.offset}};
+            } else {
+                response = {state: true, count: String(hits.length), data: page, offset: data.offset};
+            }
         } else if (path === "/natsort/files.php") {
+            if (options.rejectRootList && String(data.cid) === "root" && data.type !== 5) {
+                error({status: 405}, "error");
+                return;
+            }
             const entries = cloud.get(String(data.cid));
             assert.ok(entries, "cloud folder exists " + data.cid);
             let filtered = data.type === 5 ? entries.filter(entry => entry.archive) : entries;
             if (pendingExtraction?.cid === data.cid && !lastMove && filtered.length && stagedVisibilityReads > 0) {
                 stagedVisibilityReads--;
                 filtered = [];
-            }
-            if (lastMove && data.cid === lastMove.destination && destinationVisibilityReads > 0) {
-                destinationVisibilityReads--;
-                filtered = filtered.filter(item => item !== lastMove.item);
             }
             if (lastMove && data.cid === lastMove.source && cleanupVisibilityReads > 0) {
                 cleanupVisibilityReads--;
@@ -314,13 +337,16 @@ for (const [label, index, message] of failures) {
 
 test("目标重名在第二页，跳过该压缩包，已有文件保持完整", async () => {
     const batch = startScript("电影.zip", {"": [file("other.mp4")]}, {
-        initial: [{n: "电影.mp4", fid: "existing", cid: "root"}],
+        initial: [
+            {n: "电影.mp4.备份", fid: "similar", cid: "root"},
+            {n: "电影.mp4", fid: "existing", cid: "root"}
+        ],
         cloudPageSize: 1
     });
     await batch.click();
     assert.match(batch.alerts[0], /已有同名/);
     assert.deepEqual(batch.calls.filter(call => call.type === "POST"), []);
-    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file", "电影.mp4.备份": "file"});
 });
 
 test("115 拒绝提交时清理本次创建的空目录并保留源包", async () => {
@@ -449,4 +475,24 @@ test("原生进度组件无法启动时，单独显示原因并保留源包", as
     assert.match(batch.alerts[0], /无法启动 115 原生解压进度组件/);
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
+});
+
+test("原目录列表返回 405 时，用名称搜索处理单视频并确认移回", async () => {
+    const batch = startScript("电影.zip", {"": [file("异名.mp4"), file("说明.xlsx")]}, {
+        rejectRootList: true,
+        nestedSearchEnvelope: true,
+        externalSearchHits: [{name: "电影.mp4", file_type: "1", file_id: "elsewhere", parent_id: "child"}]
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.ok(batch.calls.some(call => call.url.endsWith("/files/search") && call.data.search_value === "电影.mp4"));
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/natsort/files.php") && call.data.cid === "root"));
+});
+
+test("名称搜索也返回 405 时提示具体阶段，且不创建目录或提交解压", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {rejectSearch: true});
+    await batch.click(true);
+    assert.match(batch.alerts[0], /检查目标目录同名项失败：HTTP 405/);
+    assert.deepEqual(batch.calls.filter(call => call.type === "POST"), []);
 });
