@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.11
+// @version      1.15.12
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -1017,45 +1017,7 @@
 
   const webOutcomeLabels = {
     accepted: '115已受理', exists: '任务已存在', failed: '提交失败', uncertain: '结果待确认',
-    skipped: '其他区域正在提交', unsent: '未提交', waiting: '等待提交', sending: '正在提交'
-  }
-  const canRetryWebEntry = ({ status }) => status === 'failed' || status === 'unsent'
-
-  function setWebOutcome(entry, status, detail = '') {
-    entry.status = status
-    entry.statusNode.textContent = webOutcomeLabels[status] + (detail ? ' · ' + detail : '')
-  }
-
-  function createWebBatchResult(toolbar, batch, run) {
-    toolbar.querySelector(':scope > .tm115-download-result')?.remove()
-    const panel = document.createElement('details')
-    panel.className = 'tm115-download-result'
-    panel.open = true
-    panel.style.cssText = 'flex:1 0 100%;min-width:0;box-sizing:border-box;white-space:normal;text-align:left;overflow-wrap:anywhere;'
-    const summary = document.createElement('summary')
-    summary.setAttribute('aria-live', 'polite')
-    const destination = document.createElement('p')
-    destination.textContent = batch.savePath ? '提交路径：' + batch.savePath : '提交路径：已设置的115目录'
-    const list = document.createElement('ol')
-    list.style.cssText = 'max-height:240px;overflow:auto;margin:6px 0;padding-left:2em;'
-    batch.entries.forEach((entry, index) => {
-      const row = document.createElement('li')
-      row.style.cssText = 'display:list-item;list-style:decimal;'
-      entry.statusNode = document.createElement('span')
-      setWebOutcome(entry, 'waiting')
-      row.append(webLinkName(entry.link, index) + '：', entry.statusNode)
-      list.appendChild(row)
-    })
-    const stop = createButton('停止后续提交', () => {
-      batch.stopped = true
-      stop.disabled = true
-      summary.textContent = '正在停止，等待当前请求结束…'
-    })
-    const retry = createButton('重试失败或未提交的链接', () => run(batch.entries.filter(canRetryWebEntry)))
-    retry.hidden = true
-    panel.append(summary, destination, list, stop, retry)
-    toolbar.appendChild(panel)
-    return { summary, stop, retry }
+    skipped: '其他区域正在提交', unsent: '未提交'
   }
 
   function handleWebBatchDownload(button, linkSource) {
@@ -1070,44 +1032,37 @@
       savePath: links.length > 1 ? getForumTopicTitle() : '',
       entries: links.map((link) => ({ link, key: canonicalLinkKey(link) })),
     }
-    const run = (entries) => runWebDownloadBatch(toolbar, batch, entries, result)
-    const result = createWebBatchResult(toolbar, batch, run)
-    void run(batch.entries)
+    void runWebDownloadBatch(toolbar, batch, batch.entries)
   }
 
-  async function runWebDownloadBatch(toolbar, batch, entries, { summary, stop, retry }) {
+  async function runWebDownloadBatch(toolbar, batch, entries) {
     if (!entries.length || toolbar.dataset.busy === 'true') return
     toolbar.dataset.busy = 'true'
-    batch.stopped = false
     const buttons = [...toolbar.querySelectorAll(':scope > button')]
+    const buttonTexts = buttons.map((button) => button.textContent)
+    const progress = toolbar.querySelector(':scope > .tm-115-global-web-download')
     buttons.forEach((button) => { button.disabled = true })
-    retry.hidden = true
-    stop.hidden = false
-    stop.disabled = false
     const reserved = entries.filter((entry) => {
       if (pendingWebLinks.has(entry.key)) {
-        setWebOutcome(entry, 'skipped', '请查看另一处的提交结果')
+        entry.status = 'skipped'
+        entry.detail = '请查看另一处的提交结果'
         return false
       }
       pendingWebLinks.add(entry.key)
-      setWebOutcome(entry, 'waiting')
       return true
     })
     let completed = 0
     let batchError = ''
     try {
-      if (reserved.length) {
-        summary.textContent = '正在检查115登录和保存目录…'
-        batch.userId = await prepareWebDownloadTarget(batch)
-      }
+      if (reserved.length) batch.userId = await prepareWebDownloadTarget(batch)
       for (const entry of reserved) {
-        if (batch.stopped || !toolbar.isConnected) break
-        summary.textContent = `正在提交 ${completed + 1}/${reserved.length}…`
-        setWebOutcome(entry, 'sending')
+        if (!toolbar.isConnected) break
+        if (progress) progress.textContent = `正在提交 ${completed + 1}/${reserved.length}…`
         const auth = await fetchWebDownloadSign(batch.userId)
-        if (batch.stopped || !toolbar.isConnected) break
+        if (!toolbar.isConnected) break
         const outcome = await submitWebLink(entry.link, batch, auth)
-        setWebOutcome(entry, outcome.status, outcome.detail)
+        entry.status = outcome.status
+        entry.detail = outcome.detail || ''
         completed++
         pendingWebLinks.delete(entry.key)
         if (outcome.halt) {
@@ -1120,15 +1075,27 @@
     } finally {
       for (const entry of reserved.slice(completed)) {
         pendingWebLinks.delete(entry.key)
-        setWebOutcome(entry, 'unsent', batchError || '已停止后续提交')
+        entry.status = 'unsent'
+        entry.detail = batchError
       }
-      stop.hidden = true
-      retry.hidden = !batch.entries.some(canRetryWebEntry)
       delete toolbar.dataset.busy
-      buttons.forEach((button) => { button.disabled = false })
+      buttons.forEach((button, index) => {
+        button.disabled = false
+        button.textContent = buttonTexts[index]
+      })
       const counts = new Map()
       for (const { status } of batch.entries) counts.set(status, (counts.get(status) || 0) + 1)
-      summary.textContent = [...counts].map(([status, count]) => `${webOutcomeLabels[status]} ${count} 条`).join(' · ')
+      const summary = [...counts].map(([status, count]) => `${webOutcomeLabels[status] || webOutcomeLabels.unsent} ${count} 条`).join(' · ')
+      const lines = [
+        `提交完成：${summary}`,
+        batch.savePath ? '提交路径：' + batch.savePath : '提交路径：已设置的115目录',
+        ...batch.entries.map((entry, index) => {
+          const label = webOutcomeLabels[entry.status] || webOutcomeLabels.unsent
+          return `${index + 1}. ${webLinkName(entry.link, index)}：${label}${entry.detail ? ' · ' + entry.detail : ''}`
+        }),
+      ]
+      if (batchError) lines.push(batchError)
+      customNotify(lines)
       clearTimeout(linkScanTimer)
       linkScanTimer = setTimeout(findLinksAndCreateButtons, 180)
     }
@@ -1216,7 +1183,6 @@
     if (toolbar.dataset.linkKey === linkKey && toolbar.dataset.configKey === configKey) return
     toolbar.dataset.linkKey = linkKey
     toolbar.dataset.configKey = configKey
-    const results = toolbar.querySelector(':scope > .tm115-download-result')
     toolbar.replaceChildren()
 
     const summary = document.createElement('span')
@@ -1262,7 +1228,6 @@
       botButton.addEventListener('click', () => handleBotBatchDownload(botButton, linkSource))
       toolbar.appendChild(botButton)
     }
-    if (results) toolbar.appendChild(results)
   }
 
   function startAttachmentObserver() {
