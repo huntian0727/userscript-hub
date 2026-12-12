@@ -1,18 +1,20 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.9
-// @description  根据压缩包内容选择解压文件、自动命名，可逐一解压 115 文件列表中勾选的压缩包。首次读取失败可先使用预解压。
+// @version      2026.12.12.11
+// @description  按内容解压和命名，支持逐一解压勾选的压缩包和管理云解压密码池。
 // @author       apwep
 // @match        https://115.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=115.com
-// @grant        none
+// @grant        unsafeWindow
+// @grant        GM_getValue
+// @grant        GM_setValue
 // ==/UserScript==
 
 (function() {
     'use strict';
 
-    const preUpzip_timeout = 10 * 1000;
+    const pageWindow = typeof unsafeWindow === "undefined" ? window : unsafeWindow;
 
     var style = `
 .topfloat-cell-fix {
@@ -159,6 +161,49 @@ color:#FF4B30;
 .topfloat-cell-fix .unzip-suc .cont2{
 color:#FF4B30;
 }
+
+.smart-extract-password {
+    box-sizing: border-box;
+    width: min(620px, 94vw);
+    max-height: 88vh;
+    overflow: auto;
+    margin: auto;
+    padding: 20px;
+    border: 1px solid #45617c;
+    border-radius: 10px;
+    background: #19212b;
+    color: #dce8f4;
+    font: 14px/1.6 sans-serif;
+}
+.smart-extract-password::backdrop { background: #0009; }
+.smart-extract-password h2 { margin: 0 0 12px; color: inherit; font-size: 19px; }
+.smart-extract-password p { margin: 8px 0; overflow-wrap: anywhere; }
+.smart-extract-password .password-row { display: flex; gap: 4px; align-items: center; margin: 5px 0; }
+.smart-extract-password .password-row input { flex: 1; min-width: 60px; }
+.smart-extract-password .password-row span { cursor: grab; }
+.smart-extract-password input:not([type=checkbox]), .smart-extract-password textarea {
+    box-sizing: border-box;
+    background: #111820;
+    color: inherit;
+    border: 1px solid #45617c;
+    border-radius: 4px;
+    padding: 7px;
+    font: 14px/1.5 monospace;
+}
+.smart-extract-password textarea, .smart-extract-password form > input { display: block; width: 100%; }
+.smart-extract-password textarea { min-height: 80px; resize: vertical; }
+.smart-extract-password button {
+    background: #263547;
+    color: inherit;
+    border: 1px solid #45617c;
+    border-radius: 5px;
+    padding: 5px 9px;
+    margin: 3px;
+    cursor: pointer;
+}
+.smart-extract-password button:disabled { opacity: .45; cursor: default; }
+.smart-extract-password label { display: inline-block; margin: 5px 10px 5px 0; }
+.smart-extract-password [role=status] { color: #f1cd80; min-height: 22px; }
                 `;
 
     function createtag(tag){
@@ -180,18 +225,23 @@ color:#FF4B30;
         progressStyle.textContent = style;
         (progressDocument.head || progressDocument.body).appendChild(progressStyle);
     }
-    let win;
     const archiveButton = "[data-115-smart-extract]";
     document.addEventListener("mouseover", event => {
         const row = event.target?.closest?.(".list-contents li");
         if (!row?.getAttribute("pick_code")) return;
         const actions = row.querySelector(".file-opr");
-        if (actions && !actions.querySelector(archiveButton)) {
-            actions.prepend(createtag(
+        if (!actions) return;
+        let button = actions.querySelector(archiveButton);
+        if (!button) {
+            button = createtag(
                 '<a href="#" role="button" class="unzip" data-115-smart-extract>' +
                 '<i></i><div style="background:white"><span>解压缩</span></div></a>'
-            ));
+            );
+            actions.prepend(button);
         }
+        const label = button.querySelector("span");
+        const text = readStagingJob(archiveFromRow(row)) ? "继续整理" : "解压缩";
+        if (label.textContent !== text) label.textContent = text;
     }, true);
     document.addEventListener("click", event => {
         const button = event.target?.closest?.(archiveButton);
@@ -207,13 +257,45 @@ color:#FF4B30;
         queueExtractions([archive]).catch(error => window.alert("无法启动解压：" + error.message));
     }, true);
 
-
-
     const videoExtension = /\.(?:mp4|mkv|avi|mov|wmv|rmvb?|m4v|webm|flv|f4v|mpg|mpeg|mpe|m1v|m2v|ts|m2ts|mts|mxf|vob|asf|3gp|3g2|ogv|divx|dat|mp4v|m4s)$/i;
     const archiveExtension = /(?:\.(?:zip|zipx|rar|7z|tar|gz|gzip|tgz|bz2|bzip2|tbz2?|xz|txz|zst|tzst|lz|lz4|lzma|lzh|lha|cab|arj|ace|iso|wim|cpio|z|br|apk|jar|war|ear|xar|sitx?|dmg|pak|[rz]\d{2,3})(?:\.\d{3,})?|\.(?:001|7zip|rzip))$/i;
     const extractQueue = new Map();
-    let processingExtractions = false;
+    const stagingJobPrefix = "115-smart-extract:staging:";
+    const inMemoryStagingJobs = new Map();
+    const passwordSettingsKey = "unzipPasswordSettingsV1";
+    const previewUrl = "//webapi.115.com/files/push_extract";
+    let processingMode = "";
     let unziplist = new Map();
+
+    function readStagingJob(archive) {
+        const key = stagingJobPrefix + archive.pick_code;
+        let job = inMemoryStagingJobs.get(key);
+        if (!job) {
+            try {
+                job = JSON.parse(window.localStorage.getItem(key));
+            } catch {
+                return undefined;
+            }
+        }
+        if (job?.archiveId !== String(archive.fid || "") || job.parentId !== String(archive.cid) ||
+            !job.extractId || !job.targetCid || String(job.targetCid) === job.parentId ||
+            typeof job.folderName !== "string" || !job.folderName.startsWith("解压临时-") ||
+            typeof job.outputName !== "string" || !job.outputName ||
+            typeof job.source?.name !== "string" || !job.source.name) return undefined;
+        return job;
+    }
+
+    function writeStagingJob(archive, job) {
+        const key = stagingJobPrefix + archive.pick_code;
+        try {
+            if (job) window.localStorage.setItem(key, JSON.stringify(job));
+            else window.localStorage.removeItem(key);
+            inMemoryStagingJobs.delete(key);
+        } catch {
+            if (job) inMemoryStagingJobs.set(key, job);
+            else inMemoryStagingJobs.delete(key);
+        }
+    }
 
     function archiveFromRow(row) {
         return {
@@ -242,9 +324,219 @@ color:#FF4B30;
         return archives;
     }
 
-    function request115(operation, url, data, type = "GET") {
+    // 与一键推送脚本一样，仅去掉空行和完全相同的密码。
+    function normalizePasswords(value) {
+        const items = Array.isArray(value) ? value : String(value ?? "").split(/\r\n|\n|\r/);
+        return [...new Set(items.filter(item => typeof item === "string" && item.length && !/[\r\n]/.test(item)))];
+    }
+
+    function readPasswordSettings() {
+        const saved = GM_getValue(passwordSettingsKey, null);
+        if (saved) return {passwords: normalizePasswords(saved.passwords), autoTry: saved.autoTry !== false};
+        let legacy;
+        try { legacy = window.localStorage.getItem("secret"); } catch {}
+        const settings = {passwords: normalizePasswords([legacy]), autoTry: true};
+        if (settings.passwords.length) GM_setValue(passwordSettingsKey, settings);
+        return settings;
+    }
+
+    function passwordButton(label, action) {
+        const button = progressDocument.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        if (action) button.addEventListener("click", action);
+        return button;
+    }
+
+    function passwordCheckbox(label, checked = false) {
+        const field = progressDocument.createElement("label");
+        const input = progressDocument.createElement("input");
+        input.type = "checkbox";
+        input.checked = checked;
+        field.append(input, label);
+        return {field, input};
+    }
+
+    function passwordDialog(title) {
+        const dialog = progressDocument.createElement("dialog");
+        dialog.className = "smart-extract-password";
+        dialog.setAttribute("aria-label", title);
+        const heading = progressDocument.createElement("h2");
+        heading.textContent = title;
+        dialog.appendChild(heading);
+        dialog.addEventListener("close", () => dialog.remove(), {once: true});
+        return dialog;
+    }
+
+    function openPasswordManager() {
+        if (progressDocument.getElementById("115-smart-extract-password-manager")) return;
+        const settings = readPasswordSettings();
+        let draft = settings.passwords;
+        const dialog = passwordDialog("云解压密码池");
+        dialog.id = "115-smart-extract-password-manager";
+        const hint = progressDocument.createElement("p");
+        hint.textContent = "从上到下依次尝试。密码保存在当前浏览器的油猴脚本存储中。";
+        const autoTry = passwordCheckbox("自动尝试密码池", settings.autoTry);
+        const reveal = passwordCheckbox("显示密码");
+        const list = progressDocument.createElement("div");
+        const bulk = progressDocument.createElement("textarea");
+        bulk.placeholder = "每行一个密码，保留大小写和空格";
+        bulk.setAttribute("aria-label", "批量添加或导入密码");
+        bulk.spellcheck = false;
+        const message = progressDocument.createElement("p");
+        message.setAttribute("role", "status");
+
+        let dragIndex = null;
+        const move = (from, to) => {
+            if (to < 0 || to >= draft.length || from === to) return;
+            draft.splice(to, 0, draft.splice(from, 1)[0]);
+            render();
+        };
+        function render() {
+            list.replaceChildren();
+            draft.forEach((password, index) => {
+                const row = progressDocument.createElement("div");
+                row.className = "password-row";
+                const grip = progressDocument.createElement("span");
+                grip.textContent = "☰ " + (index + 1);
+                grip.title = "拖动调整顺序";
+                grip.draggable = true;
+                grip.addEventListener("dragstart", event => {
+                    dragIndex = index;
+                    event.dataTransfer.setData("text/plain", String(index));
+                });
+                grip.addEventListener("dragend", () => { dragIndex = null; });
+                row.addEventListener("dragover", event => { if (dragIndex !== null) event.preventDefault(); });
+                row.addEventListener("drop", event => {
+                    event.preventDefault();
+                    if (dragIndex !== null) move(dragIndex, index);
+                    dragIndex = null;
+                });
+                const input = progressDocument.createElement("input");
+                input.type = reveal.input.checked ? "text" : "password";
+                input.autocomplete = "off";
+                input.spellcheck = false;
+                input.value = password;
+                input.setAttribute("aria-label", "第 " + (index + 1) + " 个密码");
+                input.addEventListener("input", () => { draft[index] = input.value; });
+                const up = passwordButton("↑", () => move(index, index - 1));
+                up.setAttribute("aria-label", "上移第 " + (index + 1) + " 个密码");
+                up.disabled = index === 0;
+                const down = passwordButton("↓", () => move(index, index + 1));
+                down.setAttribute("aria-label", "下移第 " + (index + 1) + " 个密码");
+                down.disabled = index === draft.length - 1;
+                const first = passwordButton("置顶", () => move(index, 0));
+                first.disabled = index === 0;
+                row.append(grip, input, up, down, first, passwordButton("删除", () => {
+                    draft.splice(index, 1);
+                    render();
+                }));
+                list.appendChild(row);
+            });
+        }
+        function addPasswords(passwords) {
+            const previous = normalizePasswords(draft);
+            draft = normalizePasswords(previous.concat(passwords));
+            bulk.value = "";
+            render();
+            message.textContent = "新增 " + (draft.length - previous.length) + " 项，共 " + draft.length + " 个密码";
+        }
+        const add = passwordButton("添加到列表", () => addPasswords(normalizePasswords(bulk.value)));
+        const importList = passwordButton("导入 JSON", () => {
+            try {
+                const data = JSON.parse(bulk.value);
+                const passwords = Array.isArray(data) ? data : data?.unzipPasswordPoolV1;
+                if (!Array.isArray(passwords) || !passwords.every(value => typeof value === "string" && !/[\r\n]/.test(value))) {
+                    throw new Error("Invalid password list");
+                }
+                addPasswords(passwords);
+            } catch {
+                message.textContent = "请输入密码数组，或包含 unzipPasswordPoolV1 的油猴存储 JSON";
+            }
+        });
+        const copy = passwordButton("复制备份", async () => {
+            try {
+                await window.navigator.clipboard.writeText(JSON.stringify(normalizePasswords(draft)));
+                message.textContent = "已复制密码列表。请妥善保存含明文密码的备份。";
+            } catch {
+                message.textContent = "无法访问剪贴板，请检查浏览器权限";
+            }
+        });
+        const save = passwordButton("保存", () => {
+            if (bulk.value.length) {
+                message.textContent = "请先添加、导入或清空输入区的内容";
+                return;
+            }
+            try {
+                GM_setValue(passwordSettingsKey, {passwords: normalizePasswords(draft), autoTry: autoTry.input.checked});
+                dialog.close();
+            } catch {
+                message.textContent = "保存失败，请重试";
+            }
+        });
+        reveal.input.addEventListener("change", render);
+        dialog.append(hint, autoTry.field, reveal.field, list, bulk, add, importList, copy, message,
+            save, passwordButton("取消", () => dialog.close()));
+        render();
+        progressDocument.body.appendChild(dialog);
+        dialog.showModal();
+    }
+
+    function askForPassword(archiveName, reason, signal) {
         return new Promise((resolve, reject) => {
-            $.ajax({
+            if (signal.aborted) return reject(signal.reason);
+            const dialog = passwordDialog("输入解压密码");
+            const form = progressDocument.createElement("form");
+            const hint = progressDocument.createElement("p");
+            hint.textContent = "「" + archiveName + "」" + reason;
+            const input = progressDocument.createElement("input");
+            input.type = "password";
+            input.required = true;
+            input.autocomplete = "off";
+            input.setAttribute("aria-label", "解压密码");
+            const remember = passwordCheckbox("通过后加入密码池");
+            let result;
+            const abort = () => dialog.close();
+            const submit = passwordButton("尝试密码");
+            submit.type = "submit";
+            form.addEventListener("submit", event => {
+                event.preventDefault();
+                result = {password: input.value, remember: remember.input.checked};
+                dialog.close();
+            });
+            dialog.addEventListener("close", () => {
+                signal.removeEventListener("abort", abort);
+                input.value = "";
+                resolve(result);
+            }, {once: true});
+            form.append(hint, input, remember.field, submit, passwordButton("跳过此包", () => dialog.close()));
+            dialog.appendChild(form);
+            progressDocument.body.appendChild(dialog);
+            signal.addEventListener("abort", abort, {once: true});
+            dialog.showModal();
+            input.focus();
+        });
+    }
+
+    function request115(operation, url, data, type = "GET", signal) {
+        return new Promise((resolve, reject) => {
+            if (signal?.aborted) return reject(signal.reason);
+            const $ = pageWindow.jQuery || pageWindow.$;
+            if (typeof $?.ajax !== "function") {
+                reject(new Error("115 文件列表尚未初始化，请刷新后重试"));
+                return;
+            }
+            let request;
+            const abort = () => {
+                reject(signal.reason);
+                request?.abort?.();
+            };
+            const finish = (callback, result) => {
+                signal?.removeEventListener("abort", abort);
+                callback(result);
+            };
+            signal?.addEventListener("abort", abort, {once: true});
+            request = $.ajax({
                 url,
                 type,
                 data,
@@ -252,13 +544,13 @@ color:#FF4B30;
                 dataType: "JSON",
                 traditional: false,
                 timeout: 20000,
-                success: resolve,
+                success: response => finish(resolve, response),
                 error: (xhr, status) => {
                     let detail = "无法连接 115";
                     if (status === "timeout") detail = "请求超时";
                     else if (xhr?.status >= 400) detail = "HTTP " + xhr.status;
                     else if (status === "parsererror") detail = "115 返回了无法读取的响应";
-                    reject(new Error(operation + "失败：" + detail));
+                    finish(reject, new Error(operation + "失败：" + detail));
                 }
             });
         });
@@ -273,18 +565,121 @@ color:#FF4B30;
         return response;
     }
 
-    async function readArchiveDirectory(pickCode, path = "") {
+    async function readPreviewStatus(pickCode, signal) {
+        const response = await request115("查询预解压状态", previewUrl, {pick_code: pickCode}, "GET", signal);
+        if (response?.state !== true) throw new Error("115 未能查询预解压状态，请稍后重试");
+        const details = response.data?.extract_status;
+        const status = String(details?.unzip_status ?? "");
+        if (["2", "3", "7"].includes(status)) {
+            throw new Error(status === "2" ? "115 报告压缩包已损坏" : "115 预解压失败（状态 " + status + "）");
+        }
+        if (!["0", "1", "4", "6"].includes(status)) throw new Error("115 返回了无法识别的预解压状态");
+        return Number(status);
+    }
+
+    async function waitForPreview(pickCode, signal) {
+        const deadline = Date.now() + 120000;
+        while (Date.now() < deadline) {
+            await waitForPasswordCheck(signal);
+            const status = await readPreviewStatus(pickCode, signal);
+            if (status === 4 || status === 6) return status;
+        }
+        throw new Error("等待 115 校验超过 2 分钟，请稍后重试当前压缩包");
+    }
+
+    function waitForPasswordCheck(signal) {
+        return new Promise((resolve, reject) => {
+            if (signal.aborted) return reject(signal.reason);
+            const abort = () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+            };
+            const timer = setTimeout(() => {
+                signal.removeEventListener("abort", abort);
+                resolve();
+            }, 1000);
+            signal.addEventListener("abort", abort, {once: true});
+        });
+    }
+
+    async function submitPreview(pickCode, signal, password) {
+        const data = {pick_code: pickCode};
+        if (password !== undefined) data.secret = password;
+        const response = await request115("提交预解压", previewUrl, data, "POST", signal);
+        if (response?.state !== true) {
+            const message = String(response?.message || response?.error || "");
+            if (password === undefined ? /^(?:请(?:先)?输入|需要).*密码[。！!]?$/u.test(message) :
+                /^密码(?:输入)?(?:错误|不正确|有误)[。！!]?$/u.test(message)) return 6;
+            throw new Error("115 未受理预解压，请稍后重试");
+        }
+        // POST 只表示已受理，GET 到状态 4 才表示密码通过。
+        return waitForPreview(pickCode, signal);
+    }
+
+    async function prepareArchive(archive, signal, setStatus) {
+        const pickCode = archive.pick_code;
+        setStatus("预解压中");
+        let status = await readPreviewStatus(pickCode, signal);
+        if (status === 0) status = await submitPreview(pickCode, signal);
+        if (status === 1) status = await waitForPreview(pickCode, signal);
+        if (status === 4) return;
+
+        const settings = readPasswordSettings();
+        const candidates = settings.autoTry ? settings.passwords : [];
+        const attempted = new Set();
+        for (const [index, password] of candidates.entries()) {
+            setStatus("试密码 " + (index + 1) + " / " + candidates.length);
+            if (await submitPreview(pickCode, signal, password) === 4) return;
+            attempted.add(password);
+            if (index + 1 < candidates.length) await waitForPasswordCheck(signal);
+        }
+
+        setStatus("等待输入密码");
+        let reason = candidates.length ? "密码池的 " + candidates.length + " 个密码均未通过。" : "需要解压密码。";
+        while (!signal.aborted) {
+            const entry = await askForPassword(archive.file_name, reason, signal);
+            if (!entry) break;
+            if (!attempted.has(entry.password)) {
+                setStatus("校验密码中");
+                if (await submitPreview(pickCode, signal, entry.password) === 4) {
+                    if (entry.remember) {
+                        try {
+                            const latest = readPasswordSettings();
+                            latest.passwords = normalizePasswords([...latest.passwords, entry.password]);
+                            GM_setValue(passwordSettingsKey, latest);
+                        } catch {
+                            window.alert("密码已通过，保存到密码池失败");
+                        }
+                    }
+                    return;
+                }
+                attempted.add(entry.password);
+            }
+            setStatus("等待输入密码");
+            reason = "该密码未通过，请输入其他密码。";
+        }
+        throw signal.reason ?? new DOMException("已跳过该压缩包", "AbortError");
+    }
+
+    async function readArchiveDirectory(pickCode, path = "", prepare) {
         const entries = [];
         const seenMarkers = new Set();
         let marker = "";
         do {
-            const response = requireSuccess(await request115("读取压缩包目录", "//webapi.115.com/files/extract_info", {
+            const readPage = () => request115("读取压缩包目录", "//webapi.115.com/files/extract_info", {
                 pick_code: pickCode,
                 file_name: path,
                 paths: "文件",
                 page_count: 999,
                 next_marker: marker
-            }), "无法读取压缩包目录，请先尝试预解压");
+            });
+            let result = await readPage();
+            if (!path && !marker && prepare && [false, 0, "0"].includes(result?.state) &&
+                ![51017, 51018, 990028].includes(+(result.code || result.errno))) {
+                await prepare();
+                result = await readPage();
+            }
+            const response = requireSuccess(result, "无法读取压缩包目录");
             if (!Array.isArray(response.data?.list)) {
                 throw new Error("115 返回的压缩包目录不完整");
             }
@@ -532,7 +927,7 @@ color:#FF4B30;
         return {id, name};
     }
 
-    async function releaseArchiveEntries(pickCode, cid, entries, onProgress, paths = "文件") {
+    async function releaseArchiveEntries(pickCode, cid, entries, onProgress, paths = "文件", onAccepted) {
         const response = await request115("提交云解压任务", "//webapi.115.com/files/add_extract_file", {
             pick_code: pickCode,
             to_pid: cid,
@@ -548,6 +943,7 @@ color:#FF4B30;
         }
         const extractId = response.data?.extract_id;
         if (!extractId) throw new Error("115 未返回解压任务编号，请检查目标目录");
+        onAccepted?.(extractId);
         onProgress("115 正在解压");
         await waitForNativeExtraction(extractId, onProgress);
     }
@@ -642,9 +1038,71 @@ color:#FF4B30;
         });
     }
 
-    async function extractArchive(archive, onProgress) {
+    async function confirmStagedDestination(cid, job) {
+        const destination = await findOutputByName(cid, job.outputName, "确认结果已移回原目录");
+        if (!destination) return false;
+        if (String(destination.id) !== String(job.outputId)) {
+            throw new Error("原目录里的同名条目与本次解压结果不符");
+        }
+        return true;
+    }
+
+    async function finishStagedJob(archive, job, onProgress) {
+        if (!job.extracted) {
+            onProgress("等待本次云解压完成");
+            await waitForNativeExtraction(job.extractId, onProgress);
+            job.extracted = true;
+            writeStagingJob(archive, job);
+        }
+
+        onProgress("正在整理结果");
+        const {cid} = archive;
+        const staged = await waitForVisibleResult(async () => {
+            // 上一次的移动请求可能已生效，先按记录中的编号核对原目录。
+            if (job.outputId && await confirmStagedDestination(cid, job)) return {placed: true};
+            const output = await readStagedOutput(job.targetCid, job.source);
+            return output && {output};
+        });
+        if (!staged) throw new Error("尚未确认完整的解压结果，可稍后点「继续整理」");
+        if (!staged.placed) {
+            const {output} = staged;
+            if (job.outputId && String(job.outputId) !== String(output.id)) {
+                throw new Error("临时目录里的视频与本次解压记录不符");
+            }
+            job.outputId = output.id;
+            writeStagingJob(archive, job);
+            await assertOutputAvailable(cid, job.outputName);
+            if (output.name !== job.outputName) {
+                requireSuccess(await rename(output.id, job.outputName), "重命名解压结果失败");
+            }
+            requireSuccess(await request115("将结果移回原目录", "//webapi.115.com/files/move", {
+                pid: cid,
+                fid: output.id
+            }, "POST"), "无法把重命名后的结果移到原目录");
+            if (!await waitForVisibleResult(() => confirmStagedDestination(cid, job))) {
+                throw new Error("已提交移回操作，115 尚未确认原目录中的结果");
+            }
+        }
+
+        const cleaned = await waitForVisibleResult(() => removeEmptyOutputFolder(cid, job.targetCid), 3);
+        writeStagingJob(archive, null);
+        if (!cleaned) console.warn("解压结果已移回，无法清理临时目录", job.folderName);
+        return finishArchive(archive, job.allEntries === true, cleaned ? 100 : "已解压，临时目录待清理");
+    }
+
+    async function extractArchive(archive, onProgress, prepare) {
         const {cid, pick_code: pickCode, file_name: archiveName} = archive;
-        const entries = await readArchiveDirectory(pickCode);
+        const pending = readStagingJob(archive);
+        if (pending) {
+            try {
+                return await finishStagedJob(archive, pending, onProgress);
+            } catch (error) {
+                error.message += "。临时目录「" + pending.folderName + "」可在网盘中查看";
+                throw error;
+            }
+        }
+
+        const entries = await readArchiveDirectory(pickCode, "", prepare);
         const plan = planExtraction(archiveName, entries);
         // 新建包名文件夹时由 115 处理重名，只接受成功新建的目录编号。
         if (!plan.wrap) await assertOutputAvailable(cid, plan.outputName);
@@ -656,42 +1114,32 @@ color:#FF4B30;
         const folderName = plan.wrap ? plan.outputName : temporaryName;
         const targetCid = folderName ? await addDir(cid, folderName) : cid;
         let releaseAttempted = false;
-        let completionStatus = 100;
+        const job = plan.rename ? {
+            archiveId: String(archive.fid || ""),
+            parentId: String(cid),
+            targetCid,
+            folderName,
+            source: plan.entries[0],
+            outputName: plan.outputName,
+            allEntries: plan.allEntries
+        } : null;
         try {
-            if (plan.rename && await readStagedOutput(targetCid, plan.entries[0])) {
+            if (job && await readStagedOutput(targetCid, job.source)) {
                 throw new Error("新建的临时目录里已有文件，请检查目录后重试");
             }
             if (releasable.length) {
                 releaseAttempted = true;
-                await releaseArchiveEntries(pickCode, targetCid, releasable, onProgress, plan.paths);
+                await releaseArchiveEntries(pickCode, targetCid, releasable, onProgress, plan.paths,
+                    job && (extractId => {
+                        job.extractId = extractId;
+                        writeStagingJob(archive, job);
+                    }));
             }
             await ensureEmptyFolders(targetCid, emptyFolders);
-            if (plan.rename) {
-                onProgress("正在整理结果");
-                const source = plan.entries[0];
-                const output = await waitForVisibleResult(() => readStagedOutput(targetCid, source));
-                if (!output) throw new Error("尚未在临时目录中确认完整的解压结果");
-                await assertOutputAvailable(cid, plan.outputName);
-                if (output.name !== plan.outputName) {
-                    requireSuccess(await rename(output.id, plan.outputName), "重命名解压结果失败");
-                }
-                requireSuccess(await request115("将结果移回原目录", "//webapi.115.com/files/move", {
-                    pid: cid,
-                    fid: output.id
-                }, "POST"), "无法把重命名后的结果移到原目录");
-                const confirmed = await waitForVisibleResult(async () => {
-                    const destination = await findOutputByName(cid, plan.outputName, "确认结果已移回原目录");
-                    if (!destination) return false;
-                    if (String(destination.id) !== String(output.id)) {
-                        throw new Error("原目录里的同名条目与本次解压结果不符");
-                    }
-                    return true;
-                });
-                if (!confirmed) throw new Error("已提交移回操作，115 尚未确认原目录中的结果");
-                if (!await waitForVisibleResult(() => removeEmptyOutputFolder(cid, targetCid), 3)) {
-                    console.warn("解压结果已移回，无法清理临时目录", temporaryName);
-                    completionStatus = "已解压，临时目录待清理";
-                }
+            if (job) {
+                job.extracted = true;
+                writeStagingJob(archive, job);
+                return await finishStagedJob(archive, job, onProgress);
             }
         } catch (error) {
             if (folderName) {
@@ -703,15 +1151,19 @@ color:#FF4B30;
             throw error;
         }
 
-        if (plan.allEntries && archive.fid) {
+        return finishArchive(archive, plan.allEntries, 100);
+    }
+
+    async function finishArchive(archive, allEntries, status) {
+        if (allEntries && archive.fid) {
             try {
-                requireSuccess(await deleteFiles(cid, [archive.fid]), "无法将原压缩包移入回收站");
+                requireSuccess(await deleteFiles(archive.cid, [archive.fid]), "无法将原压缩包移入回收站");
             } catch (error) {
-                console.warn(archiveName, error);
+                console.warn(archive.file_name, error);
                 return "已解压，原包保留";
             }
         }
-        return completionStatus;
+        return status;
     }
 
     async function removeEmptyOutputFolder(parent, cid) {
@@ -739,6 +1191,21 @@ color:#FF4B30;
             message + '</div><a href="javascript:;" class="close"></a></div>' +
             createUnzipProgressList() + '</div>'
         );
+        body.querySelector("[data-115-extract-progress]").addEventListener("click", event => {
+            const skip = event.target?.closest?.("[data-115-skip-preview]");
+            if (skip) {
+                const index = +skip.getAttribute("data-115-skip-preview") - 1;
+                [...unziplist.values()][index]?.skip?.();
+                return;
+            }
+            const resume = event.target?.closest?.("[data-115-resume-job]");
+            if (!resume) return;
+            const index = +resume.getAttribute("data-115-resume-job") - 1;
+            const item = [...unziplist.values()][index];
+            if (item?.resumable && readStagingJob(item.archive)) {
+                queueExtractions([item.archive]).catch(error => window.alert(error.message));
+            }
+        });
     }
 
     function escapeProgressName(name) {
@@ -748,13 +1215,15 @@ color:#FF4B30;
     function createUnzipProgressList() {
         let html = "";
         let index = 0;
-        for (const {name, status, errorMessage} of unziplist.values()) {
+        for (const {name, status, errorMessage, resumable, skip} of unziplist.values()) {
             const value = typeof status === "number" ? status + "%" : status;
             html += '<div class="unzip-suc"><i class="unzip-index">' + ++index +
                 '.</i><div class="cont" style="cursor:pointer">' + escapeProgressName(name) +
                 '</div><a href="javascript:;" class="percent' + (status === 100 ? "" : " unfinished") +
                 '">(' + value + ')</a>' +
                 (errorMessage ? '<div class="cont2">' + escapeProgressName(errorMessage) + '</div>' : "") +
+                (resumable ? '<button type="button" data-115-resume-job="' + index + '">继续整理</button>' : "") +
+                (skip ? '<button type="button" data-115-skip-preview="' + index + '">跳过此包</button>' : "") +
                 '</div>';
         }
         return html;
@@ -762,6 +1231,7 @@ color:#FF4B30;
 
 
     function showNativeExtractionError(error) {
+        const $ = pageWindow.jQuery || pageWindow.$;
         const core = progressDocument.defaultView?.Core;
         if (error.code === 51018 && error.extractId && core?.SimpleFrameDG && core?.Message?.Confirm) {
             core.Message.Confirm({
@@ -789,7 +1259,7 @@ color:#FF4B30;
                                             if (rs.state) {
                                                 let data = rs.data;
                                                 data.extract_id = error.extractId;
-                                                showComplainModal(item, data)
+                                                pageWindow.showComplainModal(item, data)
                                             }
                                         }
                                     })
@@ -797,7 +1267,7 @@ color:#FF4B30;
                             }
                         };
                         const modalUrl = "//cdnres.115.com/site/static/components_vue/common/FileComplaintListModal.html";
-                        const html_url = typeof __uri === "function" ? __uri(modalUrl) : modalUrl;
+                        const html_url = typeof pageWindow.__uri === "function" ? pageWindow.__uri(modalUrl) : modalUrl;
                         core.SimpleFrameDG.Open("complaint-list", html_url, {
                             title: "申诉列表",
                             width: 700,
@@ -812,7 +1282,7 @@ color:#FF4B30;
             })
             return true;
         }
-        if (error.code === 990028 && typeof $.showContentDG === "function") {
+        if (error.code === 990028 && typeof $?.showContentDG === "function") {
             var wrapHtml = '<div class="dialog-box" style="width: 500px;"><div class="dialog-handle"><a href="javascript:;" class="close hover" btn="close">关闭</a></div><div rel="base_content"><div class="newviptip-dialog"><div class="newviptip-header"><div class="center-vip-icon"><s>VIP</s></div></div><div class="newviptip-wrap"><div class="title">存储空间不足</div><div class="title">升级为铂金VIP或者首充黄金VIP可获得额外赠送存储空间，也可以购买空间进行扩容。</div><div class="btn-wrap"><a href="javascript:;" btn="upgrade" class="button btn-upgrade"><span>升级VIP</span></a><a href="javascript:;" btn="buy_space" class="button"><span>购买空间</span></a></div></div></div></div></div>';
             $.showContentDG("", {
                 warpHtml: wrapHtml,
@@ -832,44 +1302,73 @@ color:#FF4B30;
         return false;
     }
 
-    async function queueExtractions(archives) {
-        if (!processingExtractions) unziplist = new Map();
+    async function queueExtractions(archives, previewOnly = false) {
+        const mode = previewOnly ? "预解压" : "解压";
+        if (processingMode && processingMode !== mode) {
+            throw new Error("正在" + processingMode + "，请等当前队列结束后再" + mode);
+        }
+        if (!processingMode) unziplist = new Map();
         for (const archive of archives) {
             if (!archive.pick_code || extractQueue.has(archive.pick_code)) continue;
             pcDomlist.set(archive.file_name, archive);
             extractQueue.set(archive.pick_code, archive);
-            unziplist.set(archive.pick_code, {name: archive.file_name, status: "排队中"});
+            unziplist.set(archive.pick_code, {name: archive.file_name, status: "排队中", archive});
         }
-        if (processingExtractions) {
-            showExtractionProgress("正在检查和解压压缩包");
-            return;
-        }
-        if (!extractQueue.size) return;
-        processingExtractions = true;
+        if (processingMode || !extractQueue.size) return;
+        processingMode = mode;
+        const progressTitle = previewOnly ? "正在预解压压缩包" : "正在检查和解压压缩包";
         try {
             for (const [pickCode, archive] of extractQueue) {
                 const item = unziplist.get(pickCode);
                 item.status = "检查中";
                 try {
-                    showExtractionProgress("正在检查和解压压缩包");
-                    item.status = await extractArchive(archive, percent => {
-                        item.status = percent;
-                        showExtractionProgress("正在解压压缩包");
-                    });
+                    showExtractionProgress(progressTitle);
+                    const prepare = async () => {
+                        const controller = new AbortController();
+                        item.skip = () => controller.abort();
+                        try {
+                            await prepareArchive(archive, controller.signal, status => {
+                                item.status = status;
+                                showExtractionProgress(progressTitle);
+                            });
+                        } finally {
+                            delete item.skip;
+                        }
+                    };
+                    const runExtraction = async () => {
+                        if (previewOnly) {
+                            await prepare();
+                            return 100;
+                        }
+                        return extractArchive(archive, percent => {
+                            item.status = percent;
+                            showExtractionProgress("正在解压压缩包");
+                        }, prepare);
+                    };
+                    const locks = window.navigator?.locks;
+                    item.status = locks ? await locks.request(stagingJobPrefix + pickCode, {ifAvailable: true}, lock => {
+                        if (!lock) throw new Error("另一个标签页正在处理这个压缩包");
+                        return runExtraction();
+                    }) : await runExtraction();
                 } catch (error) {
+                    if (error.name === "AbortError") {
+                        item.status = "已跳过";
+                        continue;
+                    }
                     item.status = "失败";
+                    item.resumable = !previewOnly && Boolean(readStagingJob(archive));
                     const reason = [51017, 51018].includes(error.code) ? "115 检测到违规内容。" : "";
                     item.errorMessage = reason + error.message;
-                    if (!showNativeExtractionError(error)) {
+                    if (!previewOnly && !showNativeExtractionError(error)) {
                         window.alert("「" + archive.file_name + "」\n" + item.errorMessage);
                     }
                 } finally {
                     extractQueue.delete(pickCode);
                 }
             }
-            showExtractionProgress("本次解压处理结束");
+            showExtractionProgress("本次" + mode + "处理结束");
         } finally {
-            processingExtractions = false;
+            processingMode = "";
         }
     }
 
@@ -898,6 +1397,17 @@ color:#FF4B30;
         }
     });
 
+    const passwordManagerButton = createtag(
+        '<button type="button" id="115-smart-extract-password-button" title="管理云解压密码池" ' +
+        'style="position:fixed;right:24px;bottom:76px;z-index:1000000000;min-height:32px;' +
+        'padding:0 12px;border:1px solid #45617c;border-radius:8px;background:#263547;' +
+        'color:#fff;cursor:pointer;font:14px/1.4 sans-serif;white-space:nowrap">密码管理</button>'
+    );
+    passwordManagerButton.addEventListener("click", () => {
+        try { openPasswordManager(); }
+        catch { window.alert("无法打开密码池，请检查油猴存储权限"); }
+    });
+
     let unzipbtnPush = `
     <a href="javascript:void(0)" class="button btn-line unzipallpre">
     <i class="icon-operate ifo-share"></i>
@@ -908,316 +1418,50 @@ color:#FF4B30;
     function mountControls() {
         // 115 勾选文件后可能隐藏或替换普通工具栏，批量按钮挂在文件页文档上。
         const fileList = document.querySelector(".list-contents, .list-thumb, #js_data_list");
-        if (fileList && batchButton.parentNode !== document.body) document.body.appendChild(batchButton);
-        if (!fileList && batchButton.parentNode === document.body) batchButton.remove();
+        for (const button of [batchButton, passwordManagerButton]) {
+            if (fileList && button.parentNode !== document.body) document.body.appendChild(button);
+            if (!fileList && button.parentNode === document.body) button.remove();
+        }
 
         const toolbar = document.querySelector(".left-tvf");
         if (toolbar && preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
     }
     mountControls();
     new MutationObserver(mountControls).observe(document.body, {childList: true, subtree: true});
-    let unzipPreWait=false;
-    //预解压进度
-    let unzipPrelist= new Map();
-    function waitUnzipPre(domObj) {
-        if (unzipPreWait) {
-            console.log("预解压等待中:"+domObj.file_name)
-            setTimeout(function(){waitUnzipPre(domObj)}, 1000);
-        } else {
-            pushExtract(domObj);
-        }
-    }
-    preButton.addEventListener("click", function(){
-        unzipPrelist = new Map();
-        let lis = document.querySelectorAll(".list-contents li");
-        let cid = 0;
-        if(lis.length!=0){
-            if(lis[0].getAttribute("file_type")==0){
-                cid = lis[0].getAttribute("p_id");
-            }else{
-                cid = lis[0].getAttribute("cid");
-            }
-        }
-        multiPushExtract(cid)
-    });
-    async function multiPushExtract(cid) {
+    preButton.addEventListener("click", async () => {
         try {
-            for (const archive of await findCloudArchives(cid)) {
-                const domObj = {...archive, zipfilename: archive.file_name};
-                pcDomlist.set(archive.file_name, domObj);
-                unzipPrelist.set(archive.file_name, 0);
-                waitUnzipPre(domObj);
+            const row = document.querySelector(".list-contents li");
+            const cid = row?.getAttribute("file_type") === "0" ?
+                row.getAttribute("p_id") : row?.getAttribute("cid") || "0";
+            const archives = await findCloudArchives(cid);
+            if (!archives.length) {
+                window.alert("当前目录没有可预解压的压缩包");
+                return;
             }
+            await queueExtractions(archives, true);
         } catch (error) {
             window.alert(error.message);
         }
-    }
-    function createUnzipPreProgressList(){
-        let unzipliststr="";
-            let index=0;
-            for (let [key, value] of unzipPrelist) {
-                index++;
-                unzipliststr+=`<div class="unzip-suc"><i class="unzip-index">${index}.</i><div class="cont" style="cursor:pointer">${escapeProgressName(key)}</div><a href="javascript:;" class="percent${value!=100?" unfinished":""}">(${value}${/\d+/.test(value)?"%":""})</a></div>`;
-            }
-        return unzipliststr;
-    }
-    function pushExtract(param) {
-        let bt = new Date().getTime();
-        unzipPreWait=true;
-        win = win || window;
-        var worker = new win.Worker("/static/plug/main_2014_wl/bg_unzip.js");
-        worker.postMessage({
-            type: "start",
-            data: {
-                pick_code: param.pick_code
-            }
-        });
-        worker.onmessage = function(e) {
-            console.log(`push_extract:【${param.zipfilename}】`,e.data.data)
-            let et = new Date().getTime();
-            let oldname = param.zipfilename;
-            let newname = `${oldname.substring(0, oldname.lastIndexOf("."))}（无法云解压）${oldname.substring(oldname.lastIndexOf("."))}`;
-            if(et-bt>preUpzip_timeout){
-                console.log(`超时:${et-bt}。【${param.zipfilename}】`)
-                unzipPreWait=false;
-                unzipPrelist.set(param.zipfilename,"超时");
-                var sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                $("body", top.document).find(".topfloat-cell-fix").remove();
-                $("body", top.document).append(sucTip);
-            }else{
-                if (e.data.type === "update") {
-                    var data = e.data.data;
-                    var unzipStatus = data.unzip_status;
-                    var progress = data.progress;
-                    if (unzipStatus == 0) {
-                        unzipPrelist.set(param.zipfilename,progress);
-                        $.ajax({
-                            url: "//webapi.115.com/files/push_extract",
-                            type: "post",
-                            data: {
-                                pick_code: param.pick_code,
-                            },
-                            xhrFields: {withCredentials: true},
-                            dataType: "JSON",
-                            success: function(rs) {
-                                console.log(`push_extract_post:【${param.zipfilename}】`,rs)
-                                if (rs.state) {
-                                    setTimeout(function() {
-                                        worker.postMessage({
-                                            type: "start",
-                                            data: {
-                                                pick_code: param.pick_code
-                                            }
-                                        })
-                                    }, 1000)
-                                }
-                            },
-                            error: function() {
-                            }
-                        })
+    });
 
-                    } else if (unzipStatus == 1) {
-                        unzipPrelist.set(param.zipfilename,progress);
-                        sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                        $("body", top.document).find(".topfloat-cell-fix").remove();
-                        $("body", top.document).append(sucTip);
-                        setTimeout(function() {
-                            worker.postMessage({
-                                type: "start",
-                                data: {
-                                    pick_code: param.pick_code
-                                }
-                            })
-                        }, 1000)
-                    } else {
-                        if (unzipStatus == 2) {
-                            worker.terminate();
-                            unzipPrelist.set(param.zipfilename,"损坏");
-                            if(oldname.indexOf("无法云解压")==-1){
-                                rename(param.fid, newname).catch(error => console.warn(error));
-                            }
-                            sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                            $("body", top.document).find(".topfloat-cell-fix").remove();
-                            $("body", top.document).append(sucTip);
-                            unzipPreWait=false;
-                        } else {
-                            if (unzipStatus == 3) {
-                                worker.terminate();
-                                unzipPrelist.set(param.zipfilename,"解压失败，请重试");
-                                sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                                $("body", top.document).find(".topfloat-cell-fix").remove();
-                                $("body", top.document).append(sucTip);
-                                unzipPreWait=false;
-                            } else {
-                                if (unzipStatus == 6) {
-                                    worker.terminate();
-                                    let res = localStorage.getItem("secret")||"";
-                                    if(!param.mm){
-                                        if(!res){
-                                            res = prompt(`请输入解压密码（${param.zipfilename}）：`,"");
-                                            if(res){
-                                                push_extract_mm(res);
-                                            }else{
-                                                unzipPrelist.set(param.zipfilename,"无密码");
-                                                sucTip = `
-                                                <div class="topfloat-cell-fix">
-                                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                                ${createUnzipPreProgressList()}
-                                                </div>`;
-                                                $("body", top.document).find(".topfloat-cell-fix").remove();
-                                                $("body", top.document).append(sucTip);
-                                            }
-                                        }else{
-                                            push_extract_mm(res);
-                                        }
-                                    }else{
-                                        unzipPrelist.set(param.zipfilename,"密码错误");
-                                        sucTip = `
-                                        <div class="topfloat-cell-fix">
-                                        <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                        ${createUnzipPreProgressList()}
-                                        </div>`;
-                                        $("body", top.document).find(".topfloat-cell-fix").remove();
-                                        $("body", top.document).append(sucTip);
-                                        let res = prompt(`密码有误，请输入正确的解压密码（${param.zipfilename}）：`,param.mm);
-                                        push_extract_mm(res)
-                                    }
-                                    function push_extract_mm(res){
-                                        if(res){
-                                            $.ajax({
-                                                url: "//webapi.115.com/files/push_extract",
-                                                type: "post",
-                                                data: {
-                                                    pick_code: param.pick_code,
-                                                    secret: res
-                                                },
-                                                xhrFields: {withCredentials: true},
-                                                dataType: "JSON",
-                                                async: false,
-                                                success: function(rs) {
-                                                    if(rs.state){
-                                                        if(rs.data.unzip_status==1){
-                                                            localStorage.setItem("secret",res);
-                                                            param.mm=res;
-                                                            pushExtract(param);
-                                                        }
-                                                    }
-                                                }
-                                            })
-                                        }else{
-                                            sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                                            $("body", top.document).find(".topfloat-cell-fix").remove();
-                                            $("body", top.document).append(sucTip);
-                                        }
-                                    }
-                                    unzipPreWait=false;
-                                } else {
-                                    if (unzipStatus == 7) {
-                                        worker.terminate();
-                                        if(oldname.indexOf("无法云解压")==-1){
-                                            rename(param.fid, newname).catch(error => console.warn(error));
-                                        }
-                                        unzipPrelist.set(param.zipfilename,"失败");
-                                        sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                                        $("body", top.document).find(".topfloat-cell-fix").remove();
-                                        $("body", top.document).append(sucTip);
-                                        unzipPreWait=false;
-                                    } else {
-                                        console.log(param.zipfilename,"成功！！！")
-                                        worker.terminate();
-                                        unzipPrelist.set(param.zipfilename,progress);
-                                        sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                                        $("body", top.document).find(".topfloat-cell-fix").remove();
-                                        $("body", top.document).append(sucTip);
-                                        unzipPreWait=false;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    if (e.data.type === "error") {
-                        worker.terminate();
-                        unzipPrelist.set(param.zipfilename,"解压失败，请重试");
-                        sucTip = `
-                                <div class="topfloat-cell-fix">
-                                <div class="unzip-suc"><i class="icon-crown"></i><div class="cont">尊贵的VIP会员，正在预解压中，预解压进度100%之后的压缩包才能正式解压！</div><a href="javascript:;" class="close"></a></div>
-                                ${createUnzipPreProgressList()}
-                                </div>`;
-                        $("body", top.document).find(".topfloat-cell-fix").remove();
-                        $("body", top.document).append(sucTip);
-                        unzipPreWait=false;
-                    }
-                }
-            }
+    document.onkeydown = function(event) {
+        if (event.target?.closest?.("input, textarea, [contenteditable], .smart-extract-password")) return;
+        const $ = pageWindow.jQuery || pageWindow.$;
+        if (!$) return;
+        if (event.keyCode === 8) {
+            const links = $(".file-path a");
+            if (links.length < 2) return;
+            event.preventDefault();
+            event.stopPropagation();
+            links[links.length - 2].click();
         }
-
-
-    }
-
-
-    //快捷键
-	//键盘事件监听
-	document.onkeydown = function(event) {
-		console.log(event.keyCode);
-		var tag=document.activeElement;
-		if(null == event) {
-			event = window.event;
-		}
-
-        //if(event.keyCode == 81 &&  event.altKey) {
-        //后退
-		if(event.keyCode == 8) {
-			event.preventDefault();//取消默认行为
-			event.stopPropagation();//取消冒泡
-			let flist = $(".file-path a");
-            flist[flist.length-2].click();
-		}
-        //翻页
-		if(event.keyCode == 33) {
-			event.preventDefault();//取消默认行为
-			event.stopPropagation();//取消冒泡
-			let flist = $(".list-contents");
-            const pageHeight = flist.height()-60;
-            flist.scrollTop(flist.scrollTop() - pageHeight);
-		}
-        if(event.keyCode == 34) {
-			event.preventDefault();//取消默认行为
-			event.stopPropagation();//取消冒泡
-			let flist = $(".list-contents");
-            const pageHeight = flist.height()-60;
-            flist.scrollTop(flist.scrollTop() + pageHeight);
-		}
-	}
-
-
+        if (event.keyCode === 33 || event.keyCode === 34) {
+            event.preventDefault();
+            event.stopPropagation();
+            const list = $(".list-contents");
+            const pageHeight = list.height() - 60;
+            list.scrollTop(list.scrollTop() + (event.keyCode === 33 ? -pageHeight : pageHeight));
+        }
+    };
 
 })();

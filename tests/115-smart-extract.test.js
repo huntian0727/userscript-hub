@@ -14,10 +14,11 @@ function startScript(archiveName, index, options = {}) {
     const progress = [];
     const workerCalls = [];
     const taskEvents = [];
+    const unlocked = new Set();
     const clickHandlers = new Map();
     const parsedControls = new Map();
     const documentHandlers = new Map();
-    const cloud = new Map([["root", [
+    const cloud = options.cloud ?? new Map([["root", [
         {n: archiveName, fid: "archive", cid: "root", pc: "pc", archive: true},
         ...(options.initial ?? [])
     ]]]);
@@ -120,8 +121,21 @@ function startScript(archiveName, index, options = {}) {
         const itemIndex = options.indexByPickCode?.[data.pick_code] ?? index;
         let response = {state: true};
         if (path === "/files/extract_info") {
+            if (options.preview?.[data.pick_code] && !unlocked.has(data.pick_code)) {
+                success({state: false, message: "压缩包尚未预解压"});
+                return;
+            }
             const page = itemIndex[data.file_name + "|" + data.next_marker] ?? itemIndex[data.file_name];
             response = Array.isArray(page) ? {state: true, data: {list: page}} : page;
+        } else if (path === "/files/push_extract") {
+            const result = options.preview[data.pick_code](type, data);
+            if (result.httpError) {
+                error({status: result.httpError}, "error");
+                return;
+            }
+            if (type === "GET" && result === 4) unlocked.add(data.pick_code);
+            response = typeof result === "number" ?
+                {state: true, data: {extract_status: {unzip_status: result}}} : result;
         } else if (path === "/files/search") {
             if (options.incompleteNameSearch && data.type !== 5) {
                 success({state: true, data: {}});
@@ -234,6 +248,10 @@ function startScript(archiveName, index, options = {}) {
                     cloud.set("unexpected-folder", []);
                 }
             }
+            if (options.moveAppliedButTimedOut) {
+                error({status: 0}, "timeout");
+                return;
+            }
         } else if (path === "/rb/delete") {
             const parent = cloud.get(String(data.pid));
             parent.splice(parent.findIndex(entry => getId(entry) === data.fid[0]), 1);
@@ -244,11 +262,19 @@ function startScript(archiveName, index, options = {}) {
     };
 
     const toolbar = {isConnected: true, appendChild(node) { node.parentNode = this; }};
+    let progressPanel;
+    let progressClick;
     const document = {
         body: {
             appendChild(node) { node.parentNode = this; },
-            querySelector: () => null,
-            insertAdjacentHTML: (position, html) => progress.push(html)
+            querySelector: () => progressPanel,
+            insertAdjacentHTML(position, html) {
+                progress.push(html);
+                progressPanel = {
+                    remove() { progressPanel = undefined; },
+                    addEventListener(event, fn) { progressClick = fn; }
+                };
+            }
         },
         getElementById: () => null,
         addEventListener(event, fn, capture = false) {
@@ -267,10 +293,12 @@ function startScript(archiveName, index, options = {}) {
     };
     class DOMParser {
         parseFromString(html) {
+            const label = {textContent: "解压缩"};
             const parsedNode = {
                 isConnected: true,
                 parentNode: {isConnected: true},
                 closest: () => row,
+                querySelector: () => label,
                 addEventListener: (event, fn) => clickHandlers.set(html, fn)
             };
             parsedControls.set(html, parsedNode);
@@ -278,11 +306,22 @@ function startScript(archiveName, index, options = {}) {
         }
     }
 
+    const storage = options.storage ?? new Map();
+    const localStorage = {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, value),
+        removeItem: key => storage.delete(key)
+    };
+    const scriptStorage = options.scriptStorage ?? new Map();
     vm.runInNewContext(script, {
-        $,
         document,
         top: {document},
-        window: {top: {document}, alert: value => alerts.push(value), Worker},
+        window: {top: {document}, alert: value => alerts.push(value), Worker, localStorage},
+        unsafeWindow: {jQuery: $},
+        GM_getValue: (key, fallback) => scriptStorage.get(key) ?? fallback,
+        GM_setValue: (key, value) => scriptStorage.set(key, value),
+        AbortController,
+        DOMException,
         DOMParser,
         MutationObserver: class { observe() {} },
         setTimeout: (fn, delay) => delay >= 20000 ? setTimeout(fn, delay) : setImmediate(fn),
@@ -301,9 +340,14 @@ function startScript(archiveName, index, options = {}) {
         ]));
     }
 
-    function clickArchiveButton() {
+    function archiveActionLabel() {
         documentHandlers.get("mouseover").find(handler => handler.capture).fn({target: row});
         assert.ok(localButton);
+        return localButton.querySelector("span").textContent;
+    }
+
+    function clickArchiveButton() {
+        archiveActionLabel();
         const event = {
             stopped: false,
             target: {closest: selector => selector === "[data-115-smart-extract]" ? localButton : null},
@@ -326,13 +370,37 @@ function startScript(archiveName, index, options = {}) {
         } else {
             await clickBatchButton();
         }
+        await waitForQueue();
+    }
+
+    async function waitForQueue() {
         for (let tick = 0; !progress.at(-1)?.includes("本次解压处理结束") && tick < 100; tick++) {
             await new Promise(resolve => setImmediate(resolve));
         }
         assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
     }
 
-    return {calls, alerts, cloud, progress, tree, click, clickArchiveButton, clickBatchButton, workerCalls, taskEvents};
+    async function clickResumeButton() {
+        const resume = {getAttribute: () => "1"};
+        const event = {target: {closest: selector => selector === "[data-115-resume-job]" ? resume : null}};
+        progressClick(event);
+        await waitForQueue();
+    }
+
+    async function clickPreButton() {
+        const pre = [...clickHandlers].find(([html]) => html.includes("unzipallpre"));
+        assert.equal(parsedControls.get(pre[0]).parentNode, toolbar);
+        return pre[1]();
+    }
+
+    function clickSkipButton() {
+        assert.match(progress.at(-1), /跳过此包/);
+        const skip = {getAttribute: () => "1"};
+        progressClick({target: {closest: selector => selector === "[data-115-skip-preview]" ? skip : null}});
+    }
+
+    return {calls, alerts, cloud, storage, progress, tree, click, clickArchiveButton, clickBatchButton,
+        clickResumeButton, clickPreButton, clickSkipButton, archiveActionLabel, workerCalls, taskEvents};
 }
 
 const successfulCases = [
@@ -624,6 +692,97 @@ test("批量只解压点击时勾选的压缩包，跳过混选条目并按文�
     assert.ok(!batch.calls.some(call => call.url.endsWith("/files/search") && call.data.type === 5));
 });
 
+test("首次预解压无需密码时，只提交一次并等待目录可读", async () => {
+    const replies = [0, {state: true}, 1, 4];
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {preview: {pc: () => replies.shift()}});
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    const preview = batch.calls.filter(call => call.url.endsWith("/files/push_extract"));
+    assert.deepEqual(preview.map(call => call.type), ["GET", "POST", "GET", "GET"]);
+    assert.ok(preview.every(call => !("secret" in call.data)));
+});
+
+test("加密包保持密码池顺序和空格，确认最终状态通过后才提交解压", async () => {
+    const replies = [6, {state: true}, 1, 6, {state: true}, 1, 4];
+    const scriptStorage = new Map([["unzipPasswordSettingsV1", {
+        passwords: ["bad", "  Key+#  ", "bad", "untested"], autoTry: true
+    }]]);
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        scriptStorage, preview: {pc: () => replies.shift()}
+    });
+    await batch.click();
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/files/push_extract"))
+        .map(call => [call.type, call.data.secret]), [
+        ["GET", undefined], ["POST", "bad"], ["GET", undefined], ["GET", undefined],
+        ["POST", "  Key+#  "], ["GET", undefined], ["GET", undefined]
+    ]);
+    assert.ok(!batch.progress.some(html => html.includes("  Key+#  ")));
+});
+
+test("查询密码结果遇到 HTTP 限频时停止试密码并继续下一个勾选包", async () => {
+    const replies = [6, {state: true}, {httpError: 429}];
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        scriptStorage: new Map([["unzipPasswordSettingsV1", {passwords: ["bad", "untested"]}]]),
+        preview: {pc: () => replies.shift()},
+        initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
+        indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
+    });
+    await batch.click();
+    assert.deepEqual(batch.calls.filter(call => call.data.secret).map(call => call.data.secret), ["bad"]);
+    assert.match(batch.alerts[0], /查询预解压状态失败.*429/);
+    assert.deepEqual(batch.tree(), {"下一个.mp4": "file"});
+});
+
+test("停止当前包的密码校验后，不再发送下一条密码，继续解压其他勾选包", async () => {
+    const replies = [6, {state: true}];
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        scriptStorage: new Map([["unzipPasswordSettingsV1", {passwords: ["bad", "untested"]}]]),
+        preview: {pc: () => replies.shift()},
+        initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
+        indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
+    });
+    const pending = batch.click();
+    for (let turn = 0; turn < 15 && !batch.calls.some(call => call.data.secret); turn++) {
+        await Promise.resolve();
+    }
+    assert.match(batch.progress.at(-1), /试密码 1 \/ 2/);
+    batch.clickSkipButton();
+    await pending;
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.calls.filter(call => call.data.secret).map(call => call.data.secret), ["bad"]);
+    assert.match(batch.progress.at(-1), /已跳过/);
+    assert.deepEqual(batch.tree(), {"下一个.mp4": "file"});
+});
+
+test("旧版保存的单个密码首次遇到加密包时迁移到油猴存储", async () => {
+    const replies = [6, {state: true}, 4];
+    const scriptStorage = new Map();
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        storage: new Map([["secret", "Legacy"]]), scriptStorage, preview: {pc: () => replies.shift()}
+    });
+    await batch.click();
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual([...scriptStorage.get("unzipPasswordSettingsV1").passwords], ["Legacy"]);
+    assert.equal(batch.calls.find(call => call.data.secret).data.secret, "Legacy");
+});
+
+test("单独点击预解压使用同一密码池，校验完成后不释放文件", async () => {
+    const replies = [6, {state: true}, 4];
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        scriptStorage: new Map([["unzipPasswordSettingsV1", {passwords: ["key"]}]]),
+        preview: {pc: () => replies.shift()}
+    });
+    await batch.clickPreButton();
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /本次预解压处理结束/);
+    assert.equal(batch.calls.find(call => call.data.secret).data.secret, "key");
+    assert.equal(batch.calls.length, 4);
+    assert.deepEqual(batch.tree(), {});
+});
+
 test("未勾选、或只勾选非压缩文件时，批量解压提示且不发请求", async () => {
     for (const checkedIds of [[], ["movie"]]) {
         const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
@@ -641,4 +800,61 @@ test("文件列表有勾选项时，即使普通工具栏不存在也能批量�
     await batch.click();
     assert.deepEqual(batch.alerts, []);
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+});
+
+test("改名失败后点击进度里的继续整理，只移回已解压视频", async () => {
+    const index = {"": [file("原名.mp4"), file("说明.xlsx")]};
+    const options = {renameRejected: true};
+    const batch = startScript("电影.zip", index, options);
+    await batch.click(true);
+    assert.match(batch.progress.at(-1), /继续整理/);
+    assert.deepEqual(batch.tree(), {"解压临时-test": {"原名.mp4": "file"}});
+    options.renameRejected = false;
+    await batch.clickResumeButton();
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.storage.size, 0);
+});
+
+test("刷新后识别已生效的移动请求，确认文件位置并清理空临时目录", async () => {
+    const index = {"": [file("原名.mp4"), file("说明.xlsx")]};
+    const first = startScript("电影.zip", index, {moveAppliedButTimedOut: true});
+    await first.click(true);
+    assert.match(first.alerts[0], /移回原目录失败：请求超时/);
+    assert.deepEqual(first.tree(), {"解压临时-test": {}, "电影.mp4": "file"});
+
+    const reopened = startScript("电影.zip", index, {cloud: first.cloud, storage: first.storage});
+    assert.equal(reopened.archiveActionLabel(), "继续整理");
+    await reopened.click(true);
+    assert.deepEqual(reopened.alerts, []);
+    assert.deepEqual(reopened.tree(), {"电影.mp4": "file"});
+    assert.ok(!reopened.calls.some(call => /\/files\/(add_extract_file|batch_rename|move)$/.test(call.url)));
+    assert.equal(reopened.storage.size, 0);
+});
+
+test("临时视频的文件编号改变时停止整理，保留临时目录和源包", async () => {
+    const options = {renameRejected: true};
+    const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, options);
+    await batch.click(true);
+    const stagedFolder = batch.cloud.get("root").find(item => item.n.startsWith("解压临时-"));
+    batch.cloud.get(stagedFolder.cid)[0].fid = "different-file";
+    options.renameRejected = false;
+    const beforeRetry = batch.calls.length;
+    await batch.clickResumeButton();
+    assert.match(batch.alerts.at(-1), /视频与本次解压记录不符/);
+    assert.deepEqual(batch.calls.slice(beforeRetry).filter(call => call.type === "POST"), []);
+    assert.ok(batch.cloud.get("root").some(item => item.archive));
+});
+
+test("云解压进度查询失败后，继续使用原任务编号等待完成", async () => {
+    const options = {progressFailed: true};
+    const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, options);
+    await batch.click(true);
+    assert.match(batch.alerts[0], /原生解压进度查询失败/);
+    options.progressFailed = false;
+    await batch.clickResumeButton();
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.workerCalls.length, 4);
+    assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
 });
