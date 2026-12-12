@@ -45,8 +45,10 @@ test('video universe v0.3.4 has an independent install identity while v0.3.1 sta
   assert.notEqual(universe.namespace, explorer.namespace);
   const item = registry.scripts.find(x => x.id === '115-video-universe-lab');
   const legacyItem = registry.scripts.find(x => x.id === '115-video-universe');
-  assert.ok(item && item.enabled);
-  assert.ok(legacyItem && legacyItem.enabled);
+  assert.equal(item.enabled, false);
+  assert.equal(item.archive, true);
+  assert.equal(legacyItem.enabled, false);
+  assert.equal(legacyItem.archive, true);
   assert.equal(item.source, 'userscripts/115-video-universe-lab.user.js');
   assert.equal(legacyItem.source, 'userscripts/115-video-universe.user.js');
   const hosted = withUpdateUrls(source, item.id, registry.pagesBaseUrl);

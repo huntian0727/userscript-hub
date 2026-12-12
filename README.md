@@ -18,8 +18,6 @@
 | [98堂_资源一键快速下载(115) v1.15.5](https://huntian0727.github.io/userscript-hub/userscripts/98tang-115-download.user.js) | 附件名含“目录”或“百度”不预览，其他TXT保持附件下方展开、故障补取 |
 | [【蚂蚁脚本】115批量解压 · 智能规则版 v2026.12.12.12](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 勾选压缩包后逐一解压，支持中断后继续整理 |
 | [115 多画面播放器 · 随机探索 v2.0](https://huntian0727.github.io/userscript-hub/userscripts/115-multiview-random-v2.user.js) | 正式版，支持指定文件夹关键词搜索 |
-| [拉面视频宇宙 · 3D 探索版 v0.3.1](https://huntian0727.github.io/userscript-hub/userscripts/115-video-universe.user.js) | HOME真实账号试用候选：已发现星球/视频搜索、卫星换批、当前目录路径导航；默认真实115模式，完整播放交给115官方播放器。真实账号验收待进行 |
-| [拉面视频宇宙 · 3D 独立试用版 v0.3.4](https://huntian0727.github.io/userscript-hub/userscripts/115-video-universe-lab.user.js) | 与 v0.3.1 并行的试用入口，支持本机星球收藏 |
 | [视频宇宙 v0.1.0 历史快照](history/115-video-universe/0.1.0.user.js) | 2D 首个试点，独立归档供回滚 |
 **视频宇宙效果预览（仅模拟目录数据）：** [查看星系界面截图](docs/images/video-universe-v0.1.0-demo.png)。探索类独立发行规范见 [EXPLORATION-INDEPENDENT-RELEASES.md](docs/EXPLORATION-INDEPENDENT-RELEASES.md)。
 **产品路线图：** [真实115产品化路线图](VIDEO_UNIVERSE_PRODUCT_ROADMAP.md)。
@@ -46,6 +44,8 @@ history/<script-id>/<version>.user.js 是不可覆盖的发布快照。相同脚
 - [115 目录索引验证版 v0.3.0](https://huntian0727.github.io/userscript-hub/history/115-index-verifier/0.3.0.user.js)
 - [115 多画面播放器 · 目录索引一体化 v0.12.4](https://huntian0727.github.io/userscript-hub/history/115-multiview-indexed/0.12.4.user.js)
 - [115 多画面播放器 · 随机探索 v1.9.1](https://huntian0727.github.io/userscript-hub/history/115-multiview-full-disk/1.9.1.user.js)
+- [拉面视频宇宙 · 3D 探索版 v0.3.1](https://huntian0727.github.io/userscript-hub/history/115-video-universe/0.3.1.user.js)
+- [拉面视频宇宙 · 3D 独立试用版 v0.3.4](https://huntian0727.github.io/userscript-hub/history/115-video-universe-lab/0.3.4.user.js)
 
 ## 安全边界
 
