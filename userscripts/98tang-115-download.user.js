@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.13
+// @version      1.15.14
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -1145,6 +1145,11 @@
     for (const [source, record] of downloadScopes) {
       if (!current.has(source)) { record.toolbar.remove(); downloadScopes.delete(source) }
     }
+    // 页面脚本可能复制代码块连同工具栏一起克隆；清理不在记录中的重复节点。
+    const trackedToolbars = new Set([...downloadScopes.values()].map((record) => record.toolbar))
+    document.querySelectorAll('.tm-115-download-actions').forEach((toolbar) => {
+      if (!trackedToolbars.has(toolbar)) toolbar.remove()
+    })
     if (groups.length && !document.getElementById('tm-115-settings')) createSettingButton()
     const main = getMainPostRoot()
     const primary = groups.find(({ source }) => main && (source === main || main.contains(source))) ||
