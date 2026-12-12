@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         【蚂蚁脚本】115批量解压
+// @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.12
+// @version      2026.12.12.13
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理。
 // @author       apwep
 // @match        https://115.com/*
