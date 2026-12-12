@@ -36,7 +36,7 @@
     {
       "id": "98tang-115-download",
       "source": "userscripts/98tang-115-download.user.js",
-      "channel": "正式版 · TXT预览排除目录和百度附件",
+      "channel": "正式版 · 目录与账号校验、推送结果分类",
       "enabled": true
     },
     {

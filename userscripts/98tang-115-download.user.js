@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.5
+// @version      1.15.6
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -39,12 +39,11 @@
 
 ;(function () {
   const config = {
-    webDownloadFolderId: GM_getValue('webDownloadFolderId', ''),
     botDownloadUrl: GM_getValue('botDownloadUrl', ''),
-    signUrl: 'https://115.com/?ct=offline&ac=space&_=', // 获取115 token签名接口
-    addTaskUrl: 'https://115.com/web/lixian/?ct=lixian&ac=add_task_url', // 添加115离线任务接口
-    addTaskUrls: 'https://115.com/web/lixian/?ct=lixian&ac=add_task_urls', // 添加115b多个离线任务接口
-    getUserUrl: 'https://webapi.115.com/offine/downpath', // 获取115用户userid接口
+    signUrl: 'https://115.com/?ct=offline&ac=space&_=',
+    addTaskUrl: 'https://115.com/web/lixian/?ct=lixian&ac=add_task_url',
+    getUserUrl: 'https://webapi.115.com/offine/downpath',
+    folderUrl: 'https://webapi.115.com/files',
   }
   let requireCookieNames = ['UID', 'CID', 'SEID']
 
@@ -52,6 +51,7 @@
   const addonOwnUI = '#tm-115-global-actions, .tm-115-download-actions, .tm-115-post-actions, .tm115-txt-controls, .search_dw, #tm-115-settings, #tm-115-toast, #tm-115-title-settings'
   const codeContainerSelector = '.blockcode, pre, code'
   const downloadScopes = new Map()
+  const pendingWebLinks = new Set()
   const txtAttachmentPreviews = new Map()
   let initialTxtPreviewHandled = false
   const locatorButtons = new WeakSet()
@@ -72,6 +72,8 @@
     ['〚', '〛'], ['｟', '｠'], ['｢', '｣']
   ])
   const topicBracketClosers = new Set(topicBracketPairs.values())
+  const maxTxtPreviewBytes = 1024 * 1024
+  const txtTooLargeMessage = '附件超过 1 MiB 的预览上限，请点击附件文件名下载'
 
   function getTxtAttachmentName(link) {
     let url
@@ -188,6 +190,8 @@
 
   function decodeTxtAttachment(buffer) {
     if (!buffer || (typeof buffer !== 'string' && !buffer.byteLength)) throw new Error('附件内容为空')
+    const size = typeof buffer === 'string' ? new Blob([buffer]).size : buffer.byteLength
+    if (size > maxTxtPreviewBytes) throw new Error(txtTooLargeMessage)
     let text
     if (typeof buffer === 'string') text = buffer
     else {
@@ -211,6 +215,37 @@
     return text
   }
 
+  async function readTxtPreviewBody(response) {
+    if (Number(response.headers?.get('Content-Length')) > maxTxtPreviewBytes) {
+      throw new Error(txtTooLargeMessage)
+    }
+    if (!response.body?.getReader) return response.arrayBuffer()
+    const reader = response.body.getReader()
+    const chunks = []
+    let size = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > maxTxtPreviewBytes) {
+          void reader.cancel().catch(() => {})
+          throw new Error(txtTooLargeMessage)
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const result = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) {
+      result.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return result.buffer
+  }
+
   function loadTxtAttachmentPreview(record) {
     if (!record.link.isConnected || record.state === 'loading') return
     record.url = record.link.href
@@ -230,16 +265,17 @@
       customNotify('TXT预览失败：' + message)
     }
     const httpMessage = (status) => {
-      if (status === 404 || status === 410) return 'HTTP ' + status + '，附件不存在或下载地址已失效，可点击附件文件名核对'
+      if (status === 404 || status === 410) return 'HTTP ' + status + '，附件地址可能已失效，请刷新帖子后重试，或点击附件文件名核对'
       if (status === 401 || status === 403) return 'HTTP ' + status + '，请检查登录状态或附件权限'
       if (status === 429) return 'HTTP 429，站点请求限频，请稍后手动重试'
       return 'HTTP ' + status + '，附件服务器暂时不可用，请稍后重试'
     }
     let requestFinished = false
+    let oversizedResponse = false
     const showResponse = (response, retry) => {
       if (!isCurrent()) return
       const status = Number(response.status)
-      if (status < 200 || status >= 300) {
+      if (!Number.isFinite(status) || status < 200 || status >= 300) {
         const message = httpMessage(status)
         if (status === 0 || status === 404 || status >= 500) retry(message)
         else fail(message)
@@ -274,10 +310,13 @@
             method: 'GET', credentials: 'include', cache: 'no-store', mode: 'same-origin', signal: controller.signal,
           })
           if (!isCurrent()) return
-          const body = response.ok ? await response.arrayBuffer() : null
+          const body = response.ok ? await readTxtPreviewBody(response) : null
           showResponse({ status: response.status, response: body }, fail)
-        } catch (_) {
-          fail(firstMessage + '；浏览器补取也未成功，可点击附件文件名核对后重试')
+        } catch (error) {
+          if (error?.message === txtTooLargeMessage) {
+            controller.abort()
+            fail(txtTooLargeMessage)
+          } else fail(firstMessage + '；浏览器补取也未成功，可点击附件文件名核对后重试')
         } finally {
           clearTimeout(timeout)
           if (isCurrent()) record.request = null
@@ -293,11 +332,20 @@
       const request = GM_xmlhttpRequest({
         method: 'GET', url, responseType: 'arraybuffer', timeout: 20000, anonymous: false,
         headers: { Referer: location.href, Accept: 'text/plain,*/*;q=0.8' },
+        onprogress: (event) => {
+          const oversized = event.loaded > maxTxtPreviewBytes || (event.lengthComputable && event.total > maxTxtPreviewBytes)
+          if (!oversized || !isCurrent()) return
+          oversizedResponse = true
+          const request = record.request
+          once(() => fail(txtTooLargeMessage))()
+          request?.abort?.()
+        },
         onload: once((response) => showResponse(response, recover)),
         onerror: once(() => recover('网络请求失败，请稍后重试')),
         ontimeout: once(() => recover('请求超时，请重试')),
         onabort: once(() => fail('请求已中止，请重试')),
       })
+      if (oversizedResponse && !record.request) request?.abort?.()
       if (!requestFinished && isCurrent()) record.request = request
     } catch (error) { once(() => recover(error?.message || String(error)))() }
   }
@@ -895,53 +943,132 @@
     }
   }
 
-  async function handleWebBatchDownload(button, linkSource = null) {
+  function webLinkName(link, index) {
+    const ed2k = link.match(/^ed2k:\/\/\|file\|([^|]+)/i)
+    const rawName = ed2k?.[1]
+    if (rawName) {
+      try { return decodeURIComponent(rawName) } catch (_) { return rawName }
+    }
+    const magnet = new URLSearchParams(link.split('?')[1] || '')
+    return magnet.get('dn') || `磁力链接 ${index + 1}`
+  }
+
+  const webOutcomeLabels = {
+    accepted: '115已受理', exists: '任务已存在', failed: '提交失败', uncertain: '结果待确认',
+    skipped: '其他区域正在提交', unsent: '未提交', waiting: '等待提交', sending: '正在提交'
+  }
+  const canRetryWebEntry = ({ status }) => status === 'failed' || status === 'unsent'
+
+  function setWebOutcome(entry, status, detail = '') {
+    entry.status = status
+    entry.statusNode.textContent = webOutcomeLabels[status] + (detail ? ' · ' + detail : '')
+  }
+
+  function createWebBatchResult(toolbar, batch, run) {
+    toolbar.querySelector(':scope > .tm115-download-result')?.remove()
+    const panel = document.createElement('details')
+    panel.className = 'tm115-download-result'
+    panel.open = true
+    panel.style.cssText = 'flex:1 0 100%;min-width:0;box-sizing:border-box;white-space:normal;text-align:left;overflow-wrap:anywhere;'
+    const summary = document.createElement('summary')
+    summary.setAttribute('aria-live', 'polite')
+    const destination = document.createElement('p')
+    destination.textContent = batch.savePath ? '提交路径：' + batch.savePath : '提交路径：已设置的115目录'
+    const list = document.createElement('ol')
+    list.style.cssText = 'max-height:240px;overflow:auto;margin:6px 0;padding-left:2em;'
+    batch.entries.forEach((entry, index) => {
+      const row = document.createElement('li')
+      row.style.cssText = 'display:list-item;list-style:decimal;'
+      entry.statusNode = document.createElement('span')
+      setWebOutcome(entry, 'waiting')
+      row.append(webLinkName(entry.link, index) + '：', entry.statusNode)
+      list.appendChild(row)
+    })
+    const stop = createButton('停止后续提交', () => {
+      batch.stopped = true
+      stop.disabled = true
+      summary.textContent = '正在停止，等待当前请求结束…'
+    })
+    const retry = createButton('重试失败或未提交的链接', () => run(batch.entries.filter(canRetryWebEntry)))
+    retry.hidden = true
+    panel.append(summary, destination, list, stop, retry)
+    toolbar.appendChild(panel)
+    return { summary, stop, retry }
+  }
+
+  function handleWebBatchDownload(button, linkSource) {
     const toolbar = button.closest('.tm-115-download-actions')
-    if (button.disabled || toolbar?.dataset.busy === 'true') return
-    const readLinks = linkSource || collectPageLinks
-    const links = readLinks()
-    if (!links.length) {
-      customNotify('当前帖子没有识别到可下载的 ED2K 或磁力链接')
-      return
+    if (!toolbar || button.disabled || toolbar.dataset.busy === 'true') return
+    const links = linkSource()
+    if (!links.length) { customNotify('当前区域没有识别到可下载的 ED2K 或磁力链接'); return }
+    const target = readWebDownloadTarget()
+    if (!target.folderId) { customNotify('请先在“115目录设置”中填写目标目录 ID'); return }
+    const batch = {
+      folderId: target.folderId, userId: '',
+      savePath: links.length > 1 ? getForumTopicTitle() : '',
+      entries: links.map((link) => ({ link, key: canonicalLinkKey(link) })),
     }
-    if (!config.webDownloadFolderId) {
-      alert('请先点击右下角“115目录设置”，填写115网盘“云下载”目录的文件夹ID。')
-      return
-    }
-    if (toolbar) toolbar.dataset.busy = 'true'
-    const actionButtons = [...(toolbar?.querySelectorAll('button') || [button])]
-    actionButtons.forEach((item) => { item.disabled = true })
-    const originalText = button.textContent
-    const outcomes = []
-    let submittedCount = 0
+    const run = (entries) => runWebDownloadBatch(toolbar, batch, entries, result)
+    const result = createWebBatchResult(toolbar, batch, run)
+    void run(batch.entries)
+  }
+
+  async function runWebDownloadBatch(toolbar, batch, entries, { summary, stop, retry }) {
+    if (!entries.length || toolbar.dataset.busy === 'true') return
+    toolbar.dataset.busy = 'true'
+    batch.stopped = false
+    const buttons = [...toolbar.querySelectorAll(':scope > button')]
+    buttons.forEach((button) => { button.disabled = true })
+    retry.hidden = true
+    stop.hidden = false
+    stop.disabled = false
+    const reserved = entries.filter((entry) => {
+      if (pendingWebLinks.has(entry.key)) {
+        setWebOutcome(entry, 'skipped', '请查看另一处的提交结果')
+        return false
+      }
+      pendingWebLinks.add(entry.key)
+      setWebOutcome(entry, 'waiting')
+      return true
+    })
+    let completed = 0
+    let batchError = ''
     try {
-      const topicTitle = getForumTopicTitle()
-      // 多链接把主题作为 savepath，与父目录 ID 一起提交。
-      // 不遍历历史任务，也不提前调用创建目录接口；重复与路径处理交给115。
-      for (let index = 0; index < links.length; index++) {
-        button.textContent = `正在提交 ${index + 1}/${links.length}…`
-        try {
-          if (links.length === 1) await addWebTorrents([links[index]])
-          else await addWebTorrents([links[index]], config.webDownloadFolderId, topicTitle)
-          submittedCount++
-          outcomes.push(`成功 ${index + 1}/${links.length}`)
-        } catch (error) {
-          outcomes.push(`失败 ${index + 1}/${links.length}：${error?.message || error}`)
+      if (reserved.length) {
+        summary.textContent = '正在检查115登录和保存目录…'
+        batch.userId = await prepareWebDownloadTarget(batch)
+      }
+      for (const entry of reserved) {
+        if (batch.stopped || !toolbar.isConnected) break
+        summary.textContent = `正在提交 ${completed + 1}/${reserved.length}…`
+        setWebOutcome(entry, 'sending')
+        const auth = await fetchWebDownloadSign(batch.userId)
+        if (batch.stopped || !toolbar.isConnected) break
+        const outcome = await submitWebLink(entry.link, batch, auth)
+        setWebOutcome(entry, outcome.status, outcome.detail)
+        completed++
+        pendingWebLinks.delete(entry.key)
+        if (outcome.halt) {
+          batchError = outcome.status === 'uncertain' ? '上一条提交结果待确认' : outcome.detail
+          break
         }
       }
-      customNotify([
-        `提交完成：${submittedCount}/${links.length} 个链接成功`,
-        links.length > 1 ? `保存子目录：${topicTitle}` : '单链接按原目录提交',
-        ...outcomes
-      ])
     } catch (error) {
-      customNotify('添加链接失败：' + (error?.message || error))
+      batchError = error.message || '115检查失败，请稍后重试'
     } finally {
-      if (toolbar) delete toolbar.dataset.busy
-      actionButtons.forEach((item) => { item.disabled = false })
+      for (const entry of reserved.slice(completed)) {
+        pendingWebLinks.delete(entry.key)
+        setWebOutcome(entry, 'unsent', batchError || '已停止后续提交')
+      }
+      stop.hidden = true
+      retry.hidden = !batch.entries.some(canRetryWebEntry)
+      delete toolbar.dataset.busy
+      buttons.forEach((button) => { button.disabled = false })
+      const counts = new Map()
+      for (const { status } of batch.entries) counts.set(status, (counts.get(status) || 0) + 1)
+      summary.textContent = [...counts].map(([status, count]) => `${webOutcomeLabels[status]} ${count} 条`).join(' · ')
       clearTimeout(linkScanTimer)
       linkScanTimer = setTimeout(findLinksAndCreateButtons, 180)
-      button.textContent = readLinks().length ? `一键115下载（${readLinks().length}）` : originalText
     }
   }
 
@@ -1017,10 +1144,11 @@
 
   function updateDownloadToolbarButtons(toolbar, links, linkSource = null) {
     const linkKey = JSON.stringify(links)
-    const configKey = `${Boolean(config.webDownloadFolderId)}|${Boolean(config.botDownloadUrl)}`
+    const configKey = String(Boolean(config.botDownloadUrl))
     if (toolbar.dataset.linkKey === linkKey && toolbar.dataset.configKey === configKey) return
     toolbar.dataset.linkKey = linkKey
     toolbar.dataset.configKey = configKey
+    const results = toolbar.querySelector(':scope > .tm115-download-result')
     toolbar.replaceChildren()
 
     const summary = document.createElement('span')
@@ -1046,6 +1174,7 @@
       botButton.addEventListener('click', () => handleBotBatchDownload(botButton, linkSource))
       toolbar.appendChild(botButton)
     }
+    if (results) toolbar.appendChild(results)
   }
 
   function startAttachmentObserver() {
@@ -1109,104 +1238,163 @@
     })
   }
 
-  function addWebTorrents(urls, targetFolderId = config.webDownloadFolderId, savePath = '') {
+  const webTargetStorageKey = 'webDownloadTargetV1'
+  const webRequestTimeout = 15000
+  const isWebId = (value) => /^(?:0|[1-9]\d*)$/.test(value)
+  const isWebSuccess = (data) => [true, 1, '1'].includes(data?.state)
+  const isWebRejection = (data) => [false, 0, '0'].includes(data?.state)
+
+  function readWebDownloadTarget() {
+    const stored = GM_getValue(webTargetStorageKey, null)
+    const folderId = String(stored?.folderId ?? GM_getValue('webDownloadFolderId', '') ?? '').trim()
+    return { folderId: isWebId(folderId) ? folderId : '', userId: String(stored?.userId || '') }
+  }
+
+  function requestWebApi(options) {
     return new Promise((resolve, reject) => {
-      const timeout = new Date().getTime()
-
-      const fetchUserIDAndAddTorrents = () => {
-        GM_xmlhttpRequest({
-          method: 'GET',
-          url: config.getUserUrl,
-          onload: (responseDetails) => {
-            let resData
-            try {
-              resData = JSON.parse(responseDetails.response)
-            } catch (error) {
-              reject('获取115用户信息失败: 无效的JSON数据')
-              return
-            }
-            if (!resData.state) {
-              reject('获取115用户信息失败')
-              return
-            }
-            const userID = resData.data && resData.data[0] ? resData.data[0].user_id : null
-            if (!userID) {
-              reject('获取115用户信息失败: 用户ID未找到')
-              return
-            }
-            GM_setValue('X_userID', userID)
-            addTorrents(userID)
-          },
-          onerror: () => reject('获取用户信息失败'),
-        })
+      let request, settled = false
+      const finish = (callback, result) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        callback(result)
       }
-
-      const addTorrents = (userID) => {
-        GM_xmlhttpRequest({
-          method: 'GET',
-          url: config.signUrl + timeout,
-          onload: (responseDetails) => {
-            if (responseDetails.responseText.indexOf('html') >= 0) {
-              reject('还没有登录115')
-              return
-            }
-            let signData
-            try {
-              signData = JSON.parse(responseDetails.response)
-            } catch (error) {
-              reject('获取签名失败: 无效的JSON数据')
-              return
-            }
-            const { sign } = signData
-            let falseUrl = urls.length === 1 ? true : false
-            let encodedUrls = falseUrl ? `url=${encodeURIComponent(urls[0])}` : urls.map((url, index) => `url[${index}]=${encodeURIComponent(url)}`).join('&')
-            const url = falseUrl ? config.addTaskUrl : config.addTaskUrls
-            const addConfig = {
-              method: 'POST',
-              url: url,
-              data: `${encodedUrls}&savepath=${encodeURIComponent(savePath)}&wp_path_id=${targetFolderId || config.webDownloadFolderId}&uid=${userID}&sign=${sign}&time=${timeout}`,
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-              onload: (res) => {
-                let resData
-                try {
-                  resData = JSON.parse(res.response)
-                } catch (error) {
-                  reject('添加任务失败: 无效的JSON数据')
-                  return
-                }
-                if (!falseUrl) {
-                  if (resData.state === false) return reject(resData.error_msg || resData.error || resData.message || '添加任务失败')
-                  const notifications = resData.result.map((item, index) => {
-                    if (item.state === true) {
-                      return `添加成功！索引：${index}`
-                    } else {
-                      return `添加失败：${item.error_msg || '未知错误'}`
-                    }
-                  })
-                  resolve(notifications)
-                } else {
-                  if (resData.state === false) {
-                    reject(resData.error_msg || resData.error || resData.message || '添加任务失败')
-                  } else {
-                    resolve('添加成功')
-                  }
-                }
-              },
-              onerror: () => reject('请求添加离线任务失败'),
-            }
-            GM_xmlhttpRequest(addConfig)
-          },
-          onerror: () => reject('获取签名失败'),
-        })
+      const timeout = () => {
+        finish(reject, new Error('请求超时'))
+        request?.abort?.()
       }
-
-      let X_userID = GM_getValue('X_userID', '')
-      if (!X_userID) {
-        fetchUserIDAndAddTorrents()
-      } else {
-        addTorrents(X_userID)
+      const timer = setTimeout(timeout, webRequestTimeout)
+      try {
+        request = GM_xmlhttpRequest({
+          method: 'GET', ...options, timeout: webRequestTimeout, anonymous: false, nocache: true,
+          onload: (response) => finish(resolve, response),
+          onerror: () => finish(reject, new Error('网络请求失败')),
+          ontimeout: timeout,
+          onabort: () => finish(reject, new Error('请求已中止')),
+        })
+      } catch (error) {
+        finish(reject, error)
       }
     })
+  }
+
+  function webErrorMessage(data, fallback) {
+    return [data?.error_msg, data?.error, data?.message, data?.msg]
+      .find((value) => typeof value === 'string' && value.trim())?.trim() || fallback
+  }
+
+  function parseWebReply(response) {
+    const raw = response.responseText || response.response
+    try {
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw
+      return data && typeof data === 'object' && !Array.isArray(data) ? data : null
+    } catch (_) { return null }
+  }
+
+  function isLoginPage(response) {
+    const raw = response.responseText || response.response
+    return typeof raw === 'string' &&
+      /^\s*(?:<!doctype\s+html|<html\b)/i.test(raw) &&
+      /(?:登录|login|passport)/i.test(raw)
+  }
+
+  async function readWebJson(url, label) {
+    let response
+    try { response = await requestWebApi({ url }) }
+    catch (error) { throw new Error(label + '：' + error.message) }
+    const status = Number(response.status)
+    if (status === 401 || isLoginPage(response)) throw new Error('请先登录115，再重新提交')
+    if (status === 403) throw new Error(label + '：115拒绝访问，请检查登录和权限')
+    if (!(status >= 200 && status < 300)) throw new Error(label + '（HTTP ' + status + '）')
+    const body = parseWebReply(response)
+    if (!body) throw new Error(label + '：115未返回有效数据，请检查登录状态')
+    return body
+  }
+
+  async function fetchWebUserId() {
+    const data = await readWebJson(config.getUserUrl, '获取115账号失败')
+    if (!isWebSuccess(data)) throw new Error(webErrorMessage(data, '无法获取当前115账号，请确认已登录'))
+    const userId = String(data.data?.[0]?.user_id ?? '').trim()
+    if (!userId || !isWebId(userId) || userId === '0') {
+      throw new Error('115未提供可确认的当前账号，请重新登录后重试')
+    }
+    return userId
+  }
+
+  async function validateWebFolder(folderId, userId) {
+    const url = new URL(config.folderUrl)
+    url.search = new URLSearchParams({ aid: '1', cid: folderId, limit: '1', offset: '0', show_dir: '1' }).toString()
+    const data = await readWebJson(url.href, '检查保存目录失败')
+    if (!isWebSuccess(data)) throw new Error(webErrorMessage(data, '当前账号无法访问保存目录，请重新设置'))
+    const leaf = Array.isArray(data.path) ? data.path.at(-1) : null
+    const actualFolder = String(leaf?.cid ?? leaf?.id ?? data.cid ?? '').trim()
+    if (actualFolder ? actualFolder !== folderId : folderId !== '0' || !Array.isArray(data.data)) {
+      throw new Error('115返回的目录与设置不符，请重新设置目录 ID')
+    }
+    const signedInUser = String(data.user_id ?? data.uid ?? '')
+    if (signedInUser && signedInUser !== userId) throw new Error('115登录账号已切换，请重新设置保存目录')
+  }
+
+  async function prepareWebDownloadTarget(batch) {
+    const target = readWebDownloadTarget()
+    if (target.folderId !== batch.folderId) throw new Error('保存目录设置已变化，请重新点击下载按钮')
+    const userId = await fetchWebUserId()
+    if ((target.userId && target.userId !== userId) || (batch.userId && batch.userId !== userId)) {
+      throw new Error('当前账号与保存目录所属账号不一致，请重新设置115目录')
+    }
+    await validateWebFolder(target.folderId, userId)
+    const latest = readWebDownloadTarget()
+    if (latest.folderId !== target.folderId || (latest.userId && latest.userId !== userId)) {
+      throw new Error('保存目录设置已变化，请重新点击下载按钮')
+    }
+    if (!latest.userId) GM_setValue(webTargetStorageKey, { folderId: target.folderId, userId })
+    return userId
+  }
+
+  async function fetchWebDownloadSign(userId) {
+    const time = Date.now()
+    const data = await readWebJson(config.signUrl + time, '获取115签名失败')
+    if (isWebRejection(data) || typeof data.sign !== 'string' || !data.sign.trim()) {
+      throw new Error(webErrorMessage(data, '115未返回下载签名，请检查登录和云下载权限'))
+    }
+    const signUser = String(data.user_id ?? data.uid ?? '')
+    if (signUser && signUser !== userId) throw new Error('115登录账号已切换，请核对保存目录')
+    return { sign: data.sign, time }
+  }
+
+  async function submitWebLink(link, batch, { sign, time }) {
+    let response
+    try {
+      response = await requestWebApi({
+        method: 'POST', url: config.addTaskUrl,
+        data: new URLSearchParams({ url: link, savepath: batch.savePath, wp_path_id: batch.folderId,
+          uid: batch.userId, sign, time }).toString(),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+      })
+    } catch (error) {
+      return { status: 'uncertain', detail: error.message + '，请先到115核对云下载任务', halt: true }
+    }
+    const status = Number(response.status)
+    const data = parseWebReply(response)
+    if (status === 401 || status === 403 || status === 429 || (status >= 200 && status < 400 && isLoginPage(response))) {
+      const fallback = status === 429 ? '115请求频繁，请稍后重试' : '请检查115登录状态和云下载权限'
+      return { status: 'failed', detail: webErrorMessage(data, fallback), halt: true }
+    }
+    if (!Number.isFinite(status) || status < 200 || status >= 500 || (status < 300 && !data)) {
+      return { status: 'uncertain', detail: '未收到明确的受理结果，请先到115核对云下载任务', halt: true }
+    }
+    if (status < 300 && isWebSuccess(data)) return { status: 'accepted' }
+    const detail = webErrorMessage(data, '115未明确受理该任务')
+    if (status === 409 || isWebRejection(data)) {
+      if (/任务.{0,12}(?:已经?存在|重复|已经?添加)|(?:链接|资源).{0,12}(?:已经?存在|已经?下载)|已在.{0,8}任务列表|重复(?:任务|添加)|already (?:exists|added)|duplicate/i.test(detail)) {
+        return { status: 'exists', detail }
+      }
+    }
+    if (status >= 400 || isWebRejection(data)) {
+      const halt = /登录|权限|无权|频繁|限流|限频|安全验证|验证码|账号|配额|额度|空间不足|目录不存在/i.test(detail)
+      return { status: 'failed', detail, halt }
+    }
+    return { status: 'uncertain', detail: '115返回的任务状态无法确认，请先到115核对', halt: true }
   }
 
   function customNotify(message) {
@@ -1286,16 +1474,6 @@
     }, 4000)
   }
 
-  function handleLinks(links, addUrlFunction) {
-    addUrlFunction(links)
-      .then((res) => {
-        customNotify(res)
-      })
-      .catch((error) => {
-        customNotify('添加链接失败: ' + error)
-      })
-  }
-
   function createStyledButton(text, backgroundColor = '#d42f2f', hoverColor = '#db2a3a') {
     const button = document.createElement('button')
     button.textContent = text
@@ -1317,9 +1495,10 @@
   }
 
   function createButton(text, onClick) {
-    const button = document.createElement('em')
-    button.textContent = text
-    button.style.cssText = 'cursor: pointer; margin-left: 10px;'
+    const button = createStyledButton(text, '#37647f', '#49728d')
+    button.type = 'button'
+    button.style.fontSize = '13px'
+    button.style.padding = '5px 8px'
     button.addEventListener('click', onClick)
     return button
   }
@@ -1339,15 +1518,24 @@
     })
   }
 
-  function handleSetting(type) {
+  async function handleSetting(type) {
     if (type === '主题规则') { showTopicRuleSettings(); return }
     if (type !== '115目录设置') return
-    const promptText = '请输入115网盘“云下载”目录的文件夹ID（多链接时会在其下创建帖子文件夹）:'
-    const settingKey = 'webDownloadFolderId'
-    const inputValue = prompt(promptText, config[settingKey])
-    if (inputValue !== null) {
-      GM_setValue(settingKey, inputValue)
-      setTimeout(() => window.location.reload(), 2000)
+    const inputValue = prompt('请输入115保存目录的数字 ID（0 表示根目录）', readWebDownloadTarget().folderId)
+    if (inputValue === null) return
+    const folderId = inputValue.trim()
+    if (!isWebId(folderId)) { customNotify('目录设置失败：请输入有效的数字目录 ID'); return }
+    const button = [...document.querySelectorAll('#tm-115-settings button')].find((item) => item.textContent === type)
+    if (button) button.disabled = true
+    try {
+      const userId = await fetchWebUserId()
+      await validateWebFolder(folderId, userId)
+      GM_setValue(webTargetStorageKey, { folderId, userId })
+      customNotify('115保存目录已验证并保存')
+    } catch (error) {
+      customNotify('目录设置失败：' + (error.message || error))
+    } finally {
+      if (button) button.disabled = false
     }
   }
 
