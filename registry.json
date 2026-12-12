@@ -30,7 +30,7 @@
     {
       "id": "98tang-search-enhanced",
       "source": "userscripts/98tang-search-enhanced.user.js",
-      "channel": "正式版 · 同步自 Greasy Fork",
+      "channel": "正式版 · v1.9.7 搜索历史最多保留 100 条",
       "enabled": true
     },
     {

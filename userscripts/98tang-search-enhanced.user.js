@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         98堂搜索加强版
 // @namespace    etai2019
-// @version      1.9.5
-// @description  98堂搜索筛选、搜索历史与断点续搜、已读标记、近7天热搜、方案收藏、合并分页、图片预览与划词搜索
+// @version      1.9.7
+// @description  98堂搜索筛选、搜索历史与断点续搜、已读标记、近7天热搜、方案收藏、合并分页与图片预览
 // @author       etai2019；优化修改 Codex
 // @license      GPL-3.0-only
 // @match        https://*.sehuatang.net/*
@@ -21,8 +21,6 @@
 // @connect      uqpmlqbufzltjalvwydl.supabase.co
 // @noframes
 // @run-at       document-end
-// @downloadURL https://update.greasyfork.org/scripts/601812/98%E5%A0%82%E6%90%9C%E7%B4%A2%E5%8A%A0%E5%BC%BA%E7%89%88.user.js
-// @updateURL https://update.greasyfork.org/scripts/601812/98%E5%A0%82%E6%90%9C%E7%B4%A2%E5%8A%A0%E5%BC%BA%E7%89%88.meta.js
 // ==/UserScript==
 
 /* 基于 etai2019 的 98搜索增强 1.2.4 改写，沿用 GPL-3.0。
@@ -62,7 +60,7 @@
         excludes: ['资源出售', '求片问答', '内容隐藏', '搬运', 'SHA1'], banned: [],
         included: [], excluded: [], includeMode: 'any', filterScope: 'all',
         quickIncludeBoards: [], quickExcludeBoards: [], includedBoards: [], excludedBoards: [], boardKeywordsMigrated: false,
-        selectSearch: true, wheelZoom: true, shareHotwords: false,
+        wheelZoom: true, shareHotwords: false,
     };
     const clone = value => JSON.parse(JSON.stringify(value));
     const words = value => Array.isArray(value)
@@ -73,7 +71,7 @@
     function validate(value) {
         const s = clone(DEFAULTS);
         if (!value || typeof value !== 'object' || Array.isArray(value)) return s;
-        for (const key of ['autoPage', 'selectSearch', 'wheelZoom', 'mergePages', 'boardKeywordsMigrated', 'shareHotwords']) {
+        for (const key of ['autoPage', 'wheelZoom', 'mergePages', 'boardKeywordsMigrated', 'shareHotwords']) {
             if (typeof value[key] === 'boolean') s[key] = value[key];
         }
         for (const key of ['includes', 'excludes', 'banned', 'included', 'excluded']) {
@@ -101,7 +99,7 @@
         const old = GM_getValue('_98settings', {}) || {};
         const state = GM_getValue('_98settings2', {}) || {};
         const migrated = validate({
-            autoPage: old.AutoScroll?.Enable, selectSearch: old.SelectSearch?.Enable,
+            autoPage: old.AutoScroll?.Enable,
             previewMode: old.PreviewImage?.Enable ? 'auto' : 'manual',
             includes: old.Includes?.Keywords, excludes: old.Excludes?.Keywords, banned: old.Banned?.Keywords,
             included: state.IncludedValues, excluded: state.ExcludedValues,
@@ -688,7 +686,7 @@
     const SEARCH_RESTORE_STORE = '_98enhanced_search_restore_v1';
     const SEARCH_RESTORE_SESSION_KEY = 's98-search-restore-v1';
     const SEARCH_DB_NAME = 's98-search-enhanced-local-v1';
-    const SEARCH_HISTORY_LIMIT = 20;
+    const SEARCH_HISTORY_LIMIT = 100;
     const READ_MARK_MODES = new Set(['none', 'hide', 'strike', 'highlight']);
     let searchDBPromise = null;
     let searchKeyword = '', searchSessionKey = '', searchStartURL = '';
@@ -1208,8 +1206,6 @@
         .s98-board-choice{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;margin:6px 0;overflow-wrap:anywhere}.s98-board-choice label{white-space:nowrap}
         .s98-viewer{width:1100px}.s98-image-stage{display:flex;align-items:center;justify-content:center;overflow:auto;height:65vh;background:#192027;border-radius:4px}
         .s98-image-stage img{max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center}
-        .s98-popup{position:fixed;z-index:2147483599;max-width:calc(100vw - 16px);background:#fff;border:1px solid #b8c4cd;border-radius:6px;padding:8px;box-shadow:0 4px 20px #0003;overflow-wrap:anywhere}
-        .s98-popup .s98-status{max-width:300px}
         @media(max-width:520px){.s98-toolbar{padding:8px}.s98-dialog{padding:12px}.s98-overlay{padding:6px}.s98-image-stage{height:60vh}.s98-summary{flex-basis:100%;margin-left:0}}
     `);
 
@@ -1914,7 +1910,6 @@
         for (const [key, text, explanation] of [
             ['mergePages', '合并分页：自动补齐筛选后的每页条数', '连续读取后续原站页面，把符合筛选条件的结果补到每页目标条数；补满后停止，多余结果留给下一页。'],
             ['autoPage', '滚动加载更多（关闭合并时使用）', '关闭合并分页后，滚动接近列表底部时追加结果。合并分页开启时，由自动补齐负责加载，此开关不生效。'],
-            ['selectSearch', '启用划词搜索', '在网页选中2～200个字符后显示搜索按钮，点击后用所选文字发起站内搜索。'],
             ['wheelZoom', '预览中按住 Ctrl 使用滚轮缩放', '在图片预览窗口内按住Ctrl滚动鼠标滚轮，可以放大或缩小图片；不影响列表缩略图。'],
         ]) {
             const control = checkbox(text, settings[key], () => {}); fields[key] = control.querySelector('input');
@@ -1976,7 +1971,6 @@
             syncHotwordPanel();
             if (settings.pageIntervalMs !== previousInterval) refreshIntervalWait();
             autoBurst = 0; resetResultPage();
-            if (!settings.selectSearch) { searchPopup?.remove(); searchPopup = null; }
             for (const record of mounted) record.previewAttempted = false;
             rebuildToolbar(); applyFilters(); modal.close();
             noteSearchSessionActivity(true);
@@ -2257,7 +2251,7 @@
         return true;
     }
 
-    let searchPopup = null, hashPromise = null, cachedHash = null;
+    let hashPromise = null, cachedHash = null;
     const SEARCH_MIN_INTERVAL_MS = 3000;
     const SEARCH_ATTEMPT_STORE = '_98enhanced_last_search_attempt_v1:' + location.origin;
     function lastSearchAttemptAt() {
@@ -2513,24 +2507,6 @@
             if (!error?.keepTarget && !popup.querySelector('a')) popup.append(el('a', { href: fallback.href, target: '_blank', rel: 'noopener' }, '打开站内搜索页'));
         } finally { trigger.disabled = false; }
     }
-    document.addEventListener('mouseup', e => {
-        if (!settings.selectSearch || e.button !== 0 || e.target.closest?.('.s98, input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
-        const selection = window.getSelection(); const text = selection?.toString().trim();
-        searchPopup?.remove(); searchPopup = null;
-        if (!text || text.length < 2 || text.length > 200 || !selection.rangeCount) return;
-        if (selection.anchorNode?.parentElement?.closest('.s98, input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
-        const popup = el('div', { class: 's98 s98-popup' });
-        const trigger = button('搜索选中文字', () => searchSelected(text, popup, trigger));
-        popup.append(trigger, el('div', { class: 's98-status' }, text.length > 45 ? `${text.slice(0, 45)}…` : text));
-        document.body.append(popup); searchPopup = popup;
-        const rect = popup.getBoundingClientRect();
-        popup.style.left = `${Math.max(8, Math.min(innerWidth - rect.width - 8, e.clientX))}px`;
-        popup.style.top = `${Math.max(8, Math.min(innerHeight - rect.height - 8, e.clientY + 12))}px`;
-    });
-    document.addEventListener('pointerdown', e => {
-        if (searchPopup && !searchPopup.contains(e.target)) { searchPopup.remove(); searchPopup = null; }
-    });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape') { searchPopup?.remove(); searchPopup = null; } });
     let scrollScheduled = false, lastScroll = window.scrollY;
     window.addEventListener('scroll', () => {
         if (scrollScheduled) return;

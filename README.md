@@ -14,7 +14,7 @@
 
 | 脚本 | 当前状态 |
 |---|---|
-| [98堂搜索加强版 v1.9.5](https://huntian0727.github.io/userscript-hub/userscripts/98tang-search-enhanced.user.js) | 同步 Greasy Fork 已发布的正式版本 |
+| [98堂搜索加强版 v1.9.7](https://huntian0727.github.io/userscript-hub/userscripts/98tang-search-enhanced.user.js) | 搜索历史最多保留 100 条；已移除划词搜索浮钮 |
 | [98堂_资源一键快速下载(115) v1.15.5](https://huntian0727.github.io/userscript-hub/userscripts/98tang-115-download.user.js) | 附件名含“目录”或“百度”不预览，其他TXT保持附件下方展开、故障补取 |
 | [115批量解压 · 智能规则版 v2026.12.12.14](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 勾选压缩包后逐一解压，支持中断后继续整理；工具栏可清空回收站 |
 | [115 多画面播放器 · 随机探索 v2.0](https://huntian0727.github.io/userscript-hub/userscripts/115-multiview-random-v2.user.js) | 正式版，支持指定文件夹关键词搜索 |
