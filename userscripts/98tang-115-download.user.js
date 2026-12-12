@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.6
-// @description  一键115下载、复制主题、进帖自动预览TXT附件、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
+// @version      1.15.7
+// @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
 // @include      https://www.sehuatang.*
@@ -158,10 +158,13 @@
     })
   }
 
+  function isForumThreadPage() {
+    return /(?:^|\/)thread-\d+|\/viewthread\.php$/i.test(location.pathname) ||
+      new URLSearchParams(location.search).get('mod') === 'viewthread'
+  }
+
   function autoOpenFirstTxtAttachment() {
-    if (initialTxtPreviewHandled ||
-        !(/(?:^|\/)thread-\d+|\/viewthread\.php$/i.test(location.pathname) ||
-          new URLSearchParams(location.search).get('mod') === 'viewthread')) return
+    if (initialTxtPreviewHandled || !isForumThreadPage()) return
     if (hasOpenTxtAttachmentPreview()) {
       initialTxtPreviewHandled = true
       return
@@ -539,6 +542,65 @@
       locatorButtons.add(button)
     }
     if (settings.firstElementChild !== button) settings.prepend(button)
+  }
+
+  const unzipPasswordPattern = /(?:解压密码|解压码|压缩包密码|rar密码|zip密码|密码)(?:\s*(?:[:：=]|是|为)\s*|[ \t\u3000]+)([^\s，。；;、,：:！？!?]+)/gi
+  const unzipPasswordWrappers = {
+    '「': '」', '『': '』', '（': '）', '(': ')', '【': '】', '[': ']',
+    '《': '》', '<': '>', '“': '”', '‘': '’', '"': '"', "'": "'",
+  }
+  const unzipPasswordTail = /[.,;:!?。，；：！？、]+$/
+
+  function extractUnzipPasswords(text) {
+    if (typeof text !== 'string' || !text) return []
+    const found = new Set()
+    for (const match of text.matchAll(unzipPasswordPattern)) {
+      const before = text.slice(Math.max(0, match.index - 8), match.index)
+      // “登录密码/账号密码”不是压缩包密码，“无密码”等也不是候选。
+      if (/(?:登录|账号|账户|提取|访问)$/.test(before) || /(?:无|不需要|无需|没有)$/.test(before)) continue
+      // “密码：https://…”会先截到 https，用后续的“//”确认并排除。
+      if (text.startsWith('//', match.index + match[0].length)) continue
+      let password = match[1].trim()
+      // 去掉包裹密码的引号/括号；括号后的说明文字不属于密码。
+      if (unzipPasswordWrappers[password[0]]) {
+        const close = password.indexOf(unzipPasswordWrappers[password[0]], 1)
+        password = password.slice(1, close > 0 ? close : undefined)
+      } else {
+        const cut = password.search(/[（(【\[「『《<“]/)
+        if (cut > 0) password = password.slice(0, cut)
+      }
+      password = password.replace(unzipPasswordTail, '').trim()
+      if (!password || password.length > 32) continue
+      if (/^(?:无|没有|不需要|无需|暂无|空|同上|见上|见附件|详见)$/.test(password)) continue
+      if (/^https?$/i.test(password)) continue
+      found.add(password)
+    }
+    return [...found]
+  }
+
+  function getUnzipPasswordCandidates() {
+    const main = getMainPostRoot()
+    if (!main) return []
+    // 首帖正文（含已展开的TXT预览）只读取现有DOM，不额外请求附件。
+    const texts = [getCleanLinkText(main)]
+    for (const record of txtAttachmentPreviews.values()) {
+      if (record.state !== 'open' || !record.box || !main.contains(record.box)) continue
+      texts.push(record.box.querySelector('.tm115-txt-content')?.textContent || '')
+    }
+    return extractUnzipPasswords(texts.join('\n'))
+  }
+
+  function getNewUnzipPasswords(candidates) {
+    const saved = new Set(normalizeUnzipPasswords(GM_getValue('unzipPasswordPoolV1', [])).map((item) => item.trim()))
+    return candidates.filter((password) => !saved.has(password))
+  }
+
+  function insertUnzipPassword(password) {
+    const key = 'unzipPasswordPoolV1'
+    const pool = normalizeUnzipPasswords(GM_getValue(key, []))
+    if (pool.some((item) => item.trim() === password)) return false
+    GM_setValue(key, [password, ...pool])
+    return true
   }
 
   function extractAttachmentLinks(text) {
@@ -1144,7 +1206,9 @@
 
   function updateDownloadToolbarButtons(toolbar, links, linkSource = null) {
     const linkKey = JSON.stringify(links)
-    const configKey = String(Boolean(config.botDownloadUrl))
+    const passwords = toolbar.id === 'tm-115-global-actions' && isForumThreadPage()
+      ? getNewUnzipPasswords(getUnzipPasswordCandidates()) : []
+    const configKey = String(Boolean(config.botDownloadUrl)) + '|' + passwords.join('\u0001')
     if (toolbar.dataset.linkKey === linkKey && toolbar.dataset.configKey === configKey) return
     toolbar.dataset.linkKey = linkKey
     toolbar.dataset.configKey = configKey
@@ -1167,6 +1231,26 @@
     copyButton.classList.add('tm-115-copy-topic')
     copyButton.addEventListener('click', copyForumTopicTitle)
     toolbar.appendChild(copyButton)
+
+    for (const password of passwords) {
+      const row = document.createElement('span')
+      row.className = 'tm115-unzip-password'
+      row.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#555;max-width:100%;'
+      const label = document.createElement('span')
+      label.textContent = `解压密码：${password}`
+      label.title = password
+      label.style.cssText = 'overflow-wrap:anywhere;'
+      const save = createStyledButton('存入密码池', '#3a7d44', '#468d51')
+      save.type = 'button'
+      save.style.cssText += 'font-size:13px;padding:6px 10px;margin:0;flex-shrink:0;'
+      save.addEventListener('click', () => {
+        insertUnzipPassword(password)
+        customNotify(`已将解压密码存入密码池：${password}`)
+        findLinksAndCreateButtons()
+      })
+      row.append(label, save)
+      toolbar.appendChild(row)
+    }
 
     if (config.botDownloadUrl) {
       const botButton = createStyledButton(`Bot下载（${links.length}）`)

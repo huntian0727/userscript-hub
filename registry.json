@@ -36,7 +36,7 @@
     {
       "id": "98tang-115-download",
       "source": "userscripts/98tang-115-download.user.js",
-      "channel": "正式版 · 目录与账号校验、推送结果分类",
+      "channel": "正式版 · 目录与账号校验、推送结果分类、解压密码识别",
       "enabled": true
     },
     {
