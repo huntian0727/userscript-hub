@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.9
+// @version      1.15.10
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -544,7 +544,7 @@
     if (settings.firstElementChild !== button) settings.prepend(button)
   }
 
-  const unzipPasswordPattern = /(?:解压密码|解压码|压缩包密码|rar密码|zip密码|密码)(?:\s*(?:[:：=]|是|为)\s*|[ \t\u3000]+)([^\s，。；;、,：:！？!?]+)/gi
+  const unzipPasswordPattern = /(?:解压密码|解压码|压缩包密码|rar密码|zip密码|密码)[】\]）)」』》>]*(?:\s*(?:[:：=]|是|为)\s*|[ \t\u3000]+)([^\s，。；;、,：:！？!?]+)/gi
   const unzipPasswordWrappers = {
     '「': '」', '『': '』', '（': '）', '(': ')', '【': '】', '[': ']',
     '《': '》', '<': '>', '“': '”', '‘': '’', '"': '"', "'": "'",
