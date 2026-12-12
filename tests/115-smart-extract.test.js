@@ -312,14 +312,10 @@ function startScript(archiveName, index, options = {}) {
         setItem: (key, value) => storage.set(key, value),
         removeItem: key => storage.delete(key)
     };
-    const scriptStorage = options.scriptStorage ?? new Map();
     vm.runInNewContext(script, {
         document,
         top: {document},
-        window: {top: {document}, alert: value => alerts.push(value), Worker, localStorage},
-        unsafeWindow: {jQuery: $},
-        GM_getValue: (key, fallback) => scriptStorage.get(key) ?? fallback,
-        GM_setValue: (key, value) => scriptStorage.set(key, value),
+        window: {top: {document}, alert: value => alerts.push(value), Worker, localStorage, jQuery: $},
         AbortController,
         DOMException,
         DOMParser,
@@ -703,83 +699,84 @@ test("首次预解压无需密码时，只提交一次并等待目录可读", as
     assert.ok(preview.every(call => !("secret" in call.data)));
 });
 
-test("加密包保持密码池顺序和空格，确认最终状态通过后才提交解压", async () => {
-    const replies = [6, {state: true}, 1, 6, {state: true}, 1, 4];
-    const scriptStorage = new Map([["unzipPasswordSettingsV1", {
-        passwords: ["bad", "  Key+#  ", "bad", "untested"], autoTry: true
-    }]]);
+test("批量遇到加密包时提示到 115 验证，继续解压其他已勾选的包", async () => {
     const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
-        scriptStorage, preview: {pc: () => replies.shift()}
+        preview: {pc: () => 6},
+        initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
+        indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
     });
     await batch.click();
-    assert.deepEqual(batch.alerts, []);
-    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.match(batch.alerts[0], /请先在 115 的云解压窗口完成验证/);
     assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/files/push_extract"))
-        .map(call => [call.type, call.data.secret]), [
-        ["GET", undefined], ["POST", "bad"], ["GET", undefined], ["GET", undefined],
-        ["POST", "  Key+#  "], ["GET", undefined], ["GET", undefined]
-    ]);
-    assert.ok(!batch.progress.some(html => html.includes("  Key+#  ")));
+        .map(call => call.type), ["GET"]);
+    assert.ok(batch.calls.every(call => !("secret" in call.data)));
+    assert.deepEqual(batch.taskEvents, [["submitted", "second-pc"], ["finished", "second-pc"]]);
+    assert.deepEqual(batch.tree(), {"下一个.mp4": "file"});
 });
 
-test("查询密码结果遇到 HTTP 限频时停止试密码并继续下一个勾选包", async () => {
-    const replies = [6, {state: true}, {httpError: 429}];
+test("115 云解压窗口已完成验证时，单包按原规则解压", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {preview: {pc: () => 4}});
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/files/push_extract"))
+        .map(call => call.type), ["GET"]);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+});
+
+test("首次预解压的提交被 115 拒绝并要求密码时，提示到云解压窗口验证", async () => {
+    const replies = [0, {state: false, message: "请输入解压密码"}];
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {preview: {pc: () => replies.shift()}});
+    await batch.click(true);
+    assert.match(batch.alerts[0], /请先在 115 的云解压窗口完成验证/);
+    assert.ok(batch.calls.every(call => !("secret" in call.data)));
+    assert.deepEqual(batch.taskEvents, []);
+});
+
+test("查询预解压结果遇到 HTTP 限频时提示并继续下一个勾选包", async () => {
+    const replies = [0, {state: true}, {httpError: 429}];
     const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
-        scriptStorage: new Map([["unzipPasswordSettingsV1", {passwords: ["bad", "untested"]}]]),
         preview: {pc: () => replies.shift()},
         initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
         indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
     });
     await batch.click();
-    assert.deepEqual(batch.calls.filter(call => call.data.secret).map(call => call.data.secret), ["bad"]);
     assert.match(batch.alerts[0], /查询预解压状态失败.*429/);
     assert.deepEqual(batch.tree(), {"下一个.mp4": "file"});
 });
 
-test("停止当前包的密码校验后，不再发送下一条密码，继续解压其他勾选包", async () => {
-    const replies = [6, {state: true}];
+test("跳过仍在预解压的压缩包后，继续解压其他勾选包", async () => {
+    const replies = [0, {state: true}];
     const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
-        scriptStorage: new Map([["unzipPasswordSettingsV1", {passwords: ["bad", "untested"]}]]),
         preview: {pc: () => replies.shift()},
         initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
         indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
     });
     const pending = batch.click();
-    for (let turn = 0; turn < 15 && !batch.calls.some(call => call.data.secret); turn++) {
+    for (let turn = 0; turn < 15 && replies.length; turn++) {
         await Promise.resolve();
     }
-    assert.match(batch.progress.at(-1), /试密码 1 \/ 2/);
+    assert.equal(replies.length, 0);
+    assert.match(batch.progress.at(-1), /预解压中/);
     batch.clickSkipButton();
     await pending;
     assert.deepEqual(batch.alerts, []);
-    assert.deepEqual(batch.calls.filter(call => call.data.secret).map(call => call.data.secret), ["bad"]);
     assert.match(batch.progress.at(-1), /已跳过/);
     assert.deepEqual(batch.tree(), {"下一个.mp4": "file"});
 });
 
-test("旧版保存的单个密码首次遇到加密包时迁移到油猴存储", async () => {
-    const replies = [6, {state: true}, 4];
-    const scriptStorage = new Map();
+test("单独点击预解压时，加密包只提示验证，普通包可预解压但不释放文件", async () => {
+    const replies = [0, {state: true}, 4];
     const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
-        storage: new Map([["secret", "Legacy"]]), scriptStorage, preview: {pc: () => replies.shift()}
-    });
-    await batch.click();
-    assert.deepEqual(batch.alerts, []);
-    assert.deepEqual([...scriptStorage.get("unzipPasswordSettingsV1").passwords], ["Legacy"]);
-    assert.equal(batch.calls.find(call => call.data.secret).data.secret, "Legacy");
-});
-
-test("单独点击预解压使用同一密码池，校验完成后不释放文件", async () => {
-    const replies = [6, {state: true}, 4];
-    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
-        scriptStorage: new Map([["unzipPasswordSettingsV1", {passwords: ["key"]}]]),
-        preview: {pc: () => replies.shift()}
+        initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
+        preview: {pc: () => 6, "second-pc": () => replies.shift()}
     });
     await batch.clickPreButton();
     assert.deepEqual(batch.alerts, []);
     assert.match(batch.progress.at(-1), /本次预解压处理结束/);
-    assert.equal(batch.calls.find(call => call.data.secret).data.secret, "key");
-    assert.equal(batch.calls.length, 4);
+    assert.match(batch.progress.at(-1), /请先在 115 的云解压窗口完成验证/);
+    assert.match(batch.progress.at(-1), /100%/);
+    assert.ok(batch.calls.every(call => !("secret" in call.data)));
+    assert.deepEqual(batch.taskEvents, []);
     assert.deepEqual(batch.tree(), {});
 });
 

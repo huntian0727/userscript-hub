@@ -1,20 +1,16 @@
 // ==UserScript==
 // @name         【蚂蚁脚本】115批量解压
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.11
-// @description  按内容解压和命名，支持逐一解压勾选的压缩包和管理云解压密码池。
+// @version      2026.12.12.12
+// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理。
 // @author       apwep
 // @match        https://115.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=115.com
-// @grant        unsafeWindow
-// @grant        GM_getValue
-// @grant        GM_setValue
+// @grant        none
 // ==/UserScript==
 
 (function() {
     'use strict';
-
-    const pageWindow = typeof unsafeWindow === "undefined" ? window : unsafeWindow;
 
     var style = `
 .topfloat-cell-fix {
@@ -161,49 +157,6 @@ color:#FF4B30;
 .topfloat-cell-fix .unzip-suc .cont2{
 color:#FF4B30;
 }
-
-.smart-extract-password {
-    box-sizing: border-box;
-    width: min(620px, 94vw);
-    max-height: 88vh;
-    overflow: auto;
-    margin: auto;
-    padding: 20px;
-    border: 1px solid #45617c;
-    border-radius: 10px;
-    background: #19212b;
-    color: #dce8f4;
-    font: 14px/1.6 sans-serif;
-}
-.smart-extract-password::backdrop { background: #0009; }
-.smart-extract-password h2 { margin: 0 0 12px; color: inherit; font-size: 19px; }
-.smart-extract-password p { margin: 8px 0; overflow-wrap: anywhere; }
-.smart-extract-password .password-row { display: flex; gap: 4px; align-items: center; margin: 5px 0; }
-.smart-extract-password .password-row input { flex: 1; min-width: 60px; }
-.smart-extract-password .password-row span { cursor: grab; }
-.smart-extract-password input:not([type=checkbox]), .smart-extract-password textarea {
-    box-sizing: border-box;
-    background: #111820;
-    color: inherit;
-    border: 1px solid #45617c;
-    border-radius: 4px;
-    padding: 7px;
-    font: 14px/1.5 monospace;
-}
-.smart-extract-password textarea, .smart-extract-password form > input { display: block; width: 100%; }
-.smart-extract-password textarea { min-height: 80px; resize: vertical; }
-.smart-extract-password button {
-    background: #263547;
-    color: inherit;
-    border: 1px solid #45617c;
-    border-radius: 5px;
-    padding: 5px 9px;
-    margin: 3px;
-    cursor: pointer;
-}
-.smart-extract-password button:disabled { opacity: .45; cursor: default; }
-.smart-extract-password label { display: inline-block; margin: 5px 10px 5px 0; }
-.smart-extract-password [role=status] { color: #f1cd80; min-height: 22px; }
                 `;
 
     function createtag(tag){
@@ -262,7 +215,6 @@ color:#FF4B30;
     const extractQueue = new Map();
     const stagingJobPrefix = "115-smart-extract:staging:";
     const inMemoryStagingJobs = new Map();
-    const passwordSettingsKey = "unzipPasswordSettingsV1";
     const previewUrl = "//webapi.115.com/files/push_extract";
     let processingMode = "";
     let unziplist = new Map();
@@ -324,204 +276,10 @@ color:#FF4B30;
         return archives;
     }
 
-    // 与一键推送脚本一样，仅去掉空行和完全相同的密码。
-    function normalizePasswords(value) {
-        const items = Array.isArray(value) ? value : String(value ?? "").split(/\r\n|\n|\r/);
-        return [...new Set(items.filter(item => typeof item === "string" && item.length && !/[\r\n]/.test(item)))];
-    }
-
-    function readPasswordSettings() {
-        const saved = GM_getValue(passwordSettingsKey, null);
-        if (saved) return {passwords: normalizePasswords(saved.passwords), autoTry: saved.autoTry !== false};
-        let legacy;
-        try { legacy = window.localStorage.getItem("secret"); } catch {}
-        const settings = {passwords: normalizePasswords([legacy]), autoTry: true};
-        if (settings.passwords.length) GM_setValue(passwordSettingsKey, settings);
-        return settings;
-    }
-
-    function passwordButton(label, action) {
-        const button = progressDocument.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        if (action) button.addEventListener("click", action);
-        return button;
-    }
-
-    function passwordCheckbox(label, checked = false) {
-        const field = progressDocument.createElement("label");
-        const input = progressDocument.createElement("input");
-        input.type = "checkbox";
-        input.checked = checked;
-        field.append(input, label);
-        return {field, input};
-    }
-
-    function passwordDialog(title) {
-        const dialog = progressDocument.createElement("dialog");
-        dialog.className = "smart-extract-password";
-        dialog.setAttribute("aria-label", title);
-        const heading = progressDocument.createElement("h2");
-        heading.textContent = title;
-        dialog.appendChild(heading);
-        dialog.addEventListener("close", () => dialog.remove(), {once: true});
-        return dialog;
-    }
-
-    function openPasswordManager() {
-        if (progressDocument.getElementById("115-smart-extract-password-manager")) return;
-        const settings = readPasswordSettings();
-        let draft = settings.passwords;
-        const dialog = passwordDialog("云解压密码池");
-        dialog.id = "115-smart-extract-password-manager";
-        const hint = progressDocument.createElement("p");
-        hint.textContent = "从上到下依次尝试。密码保存在当前浏览器的油猴脚本存储中。";
-        const autoTry = passwordCheckbox("自动尝试密码池", settings.autoTry);
-        const reveal = passwordCheckbox("显示密码");
-        const list = progressDocument.createElement("div");
-        const bulk = progressDocument.createElement("textarea");
-        bulk.placeholder = "每行一个密码，保留大小写和空格";
-        bulk.setAttribute("aria-label", "批量添加或导入密码");
-        bulk.spellcheck = false;
-        const message = progressDocument.createElement("p");
-        message.setAttribute("role", "status");
-
-        let dragIndex = null;
-        const move = (from, to) => {
-            if (to < 0 || to >= draft.length || from === to) return;
-            draft.splice(to, 0, draft.splice(from, 1)[0]);
-            render();
-        };
-        function render() {
-            list.replaceChildren();
-            draft.forEach((password, index) => {
-                const row = progressDocument.createElement("div");
-                row.className = "password-row";
-                const grip = progressDocument.createElement("span");
-                grip.textContent = "☰ " + (index + 1);
-                grip.title = "拖动调整顺序";
-                grip.draggable = true;
-                grip.addEventListener("dragstart", event => {
-                    dragIndex = index;
-                    event.dataTransfer.setData("text/plain", String(index));
-                });
-                grip.addEventListener("dragend", () => { dragIndex = null; });
-                row.addEventListener("dragover", event => { if (dragIndex !== null) event.preventDefault(); });
-                row.addEventListener("drop", event => {
-                    event.preventDefault();
-                    if (dragIndex !== null) move(dragIndex, index);
-                    dragIndex = null;
-                });
-                const input = progressDocument.createElement("input");
-                input.type = reveal.input.checked ? "text" : "password";
-                input.autocomplete = "off";
-                input.spellcheck = false;
-                input.value = password;
-                input.setAttribute("aria-label", "第 " + (index + 1) + " 个密码");
-                input.addEventListener("input", () => { draft[index] = input.value; });
-                const up = passwordButton("↑", () => move(index, index - 1));
-                up.setAttribute("aria-label", "上移第 " + (index + 1) + " 个密码");
-                up.disabled = index === 0;
-                const down = passwordButton("↓", () => move(index, index + 1));
-                down.setAttribute("aria-label", "下移第 " + (index + 1) + " 个密码");
-                down.disabled = index === draft.length - 1;
-                const first = passwordButton("置顶", () => move(index, 0));
-                first.disabled = index === 0;
-                row.append(grip, input, up, down, first, passwordButton("删除", () => {
-                    draft.splice(index, 1);
-                    render();
-                }));
-                list.appendChild(row);
-            });
-        }
-        function addPasswords(passwords) {
-            const previous = normalizePasswords(draft);
-            draft = normalizePasswords(previous.concat(passwords));
-            bulk.value = "";
-            render();
-            message.textContent = "新增 " + (draft.length - previous.length) + " 项，共 " + draft.length + " 个密码";
-        }
-        const add = passwordButton("添加到列表", () => addPasswords(normalizePasswords(bulk.value)));
-        const importList = passwordButton("导入 JSON", () => {
-            try {
-                const data = JSON.parse(bulk.value);
-                const passwords = Array.isArray(data) ? data : data?.unzipPasswordPoolV1;
-                if (!Array.isArray(passwords) || !passwords.every(value => typeof value === "string" && !/[\r\n]/.test(value))) {
-                    throw new Error("Invalid password list");
-                }
-                addPasswords(passwords);
-            } catch {
-                message.textContent = "请输入密码数组，或包含 unzipPasswordPoolV1 的油猴存储 JSON";
-            }
-        });
-        const copy = passwordButton("复制备份", async () => {
-            try {
-                await window.navigator.clipboard.writeText(JSON.stringify(normalizePasswords(draft)));
-                message.textContent = "已复制密码列表。请妥善保存含明文密码的备份。";
-            } catch {
-                message.textContent = "无法访问剪贴板，请检查浏览器权限";
-            }
-        });
-        const save = passwordButton("保存", () => {
-            if (bulk.value.length) {
-                message.textContent = "请先添加、导入或清空输入区的内容";
-                return;
-            }
-            try {
-                GM_setValue(passwordSettingsKey, {passwords: normalizePasswords(draft), autoTry: autoTry.input.checked});
-                dialog.close();
-            } catch {
-                message.textContent = "保存失败，请重试";
-            }
-        });
-        reveal.input.addEventListener("change", render);
-        dialog.append(hint, autoTry.field, reveal.field, list, bulk, add, importList, copy, message,
-            save, passwordButton("取消", () => dialog.close()));
-        render();
-        progressDocument.body.appendChild(dialog);
-        dialog.showModal();
-    }
-
-    function askForPassword(archiveName, reason, signal) {
-        return new Promise((resolve, reject) => {
-            if (signal.aborted) return reject(signal.reason);
-            const dialog = passwordDialog("输入解压密码");
-            const form = progressDocument.createElement("form");
-            const hint = progressDocument.createElement("p");
-            hint.textContent = "「" + archiveName + "」" + reason;
-            const input = progressDocument.createElement("input");
-            input.type = "password";
-            input.required = true;
-            input.autocomplete = "off";
-            input.setAttribute("aria-label", "解压密码");
-            const remember = passwordCheckbox("通过后加入密码池");
-            let result;
-            const abort = () => dialog.close();
-            const submit = passwordButton("尝试密码");
-            submit.type = "submit";
-            form.addEventListener("submit", event => {
-                event.preventDefault();
-                result = {password: input.value, remember: remember.input.checked};
-                dialog.close();
-            });
-            dialog.addEventListener("close", () => {
-                signal.removeEventListener("abort", abort);
-                input.value = "";
-                resolve(result);
-            }, {once: true});
-            form.append(hint, input, remember.field, submit, passwordButton("跳过此包", () => dialog.close()));
-            dialog.appendChild(form);
-            progressDocument.body.appendChild(dialog);
-            signal.addEventListener("abort", abort, {once: true});
-            dialog.showModal();
-            input.focus();
-        });
-    }
-
     function request115(operation, url, data, type = "GET", signal) {
         return new Promise((resolve, reject) => {
             if (signal?.aborted) return reject(signal.reason);
-            const $ = pageWindow.jQuery || pageWindow.$;
+            const $ = window.jQuery || window.$;
             if (typeof $?.ajax !== "function") {
                 reject(new Error("115 文件列表尚未初始化，请刷新后重试"));
                 return;
@@ -580,14 +338,14 @@ color:#FF4B30;
     async function waitForPreview(pickCode, signal) {
         const deadline = Date.now() + 120000;
         while (Date.now() < deadline) {
-            await waitForPasswordCheck(signal);
+            await waitForPreviewPoll(signal);
             const status = await readPreviewStatus(pickCode, signal);
             if (status === 4 || status === 6) return status;
         }
-        throw new Error("等待 115 校验超过 2 分钟，请稍后重试当前压缩包");
+        throw new Error("等待 115 预解压超过 2 分钟，请稍后重试当前压缩包");
     }
 
-    function waitForPasswordCheck(signal) {
+    function waitForPreviewPoll(signal) {
         return new Promise((resolve, reject) => {
             if (signal.aborted) return reject(signal.reason);
             const abort = () => {
@@ -602,17 +360,15 @@ color:#FF4B30;
         });
     }
 
-    async function submitPreview(pickCode, signal, password) {
+    async function submitPreview(pickCode, signal) {
         const data = {pick_code: pickCode};
-        if (password !== undefined) data.secret = password;
         const response = await request115("提交预解压", previewUrl, data, "POST", signal);
         if (response?.state !== true) {
             const message = String(response?.message || response?.error || "");
-            if (password === undefined ? /^(?:请(?:先)?输入|需要).*密码[。！!]?$/u.test(message) :
-                /^密码(?:输入)?(?:错误|不正确|有误)[。！!]?$/u.test(message)) return 6;
+            if (/^(?:请(?:先)?输入|需要).*密码[。！!]?$/u.test(message)) return 6;
             throw new Error("115 未受理预解压，请稍后重试");
         }
-        // POST 只表示已受理，GET 到状态 4 才表示密码通过。
+        // POST 只表示已受理，状态 4 表示目录已可读。
         return waitForPreview(pickCode, signal);
     }
 
@@ -622,43 +378,9 @@ color:#FF4B30;
         let status = await readPreviewStatus(pickCode, signal);
         if (status === 0) status = await submitPreview(pickCode, signal);
         if (status === 1) status = await waitForPreview(pickCode, signal);
-        if (status === 4) return;
-
-        const settings = readPasswordSettings();
-        const candidates = settings.autoTry ? settings.passwords : [];
-        const attempted = new Set();
-        for (const [index, password] of candidates.entries()) {
-            setStatus("试密码 " + (index + 1) + " / " + candidates.length);
-            if (await submitPreview(pickCode, signal, password) === 4) return;
-            attempted.add(password);
-            if (index + 1 < candidates.length) await waitForPasswordCheck(signal);
+        if (status === 6) {
+            throw new Error("该压缩包需要密码。请先在 115 的云解压窗口完成验证，再重试。");
         }
-
-        setStatus("等待输入密码");
-        let reason = candidates.length ? "密码池的 " + candidates.length + " 个密码均未通过。" : "需要解压密码。";
-        while (!signal.aborted) {
-            const entry = await askForPassword(archive.file_name, reason, signal);
-            if (!entry) break;
-            if (!attempted.has(entry.password)) {
-                setStatus("校验密码中");
-                if (await submitPreview(pickCode, signal, entry.password) === 4) {
-                    if (entry.remember) {
-                        try {
-                            const latest = readPasswordSettings();
-                            latest.passwords = normalizePasswords([...latest.passwords, entry.password]);
-                            GM_setValue(passwordSettingsKey, latest);
-                        } catch {
-                            window.alert("密码已通过，保存到密码池失败");
-                        }
-                    }
-                    return;
-                }
-                attempted.add(entry.password);
-            }
-            setStatus("等待输入密码");
-            reason = "该密码未通过，请输入其他密码。";
-        }
-        throw signal.reason ?? new DOMException("已跳过该压缩包", "AbortError");
     }
 
     async function readArchiveDirectory(pickCode, path = "", prepare) {
@@ -1231,7 +953,7 @@ color:#FF4B30;
 
 
     function showNativeExtractionError(error) {
-        const $ = pageWindow.jQuery || pageWindow.$;
+        const $ = window.jQuery || window.$;
         const core = progressDocument.defaultView?.Core;
         if (error.code === 51018 && error.extractId && core?.SimpleFrameDG && core?.Message?.Confirm) {
             core.Message.Confirm({
@@ -1259,7 +981,7 @@ color:#FF4B30;
                                             if (rs.state) {
                                                 let data = rs.data;
                                                 data.extract_id = error.extractId;
-                                                pageWindow.showComplainModal(item, data)
+                                                window.showComplainModal(item, data)
                                             }
                                         }
                                     })
@@ -1267,7 +989,7 @@ color:#FF4B30;
                             }
                         };
                         const modalUrl = "//cdnres.115.com/site/static/components_vue/common/FileComplaintListModal.html";
-                        const html_url = typeof pageWindow.__uri === "function" ? pageWindow.__uri(modalUrl) : modalUrl;
+                        const html_url = typeof window.__uri === "function" ? window.__uri(modalUrl) : modalUrl;
                         core.SimpleFrameDG.Open("complaint-list", html_url, {
                             title: "申诉列表",
                             width: 700,
@@ -1397,17 +1119,6 @@ color:#FF4B30;
         }
     });
 
-    const passwordManagerButton = createtag(
-        '<button type="button" id="115-smart-extract-password-button" title="管理云解压密码池" ' +
-        'style="position:fixed;right:24px;bottom:76px;z-index:1000000000;min-height:32px;' +
-        'padding:0 12px;border:1px solid #45617c;border-radius:8px;background:#263547;' +
-        'color:#fff;cursor:pointer;font:14px/1.4 sans-serif;white-space:nowrap">密码管理</button>'
-    );
-    passwordManagerButton.addEventListener("click", () => {
-        try { openPasswordManager(); }
-        catch { window.alert("无法打开密码池，请检查油猴存储权限"); }
-    });
-
     let unzipbtnPush = `
     <a href="javascript:void(0)" class="button btn-line unzipallpre">
     <i class="icon-operate ifo-share"></i>
@@ -1418,10 +1129,8 @@ color:#FF4B30;
     function mountControls() {
         // 115 勾选文件后可能隐藏或替换普通工具栏，批量按钮挂在文件页文档上。
         const fileList = document.querySelector(".list-contents, .list-thumb, #js_data_list");
-        for (const button of [batchButton, passwordManagerButton]) {
-            if (fileList && button.parentNode !== document.body) document.body.appendChild(button);
-            if (!fileList && button.parentNode === document.body) button.remove();
-        }
+        if (fileList && batchButton.parentNode !== document.body) document.body.appendChild(batchButton);
+        if (!fileList && batchButton.parentNode === document.body) batchButton.remove();
 
         const toolbar = document.querySelector(".left-tvf");
         if (toolbar && preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
@@ -1445,8 +1154,8 @@ color:#FF4B30;
     });
 
     document.onkeydown = function(event) {
-        if (event.target?.closest?.("input, textarea, [contenteditable], .smart-extract-password")) return;
-        const $ = pageWindow.jQuery || pageWindow.$;
+        if (event.target?.closest?.("input, textarea, [contenteditable]")) return;
+        const $ = window.jQuery || window.$;
         if (!$) return;
         if (event.keyCode === 8) {
             const links = $(".file-path a");
