@@ -379,6 +379,8 @@ function startScript(archiveName, index, options = {}) {
             const parsedNode = {
                 isConnected: true,
                 parentNode: {isConnected: true},
+                style: {},
+                className: "",
                 closest: () => row,
                 querySelector: () => label,
                 addEventListener: (event, fn) => clickHandlers.set(html, fn)
@@ -436,9 +438,14 @@ function startScript(archiveName, index, options = {}) {
         assert.ok(event.stopped);
     }
 
+    function batchButtonNode() {
+        const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
+        return parsedControls.get(batch[0]);
+    }
+
     function clickBatchButton() {
         const batch = [...clickHandlers].find(([html]) => html.includes("批量解压"));
-        assert.equal(parsedControls.get(batch[0]).parentNode, document.body);
+        assert.ok(parsedControls.get(batch[0]).parentNode);
         return batch[1]();
     }
 
@@ -501,7 +508,8 @@ function startScript(archiveName, index, options = {}) {
 
     return {calls, alerts, cloud, storage, progress, tree, click, clickArchiveButton, clickBatchButton,
         clickResumeButton, clickPreButton, clickSkipButton, archiveActionLabel, workerCalls, taskEvents,
-        dialogs, notices, clickRecycleButton, submitRecyclePassword, noticeText, settle};
+        dialogs, notices, clickRecycleButton, submitRecyclePassword, noticeText, settle, batchButtonNode,
+        trashAnchor};
 }
 
 const successfulCases = [
@@ -959,6 +967,14 @@ test("云解压进度查询失败后，继续使用原任务编号等待完成",
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.equal(batch.workerCalls.length, 4);
     assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+});
+
+test("批量解压按钮位于清空回收站按钮右侧", () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]});
+    const controls = batch.trashAnchor.parentNode.children;
+    const recycle = controls.find(node => node.getAttribute?.("data-115-clear-trash") !== null);
+    assert.ok(recycle, "清空回收站按钮已挂载");
+    assert.equal(controls[controls.indexOf(recycle) + 1], batch.batchButtonNode());
 });
 
 test("首次清空回收站时保存安全密钥到本地，之后单击直接清空", async () => {

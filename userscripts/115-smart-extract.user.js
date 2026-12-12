@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.14
+// @version      2026.12.12.15
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
@@ -1104,10 +1104,7 @@ color:#FF4B30;
 
     const pcDomlist = new Map();
     const batchButton = createtag(
-        '<button type="button" id="115-smart-extract-batch-button" title="逐一解压勾选的压缩包" ' +
-        'style="position:fixed;right:24px;bottom:32px;z-index:1000000000;min-height:36px;' +
-        'padding:0 14px;border:1px solid #3264d3;border-radius:8px;background:#2455c4;' +
-        'color:#fff;cursor:pointer;font:600 14px/1.4 sans-serif;white-space:nowrap">批量解压</button>'
+        '<button type="button" id="115-smart-extract-batch-button" title="逐一解压勾选的压缩包">批量解压</button>'
     );
     batchButton.addEventListener("click", async function() {
         try {
@@ -1270,14 +1267,37 @@ color:#FF4B30;
     }
 
     function mountControls() {
-        // 115 勾选文件后可能隐藏或替换普通工具栏，批量按钮挂在文件页文档上。
         const fileList = document.querySelector(".list-contents, .list-thumb, #js_data_list");
-        if (fileList && batchButton.parentNode !== document.body) document.body.appendChild(batchButton);
-        if (!fileList && batchButton.parentNode === document.body) batchButton.remove();
-
         const toolbar = document.querySelector(".left-tvf");
         if (toolbar && preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
         mountRecycleButton();
+        mountBatchButton(fileList, toolbar);
+    }
+
+    function mountBatchButton(fileList, toolbar) {
+        if (!fileList) {
+            if (batchButton.parentNode) batchButton.remove();
+            return;
+        }
+        // 批量按钮放在「清空回收站」右侧；工具栏不可用时保留右下角浮动入口。
+        const anchor = toolbar && (recycleButton?.isConnected ? recycleButton :
+            Array.from(document.querySelectorAll('[title="打开清理文件工具"], .btn-open'))
+                .find(element => element.title === "打开清理文件工具" ||
+                    (element.textContent || "").trim() === "清理文件"));
+        if (anchor?.parentNode) {
+            batchButton.className = anchor.className;
+            batchButton.style.cssText = "margin-inline-start:6px;white-space:nowrap;cursor:pointer;";
+            if (batchButton.parentNode !== anchor.parentNode ||
+                batchButton.previousElementSibling !== anchor) {
+                anchor.after(batchButton);
+            }
+            return;
+        }
+        batchButton.className = "";
+        batchButton.style.cssText = "position:fixed;right:24px;bottom:32px;z-index:1000000000;" +
+            "min-height:36px;padding:0 14px;border:1px solid #3264d3;border-radius:8px;background:#2455c4;" +
+            "color:#fff;cursor:pointer;font:600 14px/1.4 sans-serif;white-space:nowrap;";
+        if (batchButton.parentNode !== document.body) document.body.appendChild(batchButton);
     }
     mountControls();
     new MutationObserver(mountControls).observe(document.body, {childList: true, subtree: true});
