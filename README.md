@@ -16,7 +16,7 @@
 |---|---|
 | [98堂搜索加强版 v1.9.5](https://huntian0727.github.io/userscript-hub/userscripts/98tang-search-enhanced.user.js) | 同步 Greasy Fork 已发布的正式版本 |
 | [98堂_资源一键快速下载(115) v1.15.5](https://huntian0727.github.io/userscript-hub/userscripts/98tang-115-download.user.js) | 附件名含“目录”或“百度”不预览，其他TXT保持附件下方展开、故障补取 |
-| [115批量解压 · 智能规则版 v2026.12.12.13](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 勾选压缩包后逐一解压，支持中断后继续整理 |
+| [115批量解压 · 智能规则版 v2026.12.12.14](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 勾选压缩包后逐一解压，支持中断后继续整理；工具栏可清空回收站 |
 | [115 多画面播放器 · 随机探索 v2.0](https://huntian0727.github.io/userscript-hub/userscripts/115-multiview-random-v2.user.js) | 正式版，支持指定文件夹关键词搜索 |
 | [视频宇宙 v0.1.0 历史快照](history/115-video-universe/0.1.0.user.js) | 2D 首个试点，独立归档供回滚 |
 **视频宇宙效果预览（仅模拟目录数据）：** [查看星系界面截图](docs/images/video-universe-v0.1.0-demo.png)。探索类独立发行规范见 [EXPLORATION-INDEPENDENT-RELEASES.md](docs/EXPLORATION-INDEPENDENT-RELEASES.md)。

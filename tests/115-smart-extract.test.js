@@ -8,6 +8,69 @@ const script = readFileSync(join(__dirname, "..", "userscripts/115-smart-extract
 const file = (name) => ({file_name: name, file_category: "1"});
 const folder = (name) => ({file_name: name, file_category: 0});
 
+class FakeElement {
+    constructor(tagName) {
+        this.tagName = tagName;
+        this.children = [];
+        this.handlers = new Map();
+        this.attributes = new Map();
+        this.style = {};
+        this.parentNode = null;
+        this.isConnected = true;
+        this.open = false;
+        this.disabled = false;
+        this.value = "";
+        this._text = "";
+    }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    addEventListener(type, fn) { this.handlers.set(type, fn); }
+    dispatch(type, event) { this.handlers.get(type)?.(event); }
+    appendChild(node) { node.parentNode = this; this.children.push(node); }
+    after(node) {
+        const siblings = this.parentNode?.children;
+        if (siblings) siblings.splice(siblings.indexOf(this) + 1, 0, node);
+        node.parentNode = this.parentNode;
+    }
+    remove() { this.isConnected = false; }
+    set textContent(value) { this._text = value; }
+    get textContent() { return this._text; }
+    set innerHTML(html) {
+        this._html = html;
+        if (this.tagName === "dialog") {
+            this.form = new FakeElement("form");
+            this.input = new FakeElement("input");
+            this.cancel = new FakeElement("button");
+            this.cancel.setAttribute("type", "button");
+            this.submit = new FakeElement("button");
+            this.submit.setAttribute("type", "submit");
+            this.form.children.push(this.input, this.submit);
+            this.children.push(this.form, this.cancel);
+        }
+    }
+    get innerHTML() { return this._html ?? ""; }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    querySelectorAll(selector) {
+        const matches = [];
+        const visit = node => {
+            for (const child of node.children) {
+                if ((selector === "form" && child.tagName === "form") ||
+                    (selector === "input" && child.tagName === "input") ||
+                    (selector === '[type="button"]' && child.attributes.get("type") === "button") ||
+                    (selector === '[type="submit"]' && child.attributes.get("type") === "submit")) {
+                    matches.push(child);
+                }
+                visit(child);
+            }
+        };
+        visit(this);
+        return matches;
+    }
+    showModal() { this.open = true; }
+    close() { this.open = false; this.dispatch("close", {}); }
+    reportValidity() { return true; }
+}
+
 function startScript(archiveName, index, options = {}) {
     const calls = [];
     const alerts = [];
@@ -35,6 +98,12 @@ function startScript(archiveName, index, options = {}) {
         prepend: button => { localButton = button; }
     };
     let pendingExtraction;
+    const dialogs = [];
+    const notices = [];
+    const trashAnchor = new FakeElement("a");
+    trashAnchor.title = "打开清理文件工具";
+    trashAnchor.className = "btn-open";
+    trashAnchor.parentNode = {children: [trashAnchor]};
     const getId = (entry) => entry.fid || entry.cid;
     function makeFileRow(entry) {
         const selected = () => options.checkedIds ? options.checkedIds.includes(entry.fid) : Boolean(entry.archive);
@@ -252,6 +321,13 @@ function startScript(archiveName, index, options = {}) {
                 error({status: 0}, "timeout");
                 return;
             }
+        } else if (path === "/rb/clean") {
+            assert.equal(type, "POST");
+            if (options.cleanError) {
+                error({status: 500}, "error");
+                return;
+            }
+            response = options.cleanResult ? options.cleanResult(String(data.password)) : {state: true};
         } else if (path === "/rb/delete") {
             const parent = cloud.get(String(data.pid));
             parent.splice(parent.findIndex(entry => getId(entry) === data.fid[0]), 1);
@@ -282,8 +358,14 @@ function startScript(archiveName, index, options = {}) {
             handlers.push({fn, capture});
             documentHandlers.set(event, handlers);
         },
-        createElement: () => ({}),
-        querySelectorAll: () => rows,
+        createElement: (tagName) => {
+            const element = new FakeElement(tagName);
+            if (tagName === "div") notices.push(element);
+            if (tagName === "dialog") dialogs.push(element);
+            return element;
+        },
+        querySelectorAll: (selector) =>
+            selector === '[title="打开清理文件工具"], .btn-open' ? [trashAnchor] : rows,
         querySelector: (selector) => {
             if (selector === ".left-tvf") return options.withoutToolbar ? null : toolbar;
             if (selector === ".list-contents, .list-thumb, #js_data_list") return document.body;
@@ -395,8 +477,31 @@ function startScript(archiveName, index, options = {}) {
         progressClick({target: {closest: selector => selector === "[data-115-skip-preview]" ? skip : null}});
     }
 
+    async function settle() {
+        for (let tick = 0; tick < 20; tick++) await new Promise(resolve => setImmediate(resolve));
+    }
+
+    function clickRecycleButton() {
+        const button = trashAnchor.parentNode.children.find(child =>
+            child.attributes?.has("data-115-clear-trash"));
+        assert.ok(button, "recycle button mounted");
+        button.dispatch("click", {isTrusted: true, stopPropagation() {}});
+    }
+
+    function submitRecyclePassword(password) {
+        const dialog = dialogs.at(-1);
+        assert.ok(dialog?.open, "password dialog open");
+        dialog.input.value = password;
+        dialog.submit.dispatch("click", {isTrusted: true, preventDefault() {}});
+    }
+
+    function noticeText() {
+        return notices.at(-1)?.textContent ?? "";
+    }
+
     return {calls, alerts, cloud, storage, progress, tree, click, clickArchiveButton, clickBatchButton,
-        clickResumeButton, clickPreButton, clickSkipButton, archiveActionLabel, workerCalls, taskEvents};
+        clickResumeButton, clickPreButton, clickSkipButton, archiveActionLabel, workerCalls, taskEvents,
+        dialogs, notices, clickRecycleButton, submitRecyclePassword, noticeText, settle};
 }
 
 const successfulCases = [
@@ -854,4 +959,66 @@ test("云解压进度查询失败后，继续使用原任务编号等待完成",
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.equal(batch.workerCalls.length, 4);
     assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+});
+
+test("首次清空回收站时保存安全密钥到本地，之后单击直接清空", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]});
+    batch.clickRecycleButton();
+    assert.equal(batch.dialogs.length, 1);
+    assert.equal(batch.dialogs[0].open, true);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/clean")).length, 0);
+
+    batch.submitRecyclePassword("123456");
+    await batch.settle();
+    assert.equal(batch.storage.get("115-smart-extract:recycle-password"), "123456");
+    assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/rb/clean"))
+        .map(call => call.data.password), ["123456"]);
+    assert.match(batch.noticeText(), /回收站已清空/);
+
+    batch.clickRecycleButton();
+    await batch.settle();
+    assert.equal(batch.dialogs.length, 1);
+    assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/rb/clean"))
+        .map(call => call.data.password), ["123456", "123456"]);
+});
+
+test("安全密钥已在 115 端修改时，清理失败后可重新输入并保存", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        storage: new Map([["115-smart-extract:recycle-password", "111111"]]),
+        cleanResult: password => password === "111111" ?
+            {state: false, message: "安全密钥错误"} : {state: true}
+    });
+    batch.clickRecycleButton();
+    await batch.settle();
+    assert.match(batch.noticeText(), /安全密钥错误/);
+    assert.equal(batch.dialogs.length, 1);
+    assert.match(batch.dialogs[0].innerHTML, /清理未完成/);
+
+    batch.submitRecyclePassword("654321");
+    await batch.settle();
+    assert.equal(batch.storage.get("115-smart-extract:recycle-password"), "654321");
+    assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/rb/clean"))
+        .map(call => call.data.password), ["111111", "654321"]);
+    assert.match(batch.noticeText(), /回收站已清空/);
+});
+
+test("非 6 位数字安全密钥不保存，也不发起清空", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]});
+    batch.clickRecycleButton();
+    batch.submitRecyclePassword("12345");
+    await batch.settle();
+    assert.equal(batch.storage.has("115-smart-extract:recycle-password"), false);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/clean")).length, 0);
+    assert.equal(batch.dialogs[0].open, true);
+});
+
+test("清空请求失败时提示原因并允许重新输入安全密钥", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        storage: new Map([["115-smart-extract:recycle-password", "123456"]]),
+        cleanError: true
+    });
+    batch.clickRecycleButton();
+    await batch.settle();
+    assert.match(batch.noticeText(), /清空回收站失败：HTTP 500/);
+    assert.equal(batch.dialogs.length, 1);
 });

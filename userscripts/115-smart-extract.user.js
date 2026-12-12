@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.13
-// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理。
+// @version      2026.12.12.14
+// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=115.com
@@ -1126,6 +1126,149 @@ color:#FF4B30;
     <a>
     `;
     const preButton = createtag(unzipbtnPush);
+
+    const recycleCleanUrl = "//webapi.115.com/rb/clean";
+    const recyclePasswordKey = "115-smart-extract:recycle-password";
+    const recyclePasswordPattern = /^[0-9]{6}$/;
+    const recycleTrashSelector = "[data-115-clear-trash]";
+    const recycleUncertain = "暂时无法确认清空结果。请先打开回收站查看，再决定是否重试。";
+    let recyclePending = false;
+    let recycleDialog;
+    let recycleButton;
+    let recycleNotice;
+    let recycleNoticeTimer;
+
+    function readRecyclePassword() {
+        try {
+            const password = window.localStorage.getItem(recyclePasswordKey) || "";
+            return recyclePasswordPattern.test(password) ? password : "";
+        } catch {
+            return "";
+        }
+    }
+
+    function saveRecyclePassword(password) {
+        try {
+            window.localStorage.setItem(recyclePasswordKey, password);
+        } catch {
+            // 本地缓存不可用时仍允许本次清空。
+        }
+    }
+
+    async function clearRecycleBin(password) {
+        const response = await request115("清空回收站", recycleCleanUrl, {password}, "POST");
+        if (response?.state === true || response?.state === 1) return;
+        if (response?.state === false || response?.state === 0) {
+            const message = response.error || response.message || response.msg;
+            throw new Error(typeof message === "string" && message ? message : "115 拒绝了清空请求。");
+        }
+        throw new Error(recycleUncertain);
+    }
+
+    function showRecycleNotice(message) {
+        if (!recycleNotice?.isConnected) {
+            recycleNotice = document.createElement("div");
+            recycleNotice.setAttribute("role", "status");
+            recycleNotice.style.cssText = "position:fixed;inset:auto 16px 16px auto;z-index:2147483647;" +
+                "max-width:min(420px,calc(100vw - 32px));padding:10px 14px;border:1px solid GrayText;" +
+                "border-radius:6px;background:Canvas;color:CanvasText;font:14px/1.5 system-ui,sans-serif;";
+            document.body.appendChild(recycleNotice);
+        }
+        recycleNotice.textContent = message;
+        clearTimeout(recycleNoticeTimer);
+        recycleNoticeTimer = setTimeout(() => recycleNotice?.remove(), 8000);
+    }
+
+    async function runRecycleCleanup(password) {
+        recyclePending = true;
+        if (recycleButton) recycleButton.disabled = true;
+        showRecycleNotice("正在清空回收站…");
+        let failure;
+        try {
+            await clearRecycleBin(password);
+            showRecycleNotice("回收站已清空。");
+        } catch (error) {
+            failure = error instanceof Error ? error.message : recycleUncertain;
+            showRecycleNotice(failure);
+        } finally {
+            recyclePending = false;
+            if (recycleButton) recycleButton.disabled = false;
+        }
+        // 安全密钥可能已在 115 端修改，失败后允许重新输入并保存。
+        if (failure) showRecyclePasswordDialog(true, failure);
+    }
+
+    function showRecyclePasswordDialog(clearAfterSave, hint) {
+        if (recyclePending || recycleDialog?.open) return;
+        const dialog = document.createElement("dialog");
+        dialog.style.cssText = "color-scheme:light dark;color:CanvasText;background:Canvas;" +
+            "border:1px solid GrayText;border-radius:8px;padding:20px;width:min(420px,calc(100vw - 40px));" +
+            "font:14px/1.6 system-ui,sans-serif;";
+        dialog.setAttribute("aria-labelledby", "115-smart-extract-recycle-title");
+        dialog.innerHTML =
+            '<form autocomplete="off">' +
+            '<h2 id="115-smart-extract-recycle-title" style="font-size:17px;margin:0 0 8px">' +
+            '设置清空回收站安全密钥</h2>' +
+            (hint ? '<p style="margin:0 0 12px">清理未完成：' + escapeProgressName(hint) + '</p>' : "") +
+            '<p style="margin:0 0 12px">保存后，点击「清空回收站」会直接永久删除回收站内的所有文件。</p>' +
+            '<label style="display:block">115 安全密钥' +
+            '<input type="password" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6" ' +
+            'title="请输入 6 位数字安全密钥" style="display:block;margin:4px 0 16px;padding:6px"></label>' +
+            '<div style="display:flex;gap:10px;justify-content:flex-end">' +
+            '<button type="button" autofocus>取消</button>' +
+            '<button type="submit" style="border-radius:4px;padding:5px 10px">' +
+            (clearAfterSave ? "保存并清空" : "保存") + '</button></div></form>';
+        const currentDialog = dialog;
+        const form = dialog.querySelector("form");
+        const input = dialog.querySelector("input");
+        dialog.querySelector('[type="button"]').addEventListener("click", () => currentDialog.close());
+        dialog.addEventListener("close", () => {
+            input.value = "";
+            currentDialog.remove();
+            if (recycleDialog === currentDialog) recycleDialog = undefined;
+        }, {once: true});
+        form.addEventListener("submit", event => event.preventDefault());
+        form.querySelector('[type="submit"]').addEventListener("click", event => {
+            event.preventDefault();
+            if (!event.isTrusted || recyclePending || !form.reportValidity()) return;
+            const password = input.value;
+            if (!recyclePasswordPattern.test(password)) return;
+            saveRecyclePassword(password);
+            input.value = "";
+            currentDialog.close();
+            if (clearAfterSave) void runRecycleCleanup(password);
+            else showRecycleNotice("安全密钥已保存。");
+        });
+        document.body.appendChild(dialog);
+        recycleDialog = dialog;
+        dialog.showModal();
+    }
+
+    function handleRecycleClick(event) {
+        event.stopPropagation();
+        if (!event.isTrusted || recyclePending || recycleDialog?.open) return;
+        const password = readRecyclePassword();
+        if (password) void runRecycleCleanup(password);
+        else showRecyclePasswordDialog(true);
+    }
+
+    function mountRecycleButton() {
+        const anchor = Array.from(document.querySelectorAll('[title="打开清理文件工具"], .btn-open'))
+            .find(element => element.title === "打开清理文件工具" ||
+                (element.textContent || "").trim() === "清理文件");
+        if (!anchor || document.querySelector(recycleTrashSelector)) return;
+        recycleButton = document.createElement("button");
+        recycleButton.type = "button";
+        recycleButton.className = anchor.className;
+        recycleButton.style.cssText = "margin-inline-start:6px;white-space:nowrap;cursor:pointer;";
+        recycleButton.textContent = "清空回收站";
+        recycleButton.title = "永久删除回收站内的所有文件";
+        recycleButton.setAttribute("data-115-clear-trash", "");
+        recycleButton.disabled = recyclePending;
+        recycleButton.addEventListener("click", handleRecycleClick);
+        anchor.after(recycleButton);
+    }
+
     function mountControls() {
         // 115 勾选文件后可能隐藏或替换普通工具栏，批量按钮挂在文件页文档上。
         const fileList = document.querySelector(".list-contents, .list-thumb, #js_data_list");
@@ -1134,6 +1277,7 @@ color:#FF4B30;
 
         const toolbar = document.querySelector(".left-tvf");
         if (toolbar && preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
+        mountRecycleButton();
     }
     mountControls();
     new MutationObserver(mountControls).observe(document.body, {childList: true, subtree: true});
