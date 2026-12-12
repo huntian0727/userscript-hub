@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.12
+// @version      1.15.13
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -1085,16 +1085,23 @@
       })
       const counts = new Map()
       for (const { status } of batch.entries) counts.set(status, (counts.get(status) || 0) + 1)
-      const summary = [...counts].map(([status, count]) => `${webOutcomeLabels[status] || webOutcomeLabels.unsent} ${count} 条`).join(' · ')
-      const lines = [
-        `提交完成：${summary}`,
-        batch.savePath ? '提交路径：' + batch.savePath : '提交路径：已设置的115目录',
-        ...batch.entries.map((entry, index) => {
-          const label = webOutcomeLabels[entry.status] || webOutcomeLabels.unsent
-          return `${index + 1}. ${webLinkName(entry.link, index)}：${label}${entry.detail ? ' · ' + entry.detail : ''}`
-        }),
-      ]
-      if (batchError) lines.push(batchError)
+      const allExists = batch.entries.length > 0 && batch.entries.every(({ status }) => status === 'exists')
+      let lines
+      if (allExists) {
+        lines = [{ text: '此任务已存在', color: '#c62828' }]
+      } else {
+        const summary = [...counts].map(([status, count]) => `${webOutcomeLabels[status] || webOutcomeLabels.unsent} ${count} 条`).join(' · ')
+        lines = [
+          `提交完成：${summary}`,
+          batch.savePath ? '提交路径：' + batch.savePath : '提交路径：已设置的115目录',
+          ...batch.entries.map((entry, index) => {
+            if (entry.status === 'exists') return { text: `${index + 1}. ${webLinkName(entry.link, index)}：此任务已存在`, color: '#c62828' }
+            const label = webOutcomeLabels[entry.status] || webOutcomeLabels.unsent
+            return `${index + 1}. ${webLinkName(entry.link, index)}：${label}${entry.detail ? ' · ' + entry.detail : ''}`
+          }),
+        ]
+        if (batchError) lines.push(batchError)
+      }
       customNotify(lines)
       clearTimeout(linkScanTimer)
       linkScanTimer = setTimeout(findLinksAndCreateButtons, 180)
@@ -1490,16 +1497,16 @@
       document.body.appendChild(toast)
     }
 
-    const messages = (Array.isArray(message) ? message : [String(message ?? '')])
-      .map((line) => String(line ?? '').trim())
-      .filter(Boolean)
-    const text = messages.join('\n')
+    const messages = (Array.isArray(message) ? message : [message])
+      .map((line) => typeof line === 'object' && line ? { text: String(line.text ?? '').trim(), color: line.color } : { text: String(line ?? '').trim() })
+      .filter((line) => line.text)
+    const text = messages.map((line) => line.text).join('\n')
     const isError = /失败|错误|异常|error|failed|拒绝/i.test(text)
 
     toast.replaceChildren()
     messages.forEach((line, index) => {
       const row = document.createElement('div')
-      row.textContent = line
+      row.textContent = line.text
       row.style.cssText = [
         'display:block!important',
         'margin:0!important',
@@ -1513,6 +1520,7 @@
         'word-break:break-word!important',
         index ? 'margin-top:3px!important' : ''
       ].join(';')
+      if (line.color) row.style.setProperty('color', line.color, 'important')
       toast.appendChild(row)
     })
 
