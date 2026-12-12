@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.7
+// @version      1.15.8
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -570,7 +570,7 @@
         if (cut > 0) password = password.slice(0, cut)
       }
       password = password.replace(unzipPasswordTail, '').trim()
-      if (!password || password.length > 32) continue
+      if (!password || password.length < 4 || password.length > 32) continue
       if (/^(?:无|没有|不需要|无需|暂无|空|同上|见上|见附件|详见)$/.test(password)) continue
       if (/^https?$/i.test(password)) continue
       found.add(password)
