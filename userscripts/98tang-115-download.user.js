@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.10
+// @version      1.15.11
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -1191,7 +1191,7 @@
       if (group === primary) record.toolbar.id = 'tm-115-global-actions'
       placeDownloadToolbar(record.toolbar, source, kind)
       if (record.toolbar.dataset.busy !== 'true') {
-        updateDownloadToolbarButtons(record.toolbar, record.readLinks(), () => record.readLinks())
+        updateDownloadToolbarButtons(record.toolbar, record.readLinks(), () => record.readLinks(), group === primary)
       }
     }
     const settings = document.getElementById('tm-115-settings')
@@ -1204,9 +1204,13 @@
     autoOpenFirstTxtAttachment()
   }
 
-  function updateDownloadToolbarButtons(toolbar, links, linkSource = null) {
+  function updateDownloadToolbarButtons(toolbar, links, linkSource = null, showPasswords = false) {
     const linkKey = JSON.stringify(links)
-    const passwords = toolbar.id === 'tm-115-global-actions' && isForumThreadPage()
+    // 只有首个工具栏显示解压密码提示；区域切换或缓存命中时清除残留。
+    if (!showPasswords) {
+      toolbar.querySelectorAll(':scope > .tm115-unzip-password').forEach((row) => row.remove())
+    }
+    const passwords = showPasswords && isForumThreadPage()
       ? getNewUnzipPasswords(getUnzipPasswordCandidates()) : []
     const configKey = String(Boolean(config.botDownloadUrl)) + '|' + passwords.join('\u0001')
     if (toolbar.dataset.linkKey === linkKey && toolbar.dataset.configKey === configKey) return
