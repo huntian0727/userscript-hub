@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.12.15
+// @version      2026.12.13.1
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
@@ -308,7 +308,10 @@ color:#FF4B30;
                     if (status === "timeout") detail = "请求超时";
                     else if (xhr?.status >= 400) detail = "HTTP " + xhr.status;
                     else if (status === "parsererror") detail = "115 返回了无法读取的响应";
-                    finish(reject, new Error(operation + "失败：" + detail));
+                    const reason = new Error(operation + "失败：" + detail);
+                    reason.httpStatus = Number(xhr?.status) || 0;
+                    reason.requestStatus = status;
+                    finish(reject, reason);
                 }
             });
         });
@@ -612,16 +615,36 @@ color:#FF4B30;
         return Boolean(entry.fid && entry.fid !== "0");
     }
 
-    async function waitForVisibleResult(findResult, attempts = 16) {
+    function isTemporaryDirectoryRead(error) {
+        return [404, 408, 500, 502, 503, 504].includes(error.httpStatus) ||
+            error.requestStatus === "timeout" ||
+            (error.httpStatus === 0 && error.requestStatus === "error");
+    }
+
+    async function waitForVisibleResult(findResult, {
+        attempts = 25, waitMs = 40000, retryReadErrors = false
+    } = {}) {
+        const deadline = Date.now() + waitMs;
+        let lastReadError;
         for (let attempt = 0; attempt < attempts; attempt++) {
-            const result = await findResult();
-            if (result) return result;
-            if (attempt + 1 < attempts) await extractionDelay(1000);
+            try {
+                const result = await findResult();
+                if (result) return result;
+                lastReadError = undefined;
+            } catch (error) {
+                if (!retryReadErrors || !isTemporaryDirectoryRead(error)) throw error;
+                lastReadError = error;
+            }
+            const remaining = deadline - Date.now();
+            if (attempt + 1 >= attempts || remaining <= 0) break;
+            await extractionDelay(Math.min(remaining, attempt < 8 ? 1000 : 2000));
+            if (Date.now() >= deadline) break;
         }
+        if (lastReadError) throw lastReadError;
         return undefined;
     }
 
-    async function readStagedOutput(cid, source) {
+    async function readStagedOutput(cid, source, {expectEmpty = false} = {}) {
         // 临时目录只接收一个视频，文件列表可直接按目录编号读取。
         const response = requireSuccess(await request115("读取临时目录中的解压视频",
             "//webapi.115.com/files/medialist", {
@@ -629,7 +652,12 @@ color:#FF4B30;
             }), "无法读取解压视频");
         const items = Array.isArray(response.data) ? response.data : response.data?.list;
         const count = +(response.count ?? response.data?.count ?? -1);
-        if (count === 0 && (items == null || items.length === 0)) return undefined;
+        if (count === 0 && (items == null || (Array.isArray(items) && items.length === 0))) {
+            return expectEmpty ? true : undefined;
+        }
+        if (expectEmpty && (count > 0 || (Array.isArray(items) && items.length))) {
+            throw new Error("新建的临时目录里已有文件，请检查目录后重试");
+        }
         if (!Array.isArray(items) || ![0, 1].includes(count) || items.length > 1) {
             throw new Error("临时目录结果不唯一，无法确认要整理的条目");
         }
@@ -777,14 +805,14 @@ color:#FF4B30;
             writeStagingJob(archive, job);
         }
 
-        onProgress("正在整理结果");
+        onProgress("已解压，正在整理");
         const {cid} = archive;
         const staged = await waitForVisibleResult(async () => {
             // 上一次的移动请求可能已生效，先按记录中的编号核对原目录。
             if (job.outputId && await confirmStagedDestination(cid, job)) return {placed: true};
             const output = await readStagedOutput(job.targetCid, job.source);
             return output && {output};
-        });
+        }, {retryReadErrors: true});
         if (!staged) throw new Error("尚未确认完整的解压结果，可稍后点「继续整理」");
         if (!staged.placed) {
             const {output} = staged;
@@ -801,12 +829,12 @@ color:#FF4B30;
                 pid: cid,
                 fid: output.id
             }, "POST"), "无法把重命名后的结果移到原目录");
-            if (!await waitForVisibleResult(() => confirmStagedDestination(cid, job))) {
+            if (!await waitForVisibleResult(() => confirmStagedDestination(cid, job), {retryReadErrors: true})) {
                 throw new Error("已提交移回操作，115 尚未确认原目录中的结果");
             }
         }
 
-        const cleaned = await waitForVisibleResult(() => removeEmptyOutputFolder(cid, job.targetCid), 3);
+        const cleaned = await waitForVisibleResult(() => removeEmptyOutputFolder(cid, job.targetCid), {attempts: 3});
         writeStagingJob(archive, null);
         if (!cleaned) console.warn("解压结果已移回，无法清理临时目录", job.folderName);
         return finishArchive(archive, job.allEntries === true, cleaned ? 100 : "已解压，临时目录待清理");
@@ -846,8 +874,13 @@ color:#FF4B30;
             allEntries: plan.allEntries
         } : null;
         try {
-            if (job && await readStagedOutput(targetCid, job.source)) {
-                throw new Error("新建的临时目录里已有文件，请检查目录后重试");
+            if (job) {
+                onProgress("正在确认临时目录");
+                const ready = await waitForVisibleResult(
+                    () => readStagedOutput(targetCid, job.source, {expectEmpty: true}),
+                    {attempts: 3, waitMs: 6000, retryReadErrors: true}
+                );
+                if (!ready) throw new Error("无法确认新建的临时目录为空，请稍后重试");
             }
             if (releasable.length) {
                 releaseAttempted = true;
@@ -1077,11 +1110,14 @@ color:#FF4B30;
                         item.status = "已跳过";
                         continue;
                     }
-                    item.status = "失败";
-                    item.resumable = !previewOnly && Boolean(readStagingJob(archive));
+                    const staging = !previewOnly && readStagingJob(archive);
+                    item.resumable = Boolean(staging);
+                    if (staging?.extracted === true) item.status = "已解压，待整理";
+                    else if (staging && !(error.code > 0)) item.status = "已提交，待确认";
+                    else item.status = "失败";
                     const reason = [51017, 51018].includes(error.code) ? "115 检测到违规内容。" : "";
                     item.errorMessage = reason + error.message;
-                    if (!previewOnly && !showNativeExtractionError(error)) {
+                    if (!previewOnly && item.status === "失败" && !showNativeExtractionError(error)) {
                         window.alert("「" + archive.file_name + "」\n" + item.errorMessage);
                     }
                 } finally {

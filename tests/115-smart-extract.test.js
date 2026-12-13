@@ -91,6 +91,9 @@ function startScript(archiveName, index, options = {}) {
     let stagedVisibilityReads = options.stagedVisibilityReads ?? 0;
     let destinationVisibilityReads = options.destinationVisibilityReads ?? 0;
     let cleanupVisibilityReads = options.cleanupVisibilityReads ?? 0;
+    const newFolderHttpErrors = [...(options.newFolderHttpErrors ?? [])];
+    const stagedHttpErrors = [...(options.stagedHttpErrors ?? [])];
+    const destinationHttpErrors = [...(options.destinationHttpErrors ?? [])];
     let lastMove;
     let localButton;
     const actions = {
@@ -206,6 +209,11 @@ function startScript(archiveName, index, options = {}) {
             response = typeof result === "number" ?
                 {state: true, data: {extract_status: {unzip_status: result}}} : result;
         } else if (path === "/files/search") {
+            const delayedError = lastMove && destinationHttpErrors.shift();
+            if (delayedError) {
+                error({status: delayedError}, "error");
+                return;
+            }
             if (options.incompleteNameSearch && data.type !== 5) {
                 success({state: true, data: {}});
                 return;
@@ -238,6 +246,11 @@ function startScript(archiveName, index, options = {}) {
         } else if (path === "/files/medialist") {
             assert.equal(data.cur, 1);
             assert.equal(data.type, -1);
+            const delayedError = (pendingExtraction ? stagedHttpErrors : newFolderHttpErrors).shift();
+            if (delayedError) {
+                error({status: delayedError}, "error");
+                return;
+            }
             if (options.rejectStagingRead) {
                 error({status: 405}, "error");
                 return;
@@ -604,7 +617,8 @@ test("无法查询云端进度时保留可能仍在写入的目录和源包", as
 test("重命名失败时保留已解压的视频和原包", async () => {
     const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, {renameRejected: true});
     await batch.click();
-    assert.match(batch.alerts[0], /改名被拒绝/);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*改名被拒绝/);
     assert.deepEqual(batch.tree(), {"解压临时-test": {"原名.mp4": "file"}});
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
 });
@@ -658,8 +672,11 @@ test("115 调整视频名且列表延迟更新时，仍将唯一视频改名后�
         file("其他.xlsx")
     ]}, {
         releasedFileName: "电影_示例.mp4",
-        stagedVisibilityReads: 5,
-        destinationVisibilityReads: 3,
+        newFolderHttpErrors: [404, 503],
+        stagedHttpErrors: [503],
+        stagedVisibilityReads: 17,
+        destinationHttpErrors: [502],
+        destinationVisibilityReads: 17,
         cleanupVisibilityReads: 1,
         progressErrors: 1
     });
@@ -674,7 +691,8 @@ test("115 调整视频名且列表延迟更新时，仍将唯一视频改名后�
 test("115 返回移动成功却未在原目录显示结果时，保留临时目录与原包并提示", async () => {
     const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, {moveWithoutEffect: true});
     await batch.click(true);
-    assert.match(batch.alerts[0], /115 尚未确认原目录中的结果/);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*115 尚未确认原目录中的结果/);
     assert.deepEqual(batch.tree(), {"解压临时-test": {"电影.mp4": "file"}});
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
@@ -699,14 +717,16 @@ test("提交超时和移回超时分别指出失败的操作", async () => {
 
     const move = startScript("电影.zip", {"": [file("原名.mp4")]}, {moveTimeout: true});
     await move.click(true);
-    assert.match(move.alerts[0], /将结果移回原目录失败：请求超时/);
+    assert.deepEqual(move.alerts, []);
+    assert.match(move.progress.at(-1), /已解压，待整理.*将结果移回原目录失败：请求超时/);
     assert.deepEqual(move.tree(), {"解压临时-test": {"电影.mp4": "file"}});
 });
 
 test("原生进度组件无法启动时，单独显示原因并保留源包", async () => {
     const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, {workerStartupFailed: true});
     await batch.click(true);
-    assert.match(batch.alerts[0], /无法启动 115 原生解压进度组件/);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已提交，待确认.*无法启动 115 原生解压进度组件/);
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
 });
@@ -750,6 +770,43 @@ test("提交前确认临时目录可读取，405 时不提交解压并清理空�
     assert.deepEqual(batch.tree(), {});
     assert.ok(batch.cloud.get("root").some(item => item.archive));
     assert.ok(!batch.calls.some(call => call.url.endsWith("/files/add_extract_file")));
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/files/medialist")).length, 1);
+});
+
+test("暂时读不到临时目录时只重查三次，耗尽后不提交解压", async () => {
+    const batch = startScript("电影.zip", {"": [file("异名.mp4"), file("说明.txt")]}, {
+        newFolderHttpErrors: [404, 503, 404, 503]
+    });
+    await batch.click(true);
+    assert.match(batch.alerts[0], /读取临时目录中的解压视频失败：HTTP 404/);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/files/medialist")).length, 3);
+    assert.equal(batch.taskEvents.length, 0);
+    assert.deepEqual(batch.tree(), {});
+});
+
+test("解压后等待耗尽显示待整理，再次整理沿用同一任务", async () => {
+    const batch = startScript("电影.zip", {"": [file("异名.mp4"), file("说明.txt")]}, {
+        stagedVisibilityReads: 26
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*继续整理/);
+    assert.deepEqual(batch.tree(), {"解压临时-test": {"异名.mp4": "file"}});
+    await batch.clickResumeButton();
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+});
+
+test("解压后限流时保留待整理状态，不连续请求或移动", async () => {
+    const batch = startScript("电影.zip", {"": [file("异名.mp4"), file("说明.txt")]}, {
+        stagedHttpErrors: [429, 429]
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*HTTP 429/);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/files/medialist")).length, 2);
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/files/move")));
+    assert.deepEqual(batch.tree(), {"解压临时-test": {"异名.mp4": "file"}});
 });
 
 test("两个视频原名解压到新建的包名目录，不依赖格式不完整的同名搜索", async () => {
@@ -931,7 +988,8 @@ test("刷新后识别已生效的移动请求，确认文件位置并清理空�
     const index = {"": [file("原名.mp4"), file("说明.xlsx")]};
     const first = startScript("电影.zip", index, {moveAppliedButTimedOut: true});
     await first.click(true);
-    assert.match(first.alerts[0], /移回原目录失败：请求超时/);
+    assert.deepEqual(first.alerts, []);
+    assert.match(first.progress.at(-1), /已解压，待整理.*移回原目录失败：请求超时/);
     assert.deepEqual(first.tree(), {"解压临时-test": {}, "电影.mp4": "file"});
 
     const reopened = startScript("电影.zip", index, {cloud: first.cloud, storage: first.storage});
@@ -952,7 +1010,8 @@ test("临时视频的文件编号改变时停止整理，保留临时目录和�
     options.renameRejected = false;
     const beforeRetry = batch.calls.length;
     await batch.clickResumeButton();
-    assert.match(batch.alerts.at(-1), /视频与本次解压记录不符/);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*视频与本次解压记录不符/);
     assert.deepEqual(batch.calls.slice(beforeRetry).filter(call => call.type === "POST"), []);
     assert.ok(batch.cloud.get("root").some(item => item.archive));
 });
@@ -961,7 +1020,8 @@ test("云解压进度查询失败后，继续使用原任务编号等待完成",
     const options = {progressFailed: true};
     const batch = startScript("电影.zip", {"": [file("原名.mp4")]}, options);
     await batch.click(true);
-    assert.match(batch.alerts[0], /原生解压进度查询失败/);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已提交，待确认.*原生解压进度查询失败/);
     options.progressFailed = false;
     await batch.clickResumeButton();
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
