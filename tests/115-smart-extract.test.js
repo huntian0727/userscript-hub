@@ -33,10 +33,12 @@ class FakeElement {
         node.parentNode = this.parentNode;
     }
     remove() { this.isConnected = false; }
+    focus() {}
     set textContent(value) { this._text = value; }
     get textContent() { return this._text; }
     set innerHTML(html) {
         this._html = html;
+        this.onRender?.(html);
         if (this.tagName === "dialog") {
             this.form = new FakeElement("form");
             this.input = new FakeElement("input");
@@ -136,6 +138,7 @@ function startScript(archiveName, index, options = {}) {
     }
     const rows = cloud.get("root").map(makeFileRow);
     const row = rows[0];
+    let operationRow = row;
 
     function copyToCloud(cid, items, itemIndex, prefix = "") {
         const destination = cloud.get(cid);
@@ -357,18 +360,14 @@ function startScript(archiveName, index, options = {}) {
     };
 
     const toolbar = {isConnected: true, appendChild(node) { node.parentNode = this; }};
+    let queueButton;
     let progressPanel;
-    let progressClick;
     const document = {
         body: {
-            appendChild(node) { node.parentNode = this; },
-            querySelector: () => progressPanel,
-            insertAdjacentHTML(position, html) {
-                progress.push(html);
-                progressPanel = {
-                    remove() { progressPanel = undefined; },
-                    addEventListener(event, fn) { progressClick = fn; }
-                };
+            appendChild(node) {
+                node.parentNode = this;
+                if (node.id === "smart-extract-queue-button") queueButton = node;
+                if (node.id === "smart-extract-queue-panel") progressPanel = node;
             }
         },
         getElementById: () => null,
@@ -381,6 +380,7 @@ function startScript(archiveName, index, options = {}) {
             const element = new FakeElement(tagName);
             if (tagName === "div") notices.push(element);
             if (tagName === "dialog") dialogs.push(element);
+            if (tagName === "section") element.onRender = html => progress.push(html);
             return element;
         },
         querySelectorAll: (selector) =>
@@ -400,7 +400,7 @@ function startScript(archiveName, index, options = {}) {
                 parentNode: {isConnected: true},
                 style: {},
                 className: "",
-                closest: () => row,
+                closest: () => operationRow,
                 querySelector: () => label,
                 addEventListener: (event, fn) => clickHandlers.set(html, fn)
             };
@@ -433,6 +433,7 @@ function startScript(archiveName, index, options = {}) {
         crypto: {randomUUID: () => "test"},
         console
     });
+    if (!options.keepQueueClosed) queueButton.dispatch("click");
 
     function tree(cid = "root") {
         return Object.fromEntries(cloud.get(cid).filter(entry => !entry.archive).map(entry => [
@@ -440,14 +441,15 @@ function startScript(archiveName, index, options = {}) {
         ]));
     }
 
-    function archiveActionLabel() {
-        documentHandlers.get("mouseover").find(handler => handler.capture).fn({target: row});
+    function archiveActionLabel(index = 0) {
+        operationRow = rows[index];
+        documentHandlers.get("mouseover").find(handler => handler.capture).fn({target: operationRow});
         assert.ok(localButton);
         return localButton.querySelector("span").textContent;
     }
 
-    function clickArchiveButton() {
-        archiveActionLabel();
+    function clickArchiveButton(index = 0) {
+        archiveActionLabel(index);
         const event = {
             stopped: false,
             target: {closest: selector => selector === "[data-115-smart-extract]" ? localButton : null},
@@ -487,11 +489,7 @@ function startScript(archiveName, index, options = {}) {
     }
 
     async function clickResumeButton() {
-        const resume = {getAttribute: () => "1"};
-        const control = progress.at(-1).includes("data-115-resume-queue") ?
-            "[data-115-resume-queue]" : "[data-115-resume-job]";
-        const event = {target: {closest: selector => selector === control ? resume : null}};
-        progressClick(event);
+        clickQueueAction(progress.at(-1).includes("data-115-resume-queue") ? "resume" : "resume-1");
         await waitForQueue();
     }
 
@@ -503,8 +501,14 @@ function startScript(archiveName, index, options = {}) {
 
     function clickSkipButton() {
         assert.match(progress.at(-1), /跳过此包/);
-        const skip = {getAttribute: () => "1"};
-        progressClick({target: {closest: selector => selector === "[data-115-skip-preview]" ? skip : null}});
+        clickQueueAction("skip-1");
+    }
+
+    function clickQueueAction(action) {
+        const button = {getAttribute: () => action};
+        progressPanel.dispatch("click", {
+            target: {closest: selector => selector === "[data-115-queue-action]" ? button : null}
+        });
     }
 
     async function settle() {
@@ -532,7 +536,7 @@ function startScript(archiveName, index, options = {}) {
     return {calls, alerts, cloud, storage, progress, tree, click, clickArchiveButton, clickBatchButton,
         clickResumeButton, clickPreButton, clickSkipButton, archiveActionLabel, workerCalls, taskEvents,
         dialogs, notices, clickRecycleButton, submitRecyclePassword, noticeText, settle, batchButtonNode,
-        trashAnchor};
+        trashAnchor, queueButton, progressPanel, clickQueueAction};
 }
 
 const successfulCases = [
@@ -719,8 +723,8 @@ test("页面的 Number 没有静态方法时，目录检查和解压进度仍可
     await batch.click(true);
     assert.deepEqual(batch.alerts, []);
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
-    assert.ok(batch.progress.some(html => html.includes("(45%)")));
-    assert.ok(batch.progress.at(-1).includes("(100%)"));
+    assert.ok(batch.progress.some(html => html.includes('class="queue-status">45%')));
+    assert.ok(batch.progress.at(-1).includes('class="queue-status">100%'));
 });
 
 test("顶部工具栏未出现时仍能点击单包解压，并立即显示检查进度", async () => {
@@ -932,6 +936,49 @@ test("批量只解压点击时勾选的压缩包，跳过混选条目并按文�
     assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/files/extract_info")).map(call => call.data.pick_code), ["pc", "second-pc"]);
     assert.ok(batch.cloud.get("root").some(item => item.fid === "unchecked"));
     assert.ok(!batch.calls.some(call => call.url.endsWith("/files/search") && call.data.type === 5));
+});
+
+test("连续点击单包即时更新排队数，收起队列后仍显示进度并可展开看结果", async () => {
+    const batch = startScript("第一个.zip", {"": [file("第一个.mp4")]}, {
+        keepQueueClosed: true,
+        extractProgress: [25, 100],
+        initial: [
+            {n: "第二个.zip", fid: "second", pc: "second-pc", archive: true},
+            {n: "第三个.zip", fid: "third", pc: "third-pc", archive: true}
+        ],
+        indexByPickCode: {
+            "second-pc": {"": [file("第二个.mp4")]},
+            "third-pc": {"": [file("第三个.mp4")]}
+        }
+    });
+    assert.equal(batch.progressPanel.hidden, true);
+    assert.equal(batch.queueButton.textContent, "解压队列");
+    batch.queueButton.dispatch("click");
+    assert.match(batch.progressPanel.innerHTML, /暂无解压任务/);
+
+    batch.clickArchiveButton(0);
+    batch.clickArchiveButton(1);
+    batch.clickArchiveButton(1);
+    assert.equal(batch.queueButton.textContent, "解压队列 · 1 个处理中 · 1 个排队");
+    assert.match(batch.progressPanel.innerHTML, /data-state="active".*第一个.zip.*第二个.zip.*排队中/);
+    for (let tick = 0; !batch.queueButton.textContent.includes("25%") && tick < 10; tick++) {
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.match(batch.queueButton.textContent, /解压 25%.*1 个排队/);
+    batch.clickQueueAction("collapse");
+    assert.equal(batch.queueButton.getAttribute("aria-expanded"), "false");
+    await batch.settle();
+    assert.equal(batch.progressPanel.hidden, true);
+    assert.equal(batch.queueButton.textContent, "解压队列 · 2 个完成");
+    batch.queueButton.dispatch("click");
+    assert.match(batch.progressPanel.innerHTML, /本次解压处理结束.*第一个.zip.*100%.*第二个.zip.*100%/);
+
+    batch.clickArchiveButton(2);
+    assert.match(batch.progressPanel.innerHTML, /2 个完成.*第一个.zip.*第二个.zip.*data-state="active".*第三个.zip/);
+    await batch.settle();
+    assert.equal(batch.queueButton.textContent, "解压队列 · 3 个完成");
+    assert.deepEqual(batch.taskEvents.filter(([stage]) => stage === "submitted"),
+        [["submitted", "pc"], ["submitted", "second-pc"], ["submitted", "third-pc"]]);
 });
 
 test("首次预解压无需密码时，只提交一次并等待目录可读", async () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.13.2
+// @version      2026.12.13.3
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
@@ -12,152 +12,77 @@
 (function() {
     'use strict';
 
-    var style = `
-.topfloat-cell-fix {
-    position: fixed;
-    top: 66px;
-    left: 50%;
-    transform: translateX(-50%);
+    const style = `
+#smart-extract-queue-button, .smart-extract-queue {
+    box-sizing: border-box;
+    color-scheme: light dark;
+    color: #e2ebf6;
+    color: light-dark(#18243a, #e2ebf6);
+    font: 14px/1.45 system-ui, sans-serif;
     z-index: 1000000010;
+    position: fixed;
+    right: 24px;
 }
-
-.topfloat-cell-fix .unzip-suc,.topfloat-cell-fix .unzip-error {
-    position: relative;
-    padding: 8px 40px 8px 44px;
-    border-radius: 0 0 6px 6px;
+#smart-extract-queue-button {
+    bottom: 78px;
+    min-height: 36px;
+    padding: 6px 12px;
+    color: #fff;
+    background: #2455c4;
+    border: 1px solid #3564d3;
+    border-radius: 8px;
+    font-weight: 600;
+    cursor: pointer;
 }
-
-.topfloat-cell-fix .unzip-suc i,.topfloat-cell-fix .unzip-error i {
-    position: absolute;
-    top: 50%;
-    display: block
+.smart-extract-queue {
+    bottom: 124px;
+    width: min(520px, calc(100vw - 48px));
+    max-height: max(140px, calc(100vh - 148px));
+    overflow: auto;
+    border: 1px solid light-dark(#c8d1df, #42506a);
+    border-radius: 10px;
+    background: #1a2435;
+    background: light-dark(#fff, #1a2435);
+    box-shadow: 0 10px 26px #0004;
 }
-
-.topfloat-cell-fix .unzip-suc .cont,.topfloat-cell-fix .unzip-error .cont {
-    font-size: 14px;
-    line-height: 20px
+.smart-extract-queue[hidden] { display: none; }
+.smart-extract-queue header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 12px 14px;
+    background: inherit;
+    border-bottom: 1px solid light-dark(#dbe2ec, #37445a);
 }
-
-.topfloat-cell-fix .unzip-suc .cont a,.topfloat-cell-fix .unzip-error .cont a {
-    color: #2777F8
+.smart-extract-queue h2 { margin: 0 0 4px; font: 650 16px/1.35 system-ui, sans-serif; color: inherit; }
+.smart-extract-queue p { margin: 4px 0; }
+.smart-extract-queue ol { margin: 0; padding: 0; list-style: none; }
+.smart-extract-queue li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 10px;
+    align-items: start;
+    padding: 10px 14px;
+    border-bottom: 1px solid light-dark(#e1e7ef, #354258);
 }
-
-.topfloat-cell-fix .unzip-suc .close,.topfloat-cell-fix .unzip-error .close {
-    position: absolute;
-    top: 50%;
-    right: 10px;
-    width: 16px;
-    height: 16px;
-    margin-top: -8px;
-    background-image: url(//cdnres.115.com/site/static/style_v11.2/frame/images/icon_popup_close.svg?_vh=3dc6ade_72);
-    background-repeat: no-repeat;
-    background-size: auto 100%;
-    background-position-x: -16px;
-    opacity: .2
+.smart-extract-queue li[data-state=active] { background: light-dark(#ecf3ff, #283957); }
+.smart-extract-queue li:last-child { border-bottom: 0; }
+.smart-extract-queue li p { grid-column: 1 / -1; overflow-wrap: anywhere; color: light-dark(#ac2c22, #ffb4a5); }
+.smart-extract-queue .queue-file { text-align: left; overflow-wrap: anywhere; min-width: 0; }
+.smart-extract-queue .queue-status { max-width: 12em; text-align: right; font-weight: 600; }
+.smart-extract-queue button {
+    padding: 3px 7px;
+    font: inherit;
+    color: inherit;
+    border: 1px solid light-dark(#c6d1e0, #516180);
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
 }
-
-.topfloat-cell-fix .unzip-suc .close:hover,.topfloat-cell-fix .unzip-error .close:hover {
-    opacity: .5
-}
-
-.topfloat-cell-fix .unzip-suc {
-    background: #FFECC5;
-    box-shadow: 0 2px 10px 0 rgba(225,214,192,.4)
-}
-
-.topfloat-cell-fix .unzip-suc .icon-crown {
-    left: 15px;
-    width: 18px;
-    height: 14px;
-    margin-top: -8px;
-    background-image: url(//cdnres.115.com/site/static/style_v11.2/frame/images/icon_crown.svg?_vh=3d39ed8_72);
-    background-repeat: no-repeat
-}
-
-.topfloat-cell-fix .unzip-suc .cont {
-    color: rgba(146,76,26,.7)
-}
-
-.topfloat-cell-fix .unzip-error {
-    background: #FFE9E6;
-    box-shadow: 0 2px 10px 0 rgba(233,71,47,.1)
-}
-
-.topfloat-cell-fix .unzip-error .icon-warn {
-    left: 16px;
-    width: 16px;
-    height: 16px;
-    margin-top: -8px;
-    background-image: url(//cdnres.115.com/site/static/style_v11.2/frame/images/icon_warn.svg?_vh=cff798b_72);
-    background-repeat: no-repeat
-}
-
-.topfloat-cell-fix .unzip-error .cont {
-    color: #FF4B30
-}
-
-
-
-.topfloat-cell-fix{overflow:auto!important;max-height:800px!important}
-.topfloat-cell-fix .unzip-suc .percent, .topfloat-cell-fix .unzip-error .percent {
-    position: absolute;
-    top: 50%;
-    right: 10px;
-    width: auto;
-    height: 16px;
-    line-height:16px;
-    margin-top: -8px;
-    color: rgba(146, 76, 26, .7);
-    cursor:auto;
-}
-.topfloat-cell-fix .unzip-suc .unfinished{
-color:#FF4B30;
-}
-.topfloat-cell-fix .unzip-suc .cont {
-    padding-right:30px;
-}
-.topfloat-cell-fix .unzip-index{
-    text-align:center;
-    left: 15px;
-    width: 18px;
-    height: 14px;
-    margin-top: -8px;
-    color: rgba(146, 76, 26, .7);
-    font-size: 14px;
-    line-height: 16px;
-}
-
-
-.topfloat-cell-fix{overflow:auto!important;max-height:800px!important}
-.topfloat-cell-fix .unzip-index{
-    text-align:center;
-    left: 15px;
-    width: 18px;
-    height: 14px;
-    margin-top: -8px;
-    color: rgba(146, 76, 26, .7);
-    font-size: 14px;
-    line-height: 16px;
-}
-.topfloat-cell-fix .info{
-    color: rgba(146, 76, 26, .7);
-}
-.topfloat-cell-fix .content{
-    color: rgb(0,0,0,.7);font-weight:600;
-}
-
-.topfloat-cell-fix .unzip-suc .icon-warn {
-    left: 16px;
-    width: 16px;
-    height: 16px;
-    margin-top: -8px;
-    background-image: url(//cdnres.115.com/site/static/style_v11.2/frame/images/icon_warn.svg?_vh=cff798b_72);
-    background-repeat: no-repeat
-}
-.topfloat-cell-fix .unzip-suc .cont2{
-color:#FF4B30;
-}
-                `;
+.smart-extract-queue .queue-file { padding: 0; border: 0; }
+.smart-extract-queue .queue-action { justify-self: start; grid-column: 1 / -1; }
+.smart-extract-queue .queue-collapse { float: right; margin-left: 6px; }
+`;
 
     function createtag(tag){
         const parser = new DOMParser();
@@ -172,11 +97,11 @@ color:#FF4B30;
         // 跨源框架可以在自己的文档中显示进度。
     }
     const styleId = "115-smart-extract-progress-style";
-    if (!progressDocument.getElementById(styleId)) {
-        const progressStyle = progressDocument.createElement("style");
+    if (!document.getElementById(styleId)) {
+        const progressStyle = document.createElement("style");
         progressStyle.id = styleId;
         progressStyle.textContent = style;
-        (progressDocument.head || progressDocument.body).appendChild(progressStyle);
+        (document.head || document.body).appendChild(progressStyle);
     }
     const archiveButton = "[data-115-smart-extract]";
     document.addEventListener("mouseover", event => {
@@ -218,7 +143,10 @@ color:#FF4B30;
     const inMemoryStagingJobs = new Map();
     const previewUrl = "//webapi.115.com/files/push_extract";
     let processingMode = "";
+    let queueMode = "";
     let queuePaused = false;
+    let activePickCode = "";
+    let queueMessage = "暂无解压任务";
     let unziplist = new Map();
 
     function readStagingJob(archive) {
@@ -967,36 +895,49 @@ color:#FF4B30;
         }
     }
 
-    function showExtractionProgress(message) {
-        const body = progressDocument.body || document.body;
-        body.querySelector("[data-115-extract-progress]")?.remove();
-        body.insertAdjacentHTML(
-            "beforeend",
-            '<div class="topfloat-cell-fix" data-115-extract-progress>' +
-            '<div class="unzip-suc"><i class="icon-crown"></i><div class="cont">' +
-            message + '</div><a href="javascript:;" class="close"></a>' +
-            (queuePaused ? '<button type="button" data-115-resume-queue>继续队列</button>' : "") + '</div>' +
-            createUnzipProgressList() + '</div>'
-        );
-        body.querySelector("[data-115-extract-progress]").addEventListener("click", event => {
-            if (event.target?.closest?.("[data-115-resume-queue]") && queuePaused) {
-                queueExtractions([]).catch(error => window.alert(error.message));
-                return;
-            }
-            const skip = event.target?.closest?.("[data-115-skip-preview]");
-            if (skip) {
-                const index = +skip.getAttribute("data-115-skip-preview") - 1;
-                [...unziplist.values()][index]?.skip?.();
-                return;
-            }
-            const resume = event.target?.closest?.("[data-115-resume-job]");
-            if (!resume) return;
-            const index = +resume.getAttribute("data-115-resume-job") - 1;
-            const item = [...unziplist.values()][index];
-            if (item?.resumeLabel && readStagingJob(item.archive)) {
-                queueExtractions([item.archive]).catch(error => window.alert(error.message));
-            }
-        });
+    function setQueuePanelOpen(open) {
+        queuePanel.hidden = !open;
+        queueButton.setAttribute("aria-expanded", String(open));
+        if (open) showExtractionProgress();
+    }
+
+    function showExtractionProgress(message = queueMessage) {
+        queueMessage = message;
+        let waiting = 0;
+        let completed = 0;
+        let failed = 0;
+        let skipped = 0;
+        let needsWork = 0;
+        for (const item of unziplist.values()) {
+            if (item.status === "排队中") waiting++;
+            else if (item.completed) completed++;
+            else if (item.status === "失败") failed++;
+            else if (item.status === "已跳过") skipped++;
+            else if (item.status === "已解压，待整理") needsWork++;
+        }
+        const active = unziplist.get(activePickCode);
+        const activeLabel = typeof active?.status === "number" ? "解压 " + active.status + "%" : "1 个处理中";
+        const current = [queuePaused ? "已暂停" : active ? activeLabel : "", waiting ? waiting + " 个排队" : ""].filter(Boolean);
+        const results = [completed ? completed + " 个完成" : "", failed ? failed + " 个失败" : "",
+            skipped ? skipped + " 个跳过" : "", needsWork ? needsWork + " 个待整理" : ""].filter(Boolean);
+        const summary = current.length ? current : results;
+        queueButton.textContent = "解压队列" + (summary.length ? " · " + summary.join(" · ") : "");
+        if (queuePanel.hidden) return;
+        const counts = [...current, ...results].join(" · ");
+        const focused = document.activeElement;
+        const focusedAction = focused?.closest("[data-115-extract-progress]") === queuePanel ?
+            focused.getAttribute("data-115-queue-action") : null;
+        const scrollTop = queuePanel.scrollTop;
+        queuePanel.innerHTML =
+            '<header><button type="button" class="queue-collapse" data-115-queue-action="collapse">收起</button>' +
+            '<h2>解压队列</h2><p>' + message + '</p>' +
+            (counts ? '<p>' + counts + '</p>' : '') +
+            (queuePaused ? '<button type="button" data-115-resume-queue data-115-queue-action="resume">继续队列</button>' : "") +
+            '</header>' + createUnzipProgressList();
+        queuePanel.scrollTop = scrollTop;
+        if (focusedAction) {
+            queuePanel.querySelector('[data-115-queue-action="' + focusedAction + '"]')?.focus({preventScroll: true});
+        }
     }
 
     function escapeProgressName(name) {
@@ -1004,21 +945,25 @@ color:#FF4B30;
     }
 
     function createUnzipProgressList() {
-        let html = "";
+        if (!unziplist.size) return "";
+        let html = "<ol>";
         let index = 0;
-        for (const {name, status, errorMessage, resumeLabel, skip} of unziplist.values()) {
+        for (const [pickCode, {name, status, errorMessage, resumeLabel, skip}] of unziplist) {
+            index++;
             const value = typeof status === "number" ? status + "%" : status;
-            html += '<div class="unzip-suc"><i class="unzip-index">' + ++index +
-                '.</i><div class="cont" style="cursor:pointer">' + escapeProgressName(name) +
-                '</div><a href="javascript:;" class="percent' + (status === 100 ? "" : " unfinished") +
-                '">(' + value + ')</a>' +
-                (errorMessage ? '<div class="cont2">' + escapeProgressName(errorMessage) + '</div>' : "") +
-                (resumeLabel && !queuePaused ? '<button type="button" data-115-resume-job="' + index + '">' +
+            html += '<li' + (pickCode === activePickCode ? ' data-state="active"' : '') +
+                '><button type="button" class="queue-file" data-115-open-archive="' + index +
+                '" data-115-queue-action="open-' + index + '">' + escapeProgressName(name) + '</button>' +
+                '<span class="queue-status">' + value + '</span>' +
+                (errorMessage ? '<p>' + escapeProgressName(errorMessage) + '</p>' : "") +
+                (resumeLabel && !queuePaused ? '<button type="button" class="queue-action" data-115-resume-job="' + index +
+                    '" data-115-queue-action="resume-' + index + '">' +
                     resumeLabel + '</button>' : "") +
-                (skip ? '<button type="button" data-115-skip-preview="' + index + '">跳过此包</button>' : "") +
-                '</div>';
+                (skip ? '<button type="button" class="queue-action" data-115-skip-preview="' + index +
+                    '" data-115-queue-action="skip-' + index + '">跳过此包</button>' : "") +
+                '</li>';
         }
-        return html;
+        return html + "</ol>";
     }
 
 
@@ -1102,21 +1047,30 @@ color:#FF4B30;
         if (processingMode && processingMode !== mode) {
             throw new Error("正在" + processingMode + "，请等当前队列结束后再" + mode);
         }
-        if (!processingMode && !queuePaused) unziplist = new Map();
+        if (queueMode !== mode) {
+            unziplist = new Map();
+            queueMode = mode;
+        }
         for (const archive of archives) {
             if (!archive.pick_code || extractQueue.has(archive.pick_code)) continue;
-            pcDomlist.set(archive.file_name, archive);
             extractQueue.set(archive.pick_code, archive);
+            unziplist.delete(archive.pick_code);
             unziplist.set(archive.pick_code, {name: archive.file_name, status: "排队中", archive});
         }
-        if (processingMode || !extractQueue.size) return;
+        if (processingMode) {
+            showExtractionProgress();
+            return;
+        }
+        if (!extractQueue.size) return;
         queuePaused = false;
         processingMode = mode;
         const progressTitle = previewOnly ? "正在预解压压缩包" : "正在检查和解压压缩包";
         try {
             for (const [pickCode, archive] of extractQueue) {
                 const item = unziplist.get(pickCode);
+                activePickCode = pickCode;
                 item.status = "检查中";
+                item.completed = false;
                 delete item.errorMessage;
                 delete item.resumeLabel;
                 try {
@@ -1148,6 +1102,7 @@ color:#FF4B30;
                         if (!lock) throw new Error("另一个标签页正在处理这个压缩包");
                         return runExtraction();
                     }) : await runExtraction();
+                    item.completed = true;
                 } catch (error) {
                     if (error.name === "AbortError") {
                         item.status = "已跳过";
@@ -1169,6 +1124,7 @@ color:#FF4B30;
                         window.alert("「" + archive.file_name + "」\n" + item.errorMessage);
                     }
                 } finally {
+                    activePickCode = "";
                     if (!queuePaused) extractQueue.delete(pickCode);
                 }
             }
@@ -1178,15 +1134,39 @@ color:#FF4B30;
         }
     }
 
-    progressDocument.addEventListener("click", event => {
-        const close = event.target?.closest?.(".topfloat-cell-fix .close");
-        if (close) close.closest(".topfloat-cell-fix").remove();
-        const label = event.target?.closest?.(".topfloat-cell-fix .cont");
-        const archive = label && pcDomlist.get(label.textContent);
-        if (archive) progressDocument.defaultView?.Core?.FileAPI?.OpenRAR(archive);
+    const queueButton = document.createElement("button");
+    queueButton.id = "smart-extract-queue-button";
+    queueButton.type = "button";
+    queueButton.textContent = "解压队列";
+    queueButton.setAttribute("aria-controls", "smart-extract-queue-panel");
+    queueButton.setAttribute("aria-expanded", "false");
+    const queuePanel = document.createElement("section");
+    queuePanel.id = "smart-extract-queue-panel";
+    queuePanel.className = "smart-extract-queue";
+    queuePanel.hidden = true;
+    queuePanel.setAttribute("data-115-extract-progress", "");
+    queuePanel.setAttribute("aria-label", "解压队列");
+    queueButton.addEventListener("click", () => setQueuePanelOpen(queuePanel.hidden));
+    queuePanel.addEventListener("click", event => {
+        const control = event.target?.closest?.("[data-115-queue-action]");
+        const action = control?.getAttribute("data-115-queue-action");
+        if (action === "collapse") {
+            setQueuePanelOpen(false);
+            queueButton.focus();
+        } else if (action === "resume" && queuePaused) {
+            queueExtractions([]).catch(error => window.alert(error.message));
+        } else if (action) {
+            const [kind, index] = action.split("-");
+            const item = [...unziplist.values()][+index - 1];
+            if (!item) return;
+            if (kind === "skip") item.skip?.();
+            if (kind === "open") progressDocument.defaultView?.Core?.FileAPI?.OpenRAR(item.archive);
+            if (kind === "resume" && item.resumeLabel && readStagingJob(item.archive)) {
+                queueExtractions([item.archive]).catch(error => window.alert(error.message));
+            }
+        }
     });
 
-    const pcDomlist = new Map();
     const batchButton = createtag(
         '<button type="button" id="115-smart-extract-batch-button" title="逐一解压勾选的压缩包">批量解压</button>'
     );
@@ -1356,6 +1336,14 @@ color:#FF4B30;
         if (toolbar && preButton.parentNode !== toolbar) toolbar.appendChild(preButton);
         mountRecycleButton();
         mountBatchButton(fileList, toolbar);
+        if (fileList || unziplist.size) {
+            if (queueButton.parentNode !== document.body) document.body.appendChild(queueButton);
+            if (queuePanel.parentNode !== document.body) document.body.appendChild(queuePanel);
+        } else if (queueButton.parentNode) {
+            setQueuePanelOpen(false);
+            queueButton.remove();
+            queuePanel.remove();
+        }
     }
 
     function mountBatchButton(fileList, toolbar) {
