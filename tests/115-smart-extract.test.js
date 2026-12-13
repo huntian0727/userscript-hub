@@ -220,7 +220,8 @@ function startScript(archiveName, index, options = {}) {
                 error({status: delayedError}, "error");
                 return;
             }
-            if (options.incompleteNameSearch && data.type !== 5) {
+            if ((options.incompleteNameSearch || (options.rejectLongQuery && data.search_value.length > 20)) &&
+                data.type !== 5) {
                 success({state: true, data: {}});
                 return;
             }
@@ -246,6 +247,18 @@ function startScript(archiveName, index, options = {}) {
             } else {
                 response = {state: true, count: String(hits.length), data: page, offset: data.offset};
             }
+        } else if (path === "/files") {
+            assert.equal(type, "GET");
+            assert.equal(data.cur, 1);
+            assert.equal(data.show_dir, 1);
+            const entries = cloud.get(String(data.cid));
+            assert.ok(entries, "directory is scoped to the requested parent");
+            const limit = options.cloudPageSize ?? data.limit;
+            const page = entries.slice(data.offset, data.offset + limit).map(entry => ({
+                ...entry, ...(entry.fid ? {cid: data.cid} : {pid: data.cid})
+            }));
+            response = options.listingResponse?.(data, page) ??
+                {state: true, count: entries.length, offset: data.offset, data: page};
         } else if (path === "/natsort/files.php") {
             error({status: 405}, "error");
             return;
@@ -609,6 +622,65 @@ test("目标重名在第二页，跳过该压缩包，已有文件保持完整",
     assert.deepEqual(batch.calls.filter(call => call.type === "POST"), []);
     assert.deepEqual(batch.tree(), {"电影.mp4": "file", "电影.mp4.备份": "file"});
 });
+
+test("长名称搜索缺少总数时使用短关键词，仍按完整名称和父目录判断", async () => {
+    const name = "户外摄影合集✅周末行程 远足与露营记录（第二季）日出全程";
+    const batch = startScript(name + ".zip", {"": [file(name + ".mp4")]}, {
+        rejectLongQuery: true,
+        initial: [{n: "副本" + name + ".mp4", fid: "copy", cid: "root"}],
+        externalSearchHits: [{n: name + ".mp4", fid: "other", cid: "child"}]
+    });
+    await batch.click();
+    assert.deepEqual(batch.alerts, []);
+    assert.equal(batch.tree()[name + ".mp4"], "file");
+    const searches = batch.calls.filter(call => call.url.endsWith("/files/search"));
+    assert.equal(searches.length, 2);
+    assert.equal(searches[1].data.search_value, Array.from(name).slice(-16).join(""));
+    assert.ok(!batch.calls.some(call => call.url.endsWith("/files")));
+});
+
+test("搜索结果不完整时直接核对目录，异名视频解压并移回后仍可确认编号", async () => {
+    const batch = startScript("电影.zip", {"": [file("短名.mp4"), file("说明.txt")]}, {
+        incompleteNameSearch: true, cloudPageSize: 1
+    });
+    await batch.click();
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.storage.size, 0);
+    assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+    assert.ok(batch.calls.some(call => call.url.endsWith("/files") && call.data.offset > 0));
+});
+
+for (const existing of [
+    {n: "电影.mp4", fid: "existing", cid: "root"},
+    {n: "电影.mp4", cid: "existing"}
+]) {
+    test("搜索缺失时拦截目录第二页的同名" + (existing.fid ? "文件" : "文件夹"), async () => {
+        const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+            incompleteNameSearch: true, cloudPageSize: 1, initial: [existing]
+        });
+        await batch.click();
+        assert.match(batch.alerts[0], /目标目录已有同名/);
+        assert.ok(!batch.calls.some(call => call.type === "POST"));
+    });
+}
+
+for (const [label, listingResponse] of [
+    ["无总数", () => ({state: true, data: []})],
+    ["缺页", () => ({state: true, count: 2, data: []})],
+    ["页码不符", (data, page) => ({state: true, count: 1, offset: 1, data: page})],
+    ["重复页", () => ({state: true, count: 2, data: [{n: "电影.zip", fid: "archive", cid: "root"}]})],
+    ["父目录不符", () => ({state: true, count: 1, data: [{n: "电影.zip", fid: "archive", cid: "other"}]})]
+]) {
+    test("搜索缺失且备用目录" + label + "时保留源包并停止写入", async () => {
+        const batch = startScript("电影.zip", {"": [file("异名.mp4")]}, {
+            incompleteNameSearch: true, listingResponse
+        });
+        await batch.click();
+        assert.match(batch.alerts[0], /目录列表不完整/);
+        assert.ok(!batch.calls.some(call => call.type === "POST"));
+    });
+}
 
 test("115 拒绝提交时清理本次创建的空目录并保留源包", async () => {
     const batch = startScript("电影.zip", {"": [file("a.mp4"), file("b.mp4")]}, {submitRejected: true});

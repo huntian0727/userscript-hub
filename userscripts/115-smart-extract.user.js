@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.13.3
+// @version      2026.12.13.4
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
@@ -477,34 +477,51 @@
         return new Promise(resolve => setTimeout(resolve, milliseconds));
     }
 
-    async function* searchCloudItems(cid, query, operation, type) {
+    class IncompleteListingError extends Error {}
+
+    async function* readCloudItems(cid, operation, query, type) {
+        const listing = query === undefined;
+        const url = listing ? "//webapi.115.com/files" : "//webapi.115.com/files/search";
+        const params = listing ?
+            {show_dir: 1, record_open_time: 0, o: "user_ptime", asc: 0} :
+            {search_value: query, format: "json", ...(type == null ? {} : {type})};
+        const limit = listing ? 200 : 115;
+        const incomplete = operation + (listing ? "失败，115 返回的目录列表不完整" : "失败，115 返回的搜索结果不完整");
+        const seen = new Set();
         let offset = 0;
-        // 用网盘的文件名搜索查询目标，避免为了检查重名逐页读取原目录。
+        let expectedTotal;
         while (true) {
-            const response = requireSuccess(await request115(operation, "//webapi.115.com/files/search", {
-                aid: 1,
-                cid,
-                search_value: query,
-                cur: 1,
-                offset,
-                limit: 115,
-                format: "json",
-                ...(type == null ? {} : {type})
+            const response = requireSuccess(await request115(operation, url, {
+                aid: 1, cid, cur: 1, offset, limit, ...params
             }), operation + "失败，115 未返回有效结果");
             const items = Array.isArray(response.data) ? response.data : response.data?.list;
-            const total = +(response.count ?? response.data?.count ?? -1);
-            const responseOffset = +(response.offset ?? response.data?.offset ?? offset);
-            if (!(total >= 0 && total < 2 ** 53 && total % 1 === 0) ||
-                responseOffset !== offset || (!Array.isArray(items) && total !== 0)) {
-                throw new Error(operation + "失败，115 返回的搜索结果不完整");
+            const count = response.count ?? response.data?.count;
+            const responseOffset = response.offset ?? response.data?.offset ?? offset;
+            if (!/^\d+$/.test(count) || +count >= 2 ** 53 ||
+                !/^\d+$/.test(responseOffset) || +responseOffset !== offset ||
+                (expectedTotal !== undefined && expectedTotal !== +count)) {
+                throw new IncompleteListingError(incomplete);
             }
-            const entries = Array.isArray(items) ? items : [];
-            for (const item of entries) yield item;
-            offset += entries.length;
-            if (offset >= total) return undefined;
-            if (!entries.length || offset >= 10000) {
-                throw new Error(operation + "失败，无法完整读取同名搜索结果");
+            expectedTotal = +count;
+            if (!listing && !expectedTotal && items == null) return;
+            if (!Array.isArray(items) || items.length > limit || offset + items.length > expectedTotal ||
+                (!items.length && offset < expectedTotal)) {
+                throw new IncompleteListingError(incomplete);
             }
+            for (const item of items) {
+                if (!item) throw new IncompleteListingError(incomplete);
+                const entry = cloudSearchEntry(item);
+                const key = (entry.isFile ? "file:" : "folder:") + entry.id;
+                if (typeof entry.name !== "string" || !entry.name || !entry.id || seen.has(key) ||
+                    (listing && entry.parent != null && String(entry.parent) !== String(cid))) {
+                    throw new IncompleteListingError(incomplete);
+                }
+                seen.add(key);
+                yield entry;
+            }
+            offset += items.length;
+            if (offset === expectedTotal) return;
+            if (!listing && offset >= 10000) throw new IncompleteListingError(incomplete);
         }
     }
 
@@ -521,20 +538,34 @@
     }
 
     async function findOutputByName(cid, name, operation = "检查目标目录同名项") {
-        for await (const item of searchCloudItems(cid, name, operation)) {
-            const entry = cloudSearchEntry(item);
-            if (entry.name !== name) continue;
-            if (entry.parent == null || !entry.id) {
-                throw new Error(operation + "失败，同名搜索结果缺少上级目录或文件编号");
+        // 长文件名搜索缺页时缩短检索词，始终用完整名称和父目录判断重名。
+        const queries = [name];
+        const stem = Array.from(name.replace(/\.[^.]+$/, ""));
+        if (stem.length > 16) queries.push(stem.slice(-16).join(""));
+        for (const query of queries) {
+            try {
+                for await (const entry of readCloudItems(cid, operation, query)) {
+                    if (entry.name !== name) continue;
+                    if (entry.parent == null || entry.parent === "") {
+                        throw new IncompleteListingError("同名搜索结果缺少上级目录");
+                    }
+                    if (String(entry.parent) === String(cid)) return entry;
+                }
+                return;
+            } catch (error) {
+                if (!(error instanceof IncompleteListingError)) throw error;
             }
-            if (String(entry.parent) === String(cid)) return entry;
+        }
+        // 搜索无法确认时，按目标目录编号逐页核对，包含文件和文件夹。
+        for await (const entry of readCloudItems(cid, operation)) {
+            if (entry.name === name) return entry;
         }
     }
 
     async function findCloudArchives(cid) {
         const archives = [];
-        for await (const item of searchCloudItems(cid, ".", "查找当前目录的压缩包", 5)) {
-            const {isFile, name, id, parent, pickCode} = cloudSearchEntry(item);
+        for await (const entry of readCloudItems(cid, "查找当前目录的压缩包", ".", 5)) {
+            const {isFile, name, id, parent, pickCode} = entry;
             if (isFile && id && pickCode && name && String(parent) === String(cid) && !name.includes("无法云解压")) {
                 archives.push({pick_code: pickCode, file_name: name, cid, fid: id});
             }
