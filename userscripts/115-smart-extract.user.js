@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.13.1
+// @version      2026.12.13.2
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
@@ -193,7 +193,8 @@ color:#FF4B30;
             actions.prepend(button);
         }
         const label = button.querySelector("span");
-        const text = readStagingJob(archiveFromRow(row)) ? "继续整理" : "解压缩";
+        const job = readStagingJob(archiveFromRow(row));
+        const text = job ? (job.kind === "release" ? "继续解压" : "继续整理") : "解压缩";
         if (label.textContent !== text) label.textContent = text;
     }, true);
     document.addEventListener("click", event => {
@@ -217,6 +218,7 @@ color:#FF4B30;
     const inMemoryStagingJobs = new Map();
     const previewUrl = "//webapi.115.com/files/push_extract";
     let processingMode = "";
+    let queuePaused = false;
     let unziplist = new Map();
 
     function readStagingJob(archive) {
@@ -230,8 +232,15 @@ color:#FF4B30;
             }
         }
         if (job?.archiveId !== String(archive.fid || "") || job.parentId !== String(archive.cid) ||
-            !job.extractId || !job.targetCid || String(job.targetCid) === job.parentId ||
-            typeof job.folderName !== "string" || !job.folderName.startsWith("解压临时-") ||
+            !job.extractId || !job.targetCid || typeof job.folderName !== "string") return undefined;
+        if (job.kind === "release") {
+            const inNewFolder = String(job.targetCid) !== job.parentId;
+            const validPaths = Array.isArray(job.emptyFolders) && job.emptyFolders.every(path =>
+                Array.isArray(path) && path.length && path.every(name =>
+                    typeof name === "string" && name && !/[/\\\0]/.test(name) && name !== "." && name !== ".."));
+            return Boolean(job.folderName) === inNewFolder && validPaths ? job : undefined;
+        }
+        if (String(job.targetCid) === job.parentId || !job.folderName.startsWith("解压临时-") ||
             typeof job.outputName !== "string" || !job.outputName ||
             typeof job.source?.name !== "string" || !job.source.name) return undefined;
         return job;
@@ -677,25 +686,31 @@ color:#FF4B30;
         return {id, name};
     }
 
-    async function releaseArchiveEntries(pickCode, cid, entries, onProgress, paths = "文件", onAccepted) {
-        const response = await request115("提交云解压任务", "//webapi.115.com/files/add_extract_file", {
+    async function releaseArchiveEntries(pickCode, cid, entries, onProgress, paths = "文件") {
+        const data = {
             pick_code: pickCode,
             to_pid: cid,
             paths,
             extract_file: entries.filter(entry => !entry.isFolder).map(entry => entry.name),
             extract_dir: entries.filter(entry => entry.isFolder).map(entry => entry.name)
-        }, "POST");
-        try {
-            requireSuccess(response, "115 未接受解压任务");
-        } catch (error) {
-            error.extractionRejected = response?.state === false || response?.state === 0;
-            throw error;
+        };
+        const retryDelays = [4000, 8000, 12000, 16000];
+        for (let attempt = 0; ; attempt++) {
+            const response = await request115("提交云解压任务", "//webapi.115.com/files/add_extract_file", data, "POST");
+            const extractId = response?.data?.extract_id;
+            try {
+                requireSuccess(response, "115 未接受解压任务");
+            } catch (error) {
+                error.extractionRejected = !extractId && [false, 0].includes(response?.state);
+                error.queueBusy = error.extractionRejected && /已有(?:其他)?(?:文件|任务)正在解压/.test(error.message);
+                if (!error.queueBusy || attempt >= retryDelays.length) throw error;
+                onProgress("115 有任务正在解压，等待空闲");
+                await extractionDelay(retryDelays[attempt]);
+                continue;
+            }
+            if (!extractId) throw new Error("115 未返回解压任务编号，请检查目标目录");
+            return extractId;
         }
-        const extractId = response.data?.extract_id;
-        if (!extractId) throw new Error("115 未返回解压任务编号，请检查目标目录");
-        onAccepted?.(extractId);
-        onProgress("115 正在解压");
-        await waitForNativeExtraction(extractId, onProgress);
     }
 
     function waitForNativeExtraction(extractId, onProgress) {
@@ -708,8 +723,10 @@ color:#FF4B30;
                 reject(new Error("无法启动 115 原生解压进度组件"));
                 return;
             }
-            const stallTimeout = 5 * 60 * 1000;
-            let deadline = Date.now() + stallTimeout;
+            const slowAfter = 5 * 60 * 1000;
+            const stallTimeout = 20 * 60 * 1000;
+            let lastChange = Date.now();
+            let slow = false;
             let previousProgress = -1;
             let failedReads = 0;
             let pollTimer;
@@ -732,9 +749,14 @@ color:#FF4B30;
 
             function poll() {
                 if (finished) return;
-                if (Date.now() >= deadline) {
-                    finish(new Error("115 云解压进度长时间未更新，任务可能仍在运行"));
+                const idleTime = Date.now() - lastChange;
+                if (idleTime >= stallTimeout) {
+                    finish(new Error("115 云解压进度长时间未更新，已保留任务"));
                     return;
+                }
+                if (!slow && idleTime >= slowAfter) {
+                    slow = true;
+                    onProgress("115 进度暂未更新，继续等待");
                 }
                 replyTimer = setTimeout(() => retry(new Error("115 原生解压进度请求超时")), 20000);
                 try {
@@ -779,9 +801,10 @@ color:#FF4B30;
                         return;
                     }
                     previousProgress = percent;
-                    deadline = Date.now() + stallTimeout;
+                    lastChange = Date.now();
+                    slow = false;
                 }
-                pollTimer = setTimeout(poll, 1000);
+                pollTimer = setTimeout(poll, slow ? 5000 : 1000);
             };
             worker.onerror = () => finish(new Error("无法启动 115 原生解压进度组件"));
             poll();
@@ -797,14 +820,29 @@ color:#FF4B30;
         return true;
     }
 
-    async function finishStagedJob(archive, job, onProgress) {
+    async function finishAcceptedJob(archive, job, onProgress) {
         if (!job.extracted) {
             onProgress("等待本次云解压完成");
-            await waitForNativeExtraction(job.extractId, onProgress);
+            try {
+                await waitForNativeExtraction(job.extractId, onProgress);
+            } catch (error) {
+                if ([51017, 51018].includes(error.code)) writeStagingJob(archive, null);
+                else error.cloudPending = true;
+                throw error;
+            }
             job.extracted = true;
             writeStagingJob(archive, job);
         }
+        if (job.kind === "release") {
+            await ensureEmptyFolders(job.targetCid, job.emptyFolders);
+            const status = await finishArchive(archive, job.allEntries === true, 100);
+            writeStagingJob(archive, null);
+            return status;
+        }
+        return finishStagedJob(archive, job, onProgress);
+    }
 
+    async function finishStagedJob(archive, job, onProgress) {
         onProgress("已解压，正在整理");
         const {cid} = archive;
         const staged = await waitForVisibleResult(async () => {
@@ -845,9 +883,9 @@ color:#FF4B30;
         const pending = readStagingJob(archive);
         if (pending) {
             try {
-                return await finishStagedJob(archive, pending, onProgress);
+                return await finishAcceptedJob(archive, pending, onProgress);
             } catch (error) {
-                error.message += "。临时目录「" + pending.folderName + "」可在网盘中查看";
+                if (pending.folderName) error.message += "。目标目录「" + pending.folderName + "」可在网盘中查看";
                 throw error;
             }
         }
@@ -864,17 +902,17 @@ color:#FF4B30;
         const folderName = plan.wrap ? plan.outputName : temporaryName;
         const targetCid = folderName ? await addDir(cid, folderName) : cid;
         let releaseAttempted = false;
-        const job = plan.rename ? {
+        const job = {
             archiveId: String(archive.fid || ""),
             parentId: String(cid),
             targetCid,
             folderName,
-            source: plan.entries[0],
-            outputName: plan.outputName,
-            allEntries: plan.allEntries
-        } : null;
+            allEntries: plan.allEntries,
+            ...(plan.rename ? {source: plan.entries[0], outputName: plan.outputName} :
+                {kind: "release", emptyFolders})
+        };
         try {
-            if (job) {
+            if (plan.rename) {
                 onProgress("正在确认临时目录");
                 const ready = await waitForVisibleResult(
                     () => readStagedOutput(targetCid, job.source, {expectEmpty: true}),
@@ -884,18 +922,11 @@ color:#FF4B30;
             }
             if (releasable.length) {
                 releaseAttempted = true;
-                await releaseArchiveEntries(pickCode, targetCid, releasable, onProgress, plan.paths,
-                    job && (extractId => {
-                        job.extractId = extractId;
-                        writeStagingJob(archive, job);
-                    }));
+                job.extractId = await releaseArchiveEntries(pickCode, targetCid, releasable, onProgress, plan.paths);
+                writeStagingJob(archive, job);
+                return await finishAcceptedJob(archive, job, onProgress);
             }
             await ensureEmptyFolders(targetCid, emptyFolders);
-            if (job) {
-                job.extracted = true;
-                writeStagingJob(archive, job);
-                return await finishStagedJob(archive, job, onProgress);
-            }
         } catch (error) {
             if (folderName) {
                 // 提交请求后即使进度查询失败，云端也可能仍在写入目标目录。
@@ -943,10 +974,15 @@ color:#FF4B30;
             "beforeend",
             '<div class="topfloat-cell-fix" data-115-extract-progress>' +
             '<div class="unzip-suc"><i class="icon-crown"></i><div class="cont">' +
-            message + '</div><a href="javascript:;" class="close"></a></div>' +
+            message + '</div><a href="javascript:;" class="close"></a>' +
+            (queuePaused ? '<button type="button" data-115-resume-queue>继续队列</button>' : "") + '</div>' +
             createUnzipProgressList() + '</div>'
         );
         body.querySelector("[data-115-extract-progress]").addEventListener("click", event => {
+            if (event.target?.closest?.("[data-115-resume-queue]") && queuePaused) {
+                queueExtractions([]).catch(error => window.alert(error.message));
+                return;
+            }
             const skip = event.target?.closest?.("[data-115-skip-preview]");
             if (skip) {
                 const index = +skip.getAttribute("data-115-skip-preview") - 1;
@@ -957,7 +993,7 @@ color:#FF4B30;
             if (!resume) return;
             const index = +resume.getAttribute("data-115-resume-job") - 1;
             const item = [...unziplist.values()][index];
-            if (item?.resumable && readStagingJob(item.archive)) {
+            if (item?.resumeLabel && readStagingJob(item.archive)) {
                 queueExtractions([item.archive]).catch(error => window.alert(error.message));
             }
         });
@@ -970,14 +1006,15 @@ color:#FF4B30;
     function createUnzipProgressList() {
         let html = "";
         let index = 0;
-        for (const {name, status, errorMessage, resumable, skip} of unziplist.values()) {
+        for (const {name, status, errorMessage, resumeLabel, skip} of unziplist.values()) {
             const value = typeof status === "number" ? status + "%" : status;
             html += '<div class="unzip-suc"><i class="unzip-index">' + ++index +
                 '.</i><div class="cont" style="cursor:pointer">' + escapeProgressName(name) +
                 '</div><a href="javascript:;" class="percent' + (status === 100 ? "" : " unfinished") +
                 '">(' + value + ')</a>' +
                 (errorMessage ? '<div class="cont2">' + escapeProgressName(errorMessage) + '</div>' : "") +
-                (resumable ? '<button type="button" data-115-resume-job="' + index + '">继续整理</button>' : "") +
+                (resumeLabel && !queuePaused ? '<button type="button" data-115-resume-job="' + index + '">' +
+                    resumeLabel + '</button>' : "") +
                 (skip ? '<button type="button" data-115-skip-preview="' + index + '">跳过此包</button>' : "") +
                 '</div>';
         }
@@ -1059,10 +1096,13 @@ color:#FF4B30;
 
     async function queueExtractions(archives, previewOnly = false) {
         const mode = previewOnly ? "预解压" : "解压";
+        if (queuePaused && previewOnly) {
+            throw new Error("解压队列已暂停，请先继续解压队列");
+        }
         if (processingMode && processingMode !== mode) {
             throw new Error("正在" + processingMode + "，请等当前队列结束后再" + mode);
         }
-        if (!processingMode) unziplist = new Map();
+        if (!processingMode && !queuePaused) unziplist = new Map();
         for (const archive of archives) {
             if (!archive.pick_code || extractQueue.has(archive.pick_code)) continue;
             pcDomlist.set(archive.file_name, archive);
@@ -1070,12 +1110,15 @@ color:#FF4B30;
             unziplist.set(archive.pick_code, {name: archive.file_name, status: "排队中", archive});
         }
         if (processingMode || !extractQueue.size) return;
+        queuePaused = false;
         processingMode = mode;
         const progressTitle = previewOnly ? "正在预解压压缩包" : "正在检查和解压压缩包";
         try {
             for (const [pickCode, archive] of extractQueue) {
                 const item = unziplist.get(pickCode);
                 item.status = "检查中";
+                delete item.errorMessage;
+                delete item.resumeLabel;
                 try {
                     showExtractionProgress(progressTitle);
                     const prepare = async () => {
@@ -1111,20 +1154,25 @@ color:#FF4B30;
                         continue;
                     }
                     const staging = !previewOnly && readStagingJob(archive);
-                    item.resumable = Boolean(staging);
+                    if (staging) item.resumeLabel = staging.kind === "release" ? "继续解压" : "继续整理";
                     if (staging?.extracted === true) item.status = "已解压，待整理";
-                    else if (staging && !(error.code > 0)) item.status = "已提交，待确认";
+                    else if (error.cloudPending) item.status = "已提交，待确认";
+                    else if (error.queueBusy) item.status = "等待 115 空闲";
                     else item.status = "失败";
                     const reason = [51017, 51018].includes(error.code) ? "115 检测到违规内容。" : "";
                     item.errorMessage = reason + error.message;
+                    if (error.cloudPending || error.queueBusy) {
+                        queuePaused = true;
+                        break;
+                    }
                     if (!previewOnly && item.status === "失败" && !showNativeExtractionError(error)) {
                         window.alert("「" + archive.file_name + "」\n" + item.errorMessage);
                     }
                 } finally {
-                    extractQueue.delete(pickCode);
+                    if (!queuePaused) extractQueue.delete(pickCode);
                 }
             }
-            showExtractionProgress("本次" + mode + "处理结束");
+            showExtractionProgress(queuePaused ? "解压队列已暂停，后续压缩包仍在排队" : "本次" + mode + "处理结束");
         } finally {
             processingMode = "";
         }

@@ -86,6 +86,8 @@ function startScript(archiveName, index, options = {}) {
         ...(options.initial ?? [])
     ]]]);
     let nextId = 0;
+    let elapsed = 0;
+    let busyReplies = options.busyReplies ?? 0;
     const extractProgress = [...(options.extractProgress ?? [])];
     let progressErrors = options.progressErrors ?? 0;
     let stagedVisibilityReads = options.stagedVisibilityReads ?? 0;
@@ -177,6 +179,7 @@ function startScript(archiveName, index, options = {}) {
                     return;
                 }
                 const percent = extractProgress.shift() ?? "100";
+                elapsed += options.elapsedPerPoll ?? 0;
                 if (+percent === 100) {
                     taskEvents.push(["finished", pendingExtraction.pickCode]);
                     copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex, pendingExtraction.sourcePath);
@@ -293,6 +296,9 @@ function startScript(archiveName, index, options = {}) {
             }
             if (options.submitRejected) {
                 response = {state: false, message: "提交被拒绝"};
+            } else if (busyReplies > 0) {
+                busyReplies--;
+                response = {state: false, message: "已有文件正在解压中，请稍后再试"};
             } else {
                 const selection = new Set([...data.extract_file, ...data.extract_dir]);
                 const sourcePath = data.paths.slice("文件/".length);
@@ -416,6 +422,7 @@ function startScript(archiveName, index, options = {}) {
         AbortController,
         DOMException,
         DOMParser,
+        Date: class extends Date { static now() { return elapsed; } },
         MutationObserver: class { observe() {} },
         setTimeout: (fn, delay) => delay >= 20000 ? setTimeout(fn, delay) : setImmediate(fn),
         clearTimeout: timer => {
@@ -472,15 +479,18 @@ function startScript(archiveName, index, options = {}) {
     }
 
     async function waitForQueue() {
-        for (let tick = 0; !progress.at(-1)?.includes("本次解压处理结束") && tick < 100; tick++) {
+        const settled = /本次解压处理结束|解压队列已暂停/;
+        for (let tick = 0; !settled.test(progress.at(-1)) && tick < 100; tick++) {
             await new Promise(resolve => setImmediate(resolve));
         }
-        assert.match(progress.at(-1) ?? "", /本次解压处理结束/);
+        assert.match(progress.at(-1) ?? "", settled);
     }
 
     async function clickResumeButton() {
         const resume = {getAttribute: () => "1"};
-        const event = {target: {closest: selector => selector === "[data-115-resume-job]" ? resume : null}};
+        const control = progress.at(-1).includes("data-115-resume-queue") ?
+            "[data-115-resume-queue]" : "[data-115-resume-job]";
+        const event = {target: {closest: selector => selector === control ? resume : null}};
         progressClick(event);
         await waitForQueue();
     }
@@ -607,11 +617,77 @@ test("115 拒绝提交时清理本次创建的空目录并保留源包", async (
 test("无法查询云端进度时保留可能仍在写入的目录和源包", async () => {
     const batch = startScript("电影.zip", {"": [file("a.mp4"), file("b.mp4")]}, {progressFailed: true});
     await batch.click();
-    assert.match(batch.alerts[0], /原生解压进度查询失败/);
-    assert.match(batch.alerts[0], /已创建的目标目录「电影」/);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已提交，待确认.*原生解压进度查询失败.*已创建的目标目录「电影」/);
     assert.deepEqual(batch.tree(), {"电影": {}});
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
     assert.equal(batch.workerCalls.length, 3);
+});
+
+test("云端进度五分钟未变化后继续等原任务，完成后才提交下一个包", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        extractProgress: [10, 10, 20, 100],
+        elapsedPerPoll: 300001,
+        initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
+        indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
+    });
+    await batch.click();
+    assert.ok(batch.progress.some(html => html.includes("115 进度暂未更新，继续等待")));
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.taskEvents, [["submitted", "pc"], ["finished", "pc"],
+        ["submitted", "second-pc"], ["finished", "second-pc"]]);
+});
+
+for (const [name, entries] of [
+    ["直接解压", [file("电影.mp4")]],
+    ["包名目录", [file("a.mp4"), file("b.mp4")]]
+]) {
+    test(name + "停滞达到等待上限时暂停整批，继续队列沿用已提交任务", async () => {
+        const options = {
+            extractProgress: [0, 0, 100],
+            elapsedPerPoll: 1200001,
+            initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
+            indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
+        };
+        const batch = startScript("电影.zip", {"": entries}, options);
+        await batch.click();
+        assert.match(batch.progress.at(-1), /已提交，待确认.*仍在排队|仍在排队.*已提交，待确认/);
+        assert.deepEqual(batch.alerts, []);
+        assert.deepEqual(batch.taskEvents, [["submitted", "pc"]]);
+        assert.equal(batch.archiveActionLabel(), "继续解压");
+        assert.equal(JSON.parse(batch.storage.get("115-smart-extract:staging:pc")).extractId, "task");
+
+        options.elapsedPerPoll = 0;
+        await batch.clickResumeButton();
+        assert.deepEqual(batch.taskEvents, [["submitted", "pc"], ["finished", "pc"],
+            ["submitted", "second-pc"], ["finished", "second-pc"]]);
+        assert.equal(batch.storage.size, 0);
+    });
+}
+
+test("115 明确拒绝繁忙时等待并重试同一提交，复用单个目标目录", async () => {
+    const batch = startScript("电影.zip", {"": [file("a.mp4"), file("b.mp4")]}, {busyReplies: 2});
+    await batch.click();
+    assert.ok(batch.progress.some(html => html.includes("115 有任务正在解压，等待空闲")));
+    assert.deepEqual(batch.alerts, []);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/files/add")).length, 1);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/files/add_extract_file")).length, 3);
+    assert.deepEqual(batch.tree(), {"电影": {"a.mp4": "file", "b.mp4": "file"}});
+});
+
+test("115 持续繁忙时暂停，点击继续队列从被拒绝的包开始", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        busyReplies: 5,
+        initial: [{n: "下一个.zip", fid: "second", pc: "second-pc", archive: true}],
+        indexByPickCode: {"second-pc": {"": [file("下一个.mp4")]}}
+    });
+    await batch.click();
+    assert.match(batch.progress.at(-1), /解压队列已暂停.*等待 115 空闲/);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.taskEvents, Array.from({length: 5}, () => ["submitted", "pc"]));
+    await batch.clickResumeButton();
+    assert.deepEqual(batch.taskEvents.slice(5), [["submitted", "pc"], ["finished", "pc"],
+        ["submitted", "second-pc"], ["finished", "second-pc"]]);
 });
 
 test("重命名失败时保留已解压的视频和原包", async () => {
