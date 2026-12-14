@@ -107,6 +107,7 @@ function startScript(archiveName, index, options = {}) {
     let pendingExtraction;
     const dialogs = [];
     const notices = [];
+    const openedUrls = [];
     const trashAnchor = new FakeElement("a");
     trashAnchor.title = "打开清理文件工具";
     trashAnchor.className = "btn-open";
@@ -431,7 +432,14 @@ function startScript(archiveName, index, options = {}) {
     vm.runInNewContext(script, {
         document,
         top: {document},
-        window: {top: {document}, alert: value => alerts.push(value), Worker, localStorage, jQuery: $},
+        window: {
+            top: {document},
+            alert: value => alerts.push(value),
+            open: (...args) => openedUrls.push(args),
+            Worker,
+            localStorage,
+            jQuery: $
+        },
         AbortController,
         DOMException,
         DOMParser,
@@ -535,6 +543,13 @@ function startScript(archiveName, index, options = {}) {
         button.dispatch("click", {isTrusted: true, stopPropagation() {}});
     }
 
+    function clickOpenRecycleButton(isTrusted = true) {
+        const button = trashAnchor.parentNode.children.find(child =>
+            child.attributes?.has("data-115-open-trash"));
+        assert.ok(button, "open recycle button mounted");
+        button.dispatch("click", {isTrusted, stopPropagation() {}});
+    }
+
     function submitRecyclePassword(password) {
         const dialog = dialogs.at(-1);
         assert.ok(dialog?.open, "password dialog open");
@@ -548,8 +563,8 @@ function startScript(archiveName, index, options = {}) {
 
     return {calls, alerts, cloud, storage, progress, tree, click, clickArchiveButton, clickBatchButton,
         clickResumeButton, clickPreButton, clickSkipButton, archiveActionLabel, workerCalls, taskEvents,
-        dialogs, notices, clickRecycleButton, submitRecyclePassword, noticeText, settle, batchButtonNode,
-        trashAnchor, queueButton, progressPanel, clickQueueAction};
+        dialogs, notices, openedUrls, clickRecycleButton, clickOpenRecycleButton, submitRecyclePassword, noticeText,
+        settle, batchButtonNode, trashAnchor, queueButton, progressPanel, clickQueueAction};
 }
 
 const successfulCases = [
@@ -1224,12 +1239,24 @@ test("云解压进度查询失败后，继续使用原任务编号等待完成",
     assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
 });
 
-test("批量解压按钮位于清空回收站按钮右侧", () => {
+test("打开回收站按钮位于清空回收站右侧，批量解压按钮位于打开回收站右侧", () => {
     const batch = startScript("电影.zip", {"": [file("电影.mp4")]});
     const controls = batch.trashAnchor.parentNode.children;
     const recycle = controls.find(node => node.getAttribute?.("data-115-clear-trash") !== null);
+    const openRecycle = controls.find(node => node.getAttribute?.("data-115-open-trash") !== null);
     assert.ok(recycle, "清空回收站按钮已挂载");
-    assert.equal(controls[controls.indexOf(recycle) + 1], batch.batchButtonNode());
+    assert.ok(openRecycle, "打开回收站按钮已挂载");
+    assert.equal(openRecycle.textContent, "打开回收站");
+    assert.equal(controls[controls.indexOf(recycle) + 1], openRecycle);
+    assert.equal(controls[controls.indexOf(openRecycle) + 1], batch.batchButtonNode());
+});
+
+test("点击打开回收站在新标签页打开 115 回收站，非可信点击不触发", () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]});
+    batch.clickOpenRecycleButton(false);
+    assert.deepEqual(batch.openedUrls, []);
+    batch.clickOpenRecycleButton(true);
+    assert.deepEqual(batch.openedUrls, [["https://115.com/?tab=rb&mode=wangpan", "_blank", "noopener"]]);
 });
 
 test("首次清空回收站时保存安全密钥到本地，之后单击直接清空", async () => {

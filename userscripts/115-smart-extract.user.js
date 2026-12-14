@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.13.4
-// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空回收站，安全密钥本地保存。
+// @version      2026.12.15.1
+// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空或打开回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=115.com
@@ -1220,13 +1220,16 @@
     const preButton = createtag(unzipbtnPush);
 
     const recycleCleanUrl = "//webapi.115.com/rb/clean";
+    const recycleOpenUrl = "https://115.com/?tab=rb&mode=wangpan";
     const recyclePasswordKey = "115-smart-extract:recycle-password";
     const recyclePasswordPattern = /^[0-9]{6}$/;
     const recycleTrashSelector = "[data-115-clear-trash]";
+    const recycleOpenSelector = "[data-115-open-trash]";
     const recycleUncertain = "暂时无法确认清空结果。请先打开回收站查看，再决定是否重试。";
     let recyclePending = false;
     let recycleDialog;
     let recycleButton;
+    let openRecycleButton;
     let recycleNotice;
     let recycleNoticeTimer;
 
@@ -1344,21 +1347,45 @@
         else showRecyclePasswordDialog(true);
     }
 
+    function handleOpenRecycleClick(event) {
+        event.stopPropagation();
+        if (!event.isTrusted) return;
+        window.open(recycleOpenUrl, "_blank", "noopener");
+    }
+
     function mountRecycleButton() {
         const anchor = Array.from(document.querySelectorAll('[title="打开清理文件工具"], .btn-open'))
             .find(element => element.title === "打开清理文件工具" ||
                 (element.textContent || "").trim() === "清理文件");
-        if (!anchor || document.querySelector(recycleTrashSelector)) return;
-        recycleButton = document.createElement("button");
-        recycleButton.type = "button";
-        recycleButton.className = anchor.className;
-        recycleButton.style.cssText = "margin-inline-start:6px;white-space:nowrap;cursor:pointer;";
-        recycleButton.textContent = "清空回收站";
-        recycleButton.title = "永久删除回收站内的所有文件";
-        recycleButton.setAttribute("data-115-clear-trash", "");
-        recycleButton.disabled = recyclePending;
-        recycleButton.addEventListener("click", handleRecycleClick);
-        anchor.after(recycleButton);
+        if (!anchor) return;
+        if (!document.querySelector(recycleTrashSelector)) {
+            recycleButton = document.createElement("button");
+            recycleButton.type = "button";
+            recycleButton.className = anchor.className;
+            recycleButton.style.cssText = "margin-inline-start:6px;white-space:nowrap;cursor:pointer;";
+            recycleButton.textContent = "清空回收站";
+            recycleButton.title = "永久删除回收站内的所有文件";
+            recycleButton.setAttribute("data-115-clear-trash", "");
+            recycleButton.disabled = recyclePending;
+            recycleButton.addEventListener("click", handleRecycleClick);
+            anchor.after(recycleButton);
+        } else if (!recycleButton?.isConnected) {
+            recycleButton = document.querySelector(recycleTrashSelector);
+        }
+        const openAnchor = recycleButton?.isConnected ? recycleButton : anchor;
+        if (!document.querySelector(recycleOpenSelector)) {
+            openRecycleButton = document.createElement("button");
+            openRecycleButton.type = "button";
+            openRecycleButton.className = anchor.className;
+            openRecycleButton.style.cssText = "margin-inline-start:6px;white-space:nowrap;cursor:pointer;";
+            openRecycleButton.textContent = "打开回收站";
+            openRecycleButton.title = "在新标签页打开 115 回收站";
+            openRecycleButton.setAttribute("data-115-open-trash", "");
+            openRecycleButton.addEventListener("click", handleOpenRecycleClick);
+            openAnchor.after(openRecycleButton);
+        } else if (!openRecycleButton?.isConnected) {
+            openRecycleButton = document.querySelector(recycleOpenSelector);
+        }
     }
 
     function mountControls() {
@@ -1382,8 +1409,9 @@
             if (batchButton.parentNode) batchButton.remove();
             return;
         }
-        // 批量按钮放在「清空回收站」右侧；工具栏不可用时保留右下角浮动入口。
-        const anchor = toolbar && (recycleButton?.isConnected ? recycleButton :
+        // 批量按钮放在「打开回收站」右侧；工具栏不可用时保留右下角浮动入口。
+        const anchor = toolbar && (openRecycleButton?.isConnected ? openRecycleButton :
+            recycleButton?.isConnected ? recycleButton :
             Array.from(document.querySelectorAll('[title="打开清理文件工具"], .btn-open'))
                 .find(element => element.title === "打开清理文件工具" ||
                     (element.textContent || "").trim() === "清理文件"));
