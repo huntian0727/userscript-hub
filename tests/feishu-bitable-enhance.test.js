@@ -143,98 +143,64 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.4.0, removes dangerConfirm, and preserves hub update URLs', () => {
+test('metadata defines v0.5.0, removes column auto-fit and dangerConfirm, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.4.0');
+    assert.equal(meta.version, '0.5.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
     assert.doesNotMatch(source, /\bobserver\.unobserve\b/);
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'dangerConfirm'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'columnAutoFit'), false);
     assert.deepEqual(helpers.FEATURE_LIST.map(f => f.key), [
         'disableMentionNotify',
         'viewGuard',
         'fieldConfigOnlyVisible',
-        'columnAutoFit',
+        'pluginFavorites',
     ]);
-    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field']);
+    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'plugins']);
     for (const item of helpers.FEATURE_LIST) {
         assert.ok(helpers.FEATURE_CATEGORIES.some(c => c.key === item.category), `${item.key} should belong to a tab`);
     }
+    assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'pluginAutoLoad'), true);
     assert.match(source, /fbe-tabs/);
-    assert.match(source, /fbe-beauty-card/);
-    assert.match(source, /仅当前视图生效/);
-    assert.match(source, /对所有视图生效/);
-    assert.match(source, /按照内容调整列宽/);
-    assert.match(source, /按照表头调整列宽/);
+    assert.match(source, /fbe-plugin-card/);
+    assert.match(source, /插件收藏夹/);
+    assert.match(source, /新表自动加载收藏插件/);
+    assert.doesNotMatch(source, /columnAutoFit|applyAutoFitColumns|一键美化视图|按照内容调整列宽|按照表头调整列宽|fbe-beauty-card/);
 });
 
-test('estimateTextWidth and computeColumnWidths handle CJK, ASCII, content and header modes', () => {
-    assert.ok(helpers.estimateTextWidth('姓名') > helpers.estimateTextWidth('ab'));
-    assert.equal(helpers.extractCellDisplayText([{ text: '标签A' }, { name: '标签B' }]), '标签A 标签B');
-
-    const fields = [
-        { id: 'fld1', name: '姓名' },
-        { id: 'fld2', name: '备注' },
-        { id: 'fld3', name: 'ID' },
-    ];
-    const cells = {
-        fld1: ['张三', '欧阳娜娜'],
-        fld2: ['这是一段非常长的备注内容'.repeat(8)],
-        fld3: ['1', '2'],
-    };
-    const byContent = helpers.computeColumnWidths(fields, cells, 'content');
-    const byHeader = helpers.computeColumnWidths(fields, cells, 'header');
-    assert.equal(byContent.length, 3);
-    assert.ok(byContent[0].width > byHeader[0].width);
-    assert.equal(byContent[1].width, 420);
-    assert.ok(byHeader[1].width < byContent[1].width);
-    assert.ok(byHeader.every(item => item.width >= 80 && item.width <= 420));
-    assert.ok(byContent.every(item => item.width >= 80 && item.width <= 420));
-});
-
-test('findWidthBindings and rewriteWidthPayload adapt captured single-column, batch and map payloads', () => {
-    const single = { view_id: 'vewA', field_id: 'fld1', column_width: 120 };
-    const singlePayloads = helpers.rewriteWidthPayload(single, [
-        { fieldId: 'fld1', name: '姓名', width: 180 },
-        { fieldId: 'fld2', name: '备注', width: 260 },
+test('plugin favorites normalize, toggle, and derive table context keys deterministically', () => {
+    const normalized = helpers.normalizePluginFavorites([
+        ' 查找替换 ',
+        { id: 'x', name: '导出 Excel' },
+        { name: '查找替换' },
+        '',
+        null,
     ]);
-    assert.equal(singlePayloads.length, 2);
-    assert.deepEqual(singlePayloads[0], { view_id: 'vewA', field_id: 'fld1', column_width: 180 });
-    assert.deepEqual(singlePayloads[1], { view_id: 'vewA', field_id: 'fld2', column_width: 260 });
-
-    const batch = {
-        view: 'vewA',
-        columns: [
-            { field_id: 'fld1', width: 100 },
-            { field_id: 'fld2', width: 100 },
-        ],
-    };
-    const batchPayloads = helpers.rewriteWidthPayload(batch, [
-        { fieldId: 'fld1', name: '姓名', width: 180 },
-        { fieldId: 'fld2', name: '备注', width: 260 },
-        { fieldId: 'fld3', name: '备注2', width: 120 },
+    assert.deepEqual(normalized, [
+        { id: '查找替换', name: '查找替换' },
+        { id: 'x', name: '导出 Excel' },
     ]);
-    assert.equal(batchPayloads.length, 1);
-    assert.equal(batchPayloads[0].columns[0].width, 180);
-    assert.equal(batchPayloads[0].columns[1].width, 260);
 
-    const mapPayload = { field_widths: { fld1: 100 } };
-    const mapPayloads = helpers.rewriteWidthPayload(mapPayload, [
-        { fieldId: 'fld1', width: 180 },
-        { fieldId: 'fld2', width: 260 },
-    ]);
-    assert.equal(mapPayloads.length, 1);
-    assert.equal(mapPayloads[0].field_widths.fld1, 180);
-    assert.equal(mapPayloads[0].field_widths.fld2, 260);
+    const added = helpers.togglePluginFavorite(normalized, '删除重复记录');
+    assert.equal(added.added, true);
+    assert.deepEqual(added.list.map(f => f.name), ['查找替换', '导出 Excel', '删除重复记录']);
+    const removed = helpers.togglePluginFavorite(added.list, '导出 excel');
+    assert.equal(removed.added, false);
+    assert.equal(removed.favorite.name, '导出 Excel');
+    assert.deepEqual(removed.list.map(f => f.name), ['查找替换', '删除重复记录']);
 
-    const replaced = { view_id: 'vewA', nested: { view: 'vewA' } };
-    helpers.replaceValueDeep(replaced, 'vewA', 'vewB');
-    assert.deepEqual(replaced, { view_id: 'vewB', nested: { view: 'vewB' } });
-    assert.equal(helpers.isColumnWidthKey('minWidth'), false);
-    assert.equal(helpers.isColumnWidthKey('columnWidth'), true);
+    assert.equal(
+        helpers.deriveBitableContextKey('https://x.feishu.cn/base/bascnABC?table=tbl123&view=vew1'),
+        'bascnABC|tbl123'
+    );
+    assert.equal(
+        helpers.deriveBitableContextKey('https://x.feishu.cn/wiki/wikCNxyz?table=tbl999&view=vew2'),
+        'wikCNxyz|tbl999'
+    );
 });
 
 test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {

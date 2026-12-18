@@ -1,19 +1,18 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.4.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、一键美化视图（按内容/表头适配列宽），以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.5.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏夹（常用多维表插件收藏与新表默认自动加载），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
 // @icon         data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==
 // @license      MIT
-// @run-at       document-start
+// @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
-// @grant        unsafeWindow
 // @connect      huntian0727.github.io
 // @updateURL   https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js
 // @downloadURL https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js
@@ -27,11 +26,11 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.4.0';
+        : '0.5.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
-    const WIDTH_SCOPE_KEY = 'fbe_width_scope_v1';
+    const PLUGIN_FAVORITES_KEY = 'fbe_plugin_favorites_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const STYLE_ID = 'fbe-enhance-style';
@@ -40,7 +39,8 @@
         disableMentionNotify: true,
         viewGuard: true,
         fieldConfigOnlyVisible: true,
-        columnAutoFit: true,
+        pluginFavorites: true,
+        pluginAutoLoad: true,
     });
 
     const FEATURE_LIST = [
@@ -63,16 +63,17 @@
             category: 'field',
         },
         {
-            key: 'columnAutoFit',
-            label: '一键美化视图',
-            hint: '按照内容或表头一键适配列宽，支持单视图/全部视图',
-            category: 'view',
+            key: 'pluginFavorites',
+            label: '插件收藏夹',
+            hint: '收藏常用多维表插件，打开新表时自动加载收藏插件',
+            category: 'plugins',
         },
     ];
 
     const FEATURE_CATEGORIES = [
-        { key: 'view', label: '视图美化' },
+        { key: 'view', label: '视图防护' },
         { key: 'field', label: '字段效率' },
+        { key: 'plugins', label: '插件收藏' },
     ];
 
     // =========================================================================
@@ -583,308 +584,60 @@
     }
 
     // -------------------------------------------------------------------------
-    // Column auto-fit helpers (pure functions, directly unit-tested)
+    // Plugin favorites helpers (pure functions, directly unit-tested)
     // -------------------------------------------------------------------------
 
-    const COLUMN_WIDTH_MIN = 80;
-    const COLUMN_WIDTH_MAX = 420;
-    const COLUMN_WIDTH_SAMPLE_LIMIT = 500;
-    const COLUMN_WIDTH_PADDING = 32;
-    const COLUMN_HEADER_EXTRA = 16; // room for type / sort / filter indicator icons
-
-    function estimateTextWidth(text) {
-        let width = 0;
-        for (const ch of String(text ?? '')) {
-            const code = ch.codePointAt(0);
-            if (code === 9) {
-                width += 28;
-            } else if (ch === ' ') {
-                width += 4.5;
-            } else if (
-                (code >= 0x1100 && code <= 0x115f)
-                || (code >= 0x2e80 && code <= 0xa4cf)
-                || (code >= 0xac00 && code <= 0xd7a3)
-                || (code >= 0xf900 && code <= 0xfaff)
-                || (code >= 0xfe30 && code <= 0xfe6f)
-                || (code >= 0xff00 && code <= 0xff60)
-                || (code >= 0xffe0 && code <= 0xffe6)
-                || (code >= 0x20000 && code <= 0x3fffd)
-            ) {
-                width += 14;
-            } else if (/[A-Z0-9]/.test(ch)) {
-                width += 8.4;
-            } else if (/[ilI.,:;!'|]/.test(ch)) {
-                width += 4;
-            } else {
-                width += 7.2;
+    function normalizePluginFavorites(raw) {
+        const result = [];
+        const seen = new Set();
+        const list = Array.isArray(raw) ? raw : [];
+        for (const item of list) {
+            let name = '';
+            let id = '';
+            if (typeof item === 'string') {
+                name = cleanText(item);
+            } else if (item && typeof item === 'object') {
+                name = cleanText(item.name ?? item.pluginName ?? item.title ?? '');
+                id = cleanText(item.id ?? '');
             }
+            if (!name) continue;
+            name = name.slice(0, 80);
+            const key = name.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            result.push({
+                id: (id || name).slice(0, 120),
+                name,
+            });
         }
-        return width;
+        return result;
     }
 
-    function extractCellDisplayText(value, depth = 0) {
-        if (value == null) return '';
-        if (depth > 4) return '';
-        if (typeof value === 'string') return value;
-        if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-        if (Array.isArray(value)) {
-            return value
-                .map(item => extractCellDisplayText(item, depth + 1))
-                .filter(Boolean)
-                .join(' ');
+    function togglePluginFavorite(rawList, pluginName) {
+        const name = cleanText(pluginName).slice(0, 80);
+        const list = normalizePluginFavorites(rawList);
+        if (!name) return { list, added: false, favorite: null };
+        const key = name.toLowerCase();
+        const existingIndex = list.findIndex(item => item.name.toLowerCase() === key);
+        if (existingIndex >= 0) {
+            const [removed] = list.splice(existingIndex, 1);
+            return { list, added: false, favorite: removed };
         }
-        if (typeof value === 'object') {
-            for (const key of ['text', 'name', 'en_name', 'value', 'link', 'title', 'label']) {
-                if (typeof value[key] === 'string' || typeof value[key] === 'number') {
-                    return String(value[key]);
-                }
-            }
-            const parts = [];
-            for (const key of ['text', 'name', 'en_name', 'value', 'link', 'title', 'label']) {
-                if (value[key] && typeof value[key] === 'object') {
-                    const nested = extractCellDisplayText(value[key], depth + 1);
-                    if (nested) parts.push(nested);
-                }
-            }
-            return parts.join(' ');
-        }
-        return '';
+        const favorite = { id: name, name };
+        list.push(favorite);
+        return { list, added: true, favorite };
     }
 
-    function computeColumnWidths(fields, cellTexts = {}, mode = 'content') {
-        return (fields || []).map((field) => {
-            const id = String(field?.id ?? field?.field_id ?? '').trim();
-            const name = cleanText(field?.name ?? field?.field_name ?? id);
-            let widest = estimateTextWidth(name);
-
-            if (mode !== 'header') {
-                const seen = new Set();
-                const sources = [];
-                if (id && cellTexts && Array.isArray(cellTexts[id])) sources.push(cellTexts[id]);
-                if (name && cellTexts && Array.isArray(cellTexts[name])) sources.push(cellTexts[name]);
-                if (id && cellTexts && Array.isArray(cellTexts[`id:${id}`])) sources.push(cellTexts[`id:${id}`]);
-                let count = 0;
-                for (const list of sources) {
-                    for (const raw of list) {
-                        if (count >= COLUMN_WIDTH_SAMPLE_LIMIT) break;
-                        const text = cleanText(raw);
-                        if (!text || seen.has(text)) continue;
-                        seen.add(text);
-                        count += 1;
-                        // For long multi-line text only the widest single line matters
-                        const lineMax = text.split(/\r?\n/).reduce(
-                            (max, line) => Math.max(max, estimateTextWidth(line)),
-                            0
-                        );
-                        if (lineMax > widest) widest = lineMax;
-                    }
-                }
-            }
-
-            const extra = mode === 'header' ? COLUMN_WIDTH_PADDING + COLUMN_HEADER_EXTRA : COLUMN_WIDTH_PADDING;
-            const width = Math.round(Math.min(
-                COLUMN_WIDTH_MAX,
-                Math.max(COLUMN_WIDTH_MIN, widest + extra)
-            ));
-            return { id, name, width };
-        });
-    }
-
-    function isColumnWidthKey(key) {
-        const k = String(key ?? '');
-        if (!/width/i.test(k)) return false;
-        return !/(min|max|font|line|border|stroke|icon|image|img|avatar|button|scroll|window|screen|device|panel|drawer|modal|sidebar|tab|card|container|wrapper|toolbar|header)/i.test(k);
-    }
-
-    function findWidthBindings(payload) {
-        const bindings = [];
-        const visited = new WeakSet();
-        const walk = (node, path, depth) => {
-            if (!node || typeof node !== 'object' || depth > 14) return;
-            if (visited.has(node)) return;
-            visited.add(node);
-            if (Array.isArray(node)) {
-                node.forEach((item, index) => walk(item, `${path}[${index}]`, depth + 1));
-                return;
-            }
-            const keys = Object.keys(node);
-            for (const key of keys) {
-                const val = node[key];
-                if (isColumnWidthKey(key) && val && typeof val === 'object' && !Array.isArray(val)) {
-                    const entries = Object.entries(val);
-                    if (entries.length > 0 && entries.every(([, v]) => typeof v === 'number' && Number.isFinite(v))) {
-                        for (const [entryKey, width] of entries) {
-                            bindings.push({
-                                kind: 'map-entry',
-                                parent: node,
-                                key,
-                                fieldId: entryKey,
-                                width,
-                                path: `${path}.${key}.${entryKey}`,
-                            });
-                        }
-                        continue;
-                    }
-                }
-                if (isColumnWidthKey(key) && typeof val === 'number' && Number.isFinite(val)) {
-                    let fieldId = '';
-                    let fieldKey = '';
-                    for (const [siblingKey, siblingVal] of Object.entries(node)) {
-                        if (siblingKey === key) continue;
-                        if (typeof siblingVal !== 'string' || !siblingVal) continue;
-                        if (/^(field_?id|fieldId|field|id|column_?id|columnId)$/i.test(siblingKey) || /^fld/i.test(siblingVal)) {
-                            fieldId = siblingVal;
-                            fieldKey = siblingKey;
-                            break;
-                        }
-                    }
-                    bindings.push({
-                        kind: 'leaf',
-                        parent: node,
-                        key,
-                        fieldId,
-                        fieldKey,
-                        width: val,
-                        path: `${path}.${key}`,
-                    });
-                } else if (val && typeof val === 'object') {
-                    walk(val, `${path}.${key}`, depth + 1);
-                }
-            }
-        };
-        walk(payload, '$', 0);
-        return bindings;
-    }
-
-    function replaceValueDeep(node, fromValue, toValue, visited = new WeakSet()) {
-        if (!node || typeof node !== 'object' || !fromValue || fromValue === toValue) return;
-        if (visited.has(node)) return;
-        visited.add(node);
-        if (Array.isArray(node)) {
-            for (let i = 0; i < node.length; i += 1) {
-                if (node[i] === fromValue) node[i] = toValue;
-                else if (node[i] && typeof node[i] === 'object') replaceValueDeep(node[i], fromValue, toValue, visited);
-            }
-            return;
+    function deriveBitableContextKey(href) {
+        try {
+            const url = new URL(href || location.href);
+            const match = url.pathname.match(/\/(?:base|wiki|bitable)\/([^/?#]+)/i);
+            const token = match ? match[1] : url.pathname;
+            const table = url.searchParams.get('table') || '';
+            return `${token}|${table}`;
+        } catch {
+            return String(href || '');
         }
-        for (const key of Object.keys(node)) {
-            if (node[key] === fromValue) {
-                node[key] = toValue;
-            } else if (node[key] && typeof node[key] === 'object') {
-                if (key === fromValue) {
-                    node[toValue] = node[key];
-                    delete node[key];
-                    replaceValueDeep(node[toValue], fromValue, toValue, visited);
-                } else {
-                    replaceValueDeep(node[key], fromValue, toValue, visited);
-                }
-            } else if (key === fromValue) {
-                node[toValue] = node[key];
-                delete node[key];
-            }
-        }
-    }
-
-    function resolveWidthTarget(targets, binding) {
-        if (!binding) return null;
-        const fid = String(binding.fieldId || '');
-        if (fid) {
-            const exact = targets.find(t => (t.fieldId && t.fieldId === fid) || (t.name && t.name === fid));
-            if (exact) return exact;
-        }
-        if (binding.fieldKey && typeof binding.parent?.[binding.fieldKey] === 'string') {
-            const name = binding.parent[binding.fieldKey];
-            const byName = targets.find(t => t.name === name || t.fieldId === name);
-            if (byName) return byName;
-        }
-        return null;
-    }
-
-    /**
-     * Rewrite a captured column-width update request payload so that it applies
-     * the computed column widths. Returns an array of payload clones (usually 1,
-     * or one per column when the captured API only updates a single column).
-     */
-    function rewriteWidthPayload(payload, targets) {
-        if (!payload || typeof payload !== 'object' || !Array.isArray(targets) || targets.length === 0) return [];
-        const bindings = findWidthBindings(payload);
-        if (bindings.length === 0) return [];
-
-        const hasMapEntries = bindings.some(b => b.kind === 'map-entry');
-
-        // Batch payload (multiple width fields, or a field-id -> width map)
-        if (bindings.length > 1 || hasMapEntries) {
-            const clone = JSON.parse(JSON.stringify(payload));
-            const clonedBindings = findWidthBindings(clone);
-            let changed = false;
-            const mapTargets = new Map();
-            for (const target of targets) {
-                if (target.fieldId) mapTargets.set(target.fieldId, target);
-                if (target.name) mapTargets.set(target.name, target);
-            }
-            let leafIndex = 0;
-            const leafBindings = clonedBindings.filter(b => b.kind === 'leaf');
-            for (const binding of clonedBindings) {
-                if (binding.kind === 'map-entry') {
-                    if (!binding.parent[binding.key] || typeof binding.parent[binding.key] !== 'object') continue;
-                    const mapObj = binding.parent[binding.key];
-                    // Map already has keys (field ids): update those known to us
-                    for (const key of Object.keys(mapObj)) {
-                        const target = mapTargets.get(key);
-                        if (target) {
-                            mapObj[key] = target.width;
-                            changed = true;
-                        }
-                    }
-                    // If map only carried a single placeholder entry, populate all targets
-                    const existingKeys = Object.keys(mapObj);
-                    if (existingKeys.length <= 1) {
-                        const sole = existingKeys[0];
-                        const matchedSole = sole && mapTargets.get(sole);
-                        if (matchedSole) {
-                            for (const target of targets) {
-                                if (target.fieldId) mapObj[target.fieldId] = target.width;
-                            }
-                            changed = true;
-                        }
-                    }
-                    continue;
-                }
-                let target = resolveWidthTarget(targets, binding);
-                if (!target && leafBindings.length === targets.length) {
-                    target = targets[leafIndex];
-                }
-                if (target) {
-                    binding.parent[binding.key] = target.width;
-                    changed = true;
-                }
-                leafIndex += 1;
-            }
-            return changed ? [clone] : [];
-        }
-
-        // Single-column update payload: clone once per target column
-        const baseBinding = bindings[0];
-        const results = [];
-        for (const target of targets) {
-            const clone = JSON.parse(JSON.stringify(payload));
-            const currentBindings = findWidthBindings(clone);
-            const binding = currentBindings[0];
-            if (!binding) continue;
-            if (binding.fieldId && target.fieldId && binding.fieldId !== target.fieldId) {
-                replaceValueDeep(clone, binding.fieldId, target.fieldId);
-            } else if (binding.fieldId && !target.fieldId && target.name && binding.fieldId !== target.name) {
-                replaceValueDeep(clone, binding.fieldId, target.name);
-            }
-            const applied = findWidthBindings(clone)[0];
-            if (applied) {
-                applied.parent[applied.key] = target.width;
-            } else if (baseBinding) {
-                binding.parent[binding.key] = target.width;
-            }
-            results.push(clone);
-        }
-        return results;
     }
 
     // =========================================================================
@@ -901,13 +654,9 @@
             matchFieldConfigToolbarClick,
             classifyViewSaveClick,
             getCurrentViewKey,
-            estimateTextWidth,
-            extractCellDisplayText,
-            computeColumnWidths,
-            isColumnWidthKey,
-            findWidthBindings,
-            rewriteWidthPayload,
-            replaceValueDeep,
+            normalizePluginFavorites,
+            togglePluginFavorite,
+            deriveBitableContextKey,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
             FEATURE_CATEGORIES,
@@ -943,11 +692,8 @@
         } catch { /* ignore quota errors */ }
     }
 
-    const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-
     let settings = normalizeSettings(readStorage(SETTINGS_KEY, null));
     let launcherPosition = readStorage(POSITION_KEY, null);
-    let widthApplyScope = readStorage(WIDTH_SCOPE_KEY, 'current') === 'all' ? 'all' : 'current';
 
     function updateSettings(patch) {
         settings = normalizeSettings({ ...settings, ...patch });
@@ -956,565 +702,398 @@
     }
 
     // =========================================================================
-    // Network observation for column auto-fit
-    // Captures field metadata / cell text / view ids from page responses, and
-    // learns the real column-width update request shape when the user manually
-    // drags a column border once. No credentials are persisted.
+    // Feature: 插件收藏夹（收藏常用多维表插件，新表默认自动加载）
     // =========================================================================
 
-    const netIntel = {
-        fieldList: [],
-        views: new Map(),
-        cellTexts: new Map(),
-        widthTemplate: null,
-        lastResponseAt: 0,
-    };
-    let replayingWidthUpdate = false;
+    let pluginFavorites = normalizePluginFavorites(readStorage(PLUGIN_FAVORITES_KEY, []));
+    let pluginUIHandles = null;
+    let pluginAutoLoadRunning = false;
+    let lastPluginAutoLoadKey = '';
 
-    function registerCapturedField(id, name) {
-        const fid = String(id ?? '').trim();
-        const fname = cleanText(name);
-        if (!fid && !fname) return null;
-        let field = netIntel.fieldList.find(f =>
-            (fid && f.id === fid) || (fname && f.name === fname)
-        );
-        if (!field) {
-            field = { id: fid, name: fname };
-            netIntel.fieldList.push(field);
-        } else {
-            if (fid && !field.id) field.id = fid;
-            if (fname && !field.name) field.name = fname;
-        }
-        return field;
+    function savePluginFavorites(nextList) {
+        pluginFavorites = normalizePluginFavorites(nextList);
+        writeStorage(PLUGIN_FAVORITES_KEY, pluginFavorites);
+        pluginUIHandles?.render?.();
+        updateInjectedPluginStars();
     }
 
-    function resolveCapturedField(key) {
-        const raw = String(key ?? '').trim();
-        if (!raw) return null;
-        return netIntel.fieldList.find(f => f.id === raw || f.name === raw) || null;
+    function waitMs(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
     }
 
-    function pushCellText(fieldKey, text) {
-        const key = String(fieldKey ?? '').trim();
-        const value = cleanText(text);
-        if (!key || !value) return;
-        const clipped = value.length > 120 ? value.slice(0, 120) : value;
-        let list = netIntel.cellTexts.get(key);
-        if (!list) {
-            list = [];
-            netIntel.cellTexts.set(key, list);
-        }
-        if (list.length < 800 && !list.includes(clipped)) {
-            list.push(clipped);
-        }
+    function isFbeUiElement(el) {
+        if (!el || el.nodeType !== 1) return false;
+        return Boolean(el.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) || el.hasAttribute?.('data-fbe-ui');
     }
 
-    function ingestRecordMap(mapObj) {
-        if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return;
-        for (const [key, value] of Object.entries(mapObj)) {
-            if (/^(record_id|recordId|id|fields|rev|version|row_id|rowId|index|parent_id|created_time|last_modified_time)$/i.test(key)) continue;
-            const text = extractCellDisplayText(value);
-            if (!text || !text.trim()) continue;
-            const field = resolveCapturedField(key);
-            pushCellText(field?.id || field?.name || key, text);
+    function findPluginPanelRoots() {
+        if (!document.body) return [];
+        const roots = new Set();
+        const explicitSelectors = [
+            '[class*="plugin"]', '[class*="Plugin"]',
+            '[class*="extension"]', '[class*="Extension"]',
+            '[data-testid*="plugin"]', '[data-testid*="extension"]',
+        ];
+        for (const el of document.querySelectorAll(explicitSelectors.join(','))) {
+            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+            const text = cleanText(el.textContent);
+            if (text.length < 4 || text.length > 30000) continue;
+            roots.add(el);
         }
-    }
 
-    function collectFieldsFromPayload(payload) {
-        const stack = [{ node: payload, depth: 0 }];
-        const seen = new WeakSet();
-        let guard = 0;
-        while (stack.length && guard < 200000) {
-            guard += 1;
-            const { node, depth } = stack.pop();
-            if (!node || typeof node !== 'object' || depth > 16) continue;
-            if (seen.has(node)) continue;
-            seen.add(node);
-            if (Array.isArray(node)) {
-                for (const item of node) {
-                    if (item && typeof item === 'object') stack.push({ node: item, depth: depth + 1 });
+        // Text-anchor detection for obfuscated class names: climb from visible plugin headings
+        const anchors = document.querySelectorAll('button, [role="button"], [class*="title"], [class*="Title"], span, div');
+        let scanned = 0;
+        for (const el of anchors) {
+            scanned += 1;
+            if (scanned > 6000) break;
+            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+            const directText = cleanText(Array.from(el.childNodes || []).filter(n => n.nodeType === 3).map(n => n.textContent).join(' '));
+            const text = directText || cleanText(el.textContent);
+            if (text.length > 24) continue;
+            if (!/(探索插件市场|插件市场|为你推荐|多维表格插件|添加插件|使用插件|查找插件)/.test(text)) continue;
+            let cur = el;
+            for (let depth = 0; cur && cur !== document.body && depth < 6; depth += 1) {
+                cur = cur.parentElement;
+                if (!cur || cur === document.body || isFbeUiElement(cur)) break;
+                const rect = cur.getBoundingClientRect?.();
+                if (rect && rect.width >= 140 && rect.height >= 100) {
+                    const rootText = cleanText(cur.textContent);
+                    if (rootText.length >= 4 && rootText.length <= 30000) roots.add(cur);
                 }
-                continue;
-            }
-            const id = node.field_id ?? node.fieldId ?? (typeof node.id === 'string' && /^fld/i.test(node.id) ? node.id : '');
-            const name = node.field_name ?? node.fieldName ?? (id ? (node.name ?? node.title ?? node.field_title) : '');
-            if (id && typeof name === 'string' && name.trim()) {
-                registerCapturedField(id, name);
-            } else if (typeof node.field_name === 'string' && node.field_name.trim() && typeof node.field_id === 'string') {
-                registerCapturedField(node.field_id, node.field_name);
-            }
-            if (typeof id === 'string' && /^fld/i.test(id) && !name) {
-                const fallbackName = node.name ?? node.title ?? '';
-                if (typeof fallbackName === 'string' && fallbackName.trim()) registerCapturedField(id, fallbackName);
-            }
-            const viewId = node.view_id ?? (typeof node.id === 'string' && /^vew/i.test(node.id) ? node.id : '');
-            if (typeof viewId === 'string' && /^vew/i.test(viewId)) {
-                const viewName = node.view_name ?? node.viewName ?? node.name ?? node.title ?? '';
-                netIntel.views.set(viewId, typeof viewName === 'string' ? cleanText(viewName) : '');
-            }
-            for (const value of Object.values(node)) {
-                if (value && typeof value === 'object') stack.push({ node: value, depth: depth + 1 });
             }
         }
+
+        // Generic side panel fallback (only when it talks about plugins)
+        for (const el of document.querySelectorAll('[role="dialog"], [class*="drawer"], [class*="Drawer"], [class*="sidebar"], [class*="Sidebar"], [class*="panel"], [class*="Panel"]')) {
+            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+            const text = cleanText(el.textContent);
+            if (text.length > 30000) continue;
+            if (/(插件市场|探索插件市场|为你推荐|使用插件|已添加插件|添加插件)/.test(text)) roots.add(el);
+        }
+
+        return Array.from(roots);
     }
 
-    function collectRecordsFromPayload(payload) {
-        const stack = [{ node: payload, depth: 0 }];
-        const seen = new WeakSet();
-        let guard = 0;
-        while (stack.length && guard < 200000) {
-            guard += 1;
-            const { node, depth } = stack.pop();
-            if (!node || typeof node !== 'object' || depth > 16) continue;
-            if (seen.has(node)) continue;
-            seen.add(node);
-            if (Array.isArray(node)) {
-                for (const item of node) {
-                    if (item && typeof item === 'object') stack.push({ node: item, depth: depth + 1 });
-                }
-                continue;
-            }
+    function findPluginActionLabel(el) {
+        if (!el || el.nodeType !== 1) return '';
+        const text = cleanText(el.textContent);
+        if (/^(使用|立即使用|添加|打开|安装|启用|已添加|已安装|Use|Add|Open|Install)$/i.test(text)) return text;
+        const aria = cleanText(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '');
+        if (/^(使用|立即使用|添加|打开|安装|启用|Use|Add|Open|Install)$/i.test(aria)) return aria;
+        return '';
+    }
 
-            // Matrix shape: { field_id_list/fields: [...], data/rows: [[...], ...] }
-            const fieldKeys = Array.isArray(node.field_id_list)
-                ? node.field_id_list
-                : (Array.isArray(node.field_ids) ? node.field_ids
-                    : (Array.isArray(node.fields) && node.fields.every(f => typeof f === 'string') ? node.fields : null));
-            const matrix = Array.isArray(node.data) ? node.data
-                : (Array.isArray(node.rows) ? node.rows
-                    : (Array.isArray(node.records) && node.records.every(r => Array.isArray(r)) ? node.records : null));
-            if (fieldKeys && matrix && fieldKeys.length > 0 && matrix.length > 0 && Array.isArray(matrix[0])) {
-                for (const row of matrix) {
-                    if (!Array.isArray(row)) continue;
-                    for (let i = 0; i < fieldKeys.length && i < row.length; i += 1) {
-                        const text = extractCellDisplayText(row[i]);
-                        if (!text) continue;
-                        const field = resolveCapturedField(fieldKeys[i]);
-                        pushCellText(field?.id || field?.name || fieldKeys[i], text);
-                    }
-                }
-            }
-
-            // Standard record object: { record_id, fields: { ... } }
-            if (node.fields && typeof node.fields === 'object' && !Array.isArray(node.fields)) {
-                const looksLikeRecord = typeof node.record_id === 'string'
-                    || typeof node.recordId === 'string'
-                    || /^rec/i.test(String(node.id ?? ''));
-                if (looksLikeRecord) {
-                    ingestRecordMap(node.fields);
-                } else {
-                    // Could still be a bare field map keyed by field name/id
-                    const keys = Object.keys(node.fields);
-                    const known = keys.filter(k => resolveCapturedField(k) || /^fld/i.test(k));
-                    if (known.length > 0 && known.length >= Math.min(1, keys.length)) ingestRecordMap(node.fields);
-                }
-            }
-
-            // Loose record object keyed directly by field ids/names
-            const idStr = String(node.record_id ?? node.recordId ?? node.id ?? '');
-            if (/^rec/i.test(idStr)) {
-                const flat = {};
-                for (const [key, value] of Object.entries(node)) {
-                    if (/^(record_id|recordId|id|rev|version|row_id|rowId|fields|created_time|last_modified_time)$/i.test(key)) continue;
-                    flat[key] = value;
-                }
-                if (Object.keys(flat).length > 0) ingestRecordMap(flat);
-            }
-
-            for (const value of Object.values(node)) {
-                if (value && typeof value === 'object') stack.push({ node: value, depth: depth + 1 });
+    function extractPluginNameFromCard(card, actionEl) {
+        if (!card) return '';
+        const isAction = (el) => el === actionEl || actionEl?.contains?.(el) || Boolean(findPluginActionLabel(el));
+        const titleSelectors = [
+            '[class*="name"]', '[class*="Name"]', '[class*="title"]', '[class*="Title"]',
+            '[class*="label"]', '[class*="Label"]', 'h3', 'h4', 'h5', 'strong',
+        ];
+        for (const selector of titleSelectors) {
+            for (const el of card.querySelectorAll(selector)) {
+                if (isAction(el) || isFbeUiElement(el) || el.querySelector?.('button, [role="button"]')) continue;
+                let text = cleanText(el.textContent);
+                if (text.length < 2 || text.length > 40) continue;
+                text = text.replace(/\s*(使用|立即使用|添加|打开|安装|已添加|已安装|Use|Add|Open)$/i, '').trim();
+                if (text.length >= 2) return text.slice(0, 80);
             }
         }
-    }
-
-    function detectViewIdInData(url, payload) {
-        try {
-            const parsed = new URL(url, location.href);
-            const view = parsed.searchParams.get('view') || parsed.searchParams.get('view_id') || parsed.searchParams.get('viewId');
-            if (view && /^vew/i.test(view)) return view;
-        } catch { /* ignore */ }
-        if (payload && typeof payload === 'object') {
-            const stack = [payload];
-            const seen = new WeakSet();
-            let guard = 0;
-            while (stack.length && guard < 50000) {
-                guard += 1;
-                const node = stack.pop();
-                if (!node || typeof node !== 'object' || seen.has(node)) continue;
-                seen.add(node);
-                for (const value of Object.values(node)) {
-                    if (typeof value === 'string' && /^vew[A-Za-z0-9_-]{3,}$/.test(value)) return value;
-                    if (value && typeof value === 'object') stack.push(value);
-                }
-            }
+        // Leaf text fallback: first short leaf text is usually the plugin title
+        const leaves = card.querySelectorAll('span, div, p, a, button');
+        for (const el of leaves) {
+            if (isAction(el) || isFbeUiElement(el)) continue;
+            if (Array.from(el.children || []).some(child => cleanText(child.textContent))) continue;
+            let text = cleanText(el.textContent);
+            if (text.length < 2 || text.length > 28) continue;
+            if (/^(官方|免费|推荐|热门|新品|已添加|已安装|使用|添加|打开|查看详情|插件市场|探索插件市场)$/i.test(text)) continue;
+            text = text.replace(/\s*(使用|立即使用|添加|打开|安装|已添加|已安装)$/i, '').trim();
+            if (text.length >= 2) return text.slice(0, 80);
         }
         return '';
     }
 
-    function sanitizeRequestHeaders(headers) {
-        const safe = {};
-        if (!headers) return safe;
-        for (const [key, value] of Object.entries(headers)) {
-            if (!key) continue;
-            if (/^(content-length|host|cookie|connection|accept-encoding|origin|referer|user-agent)$/i.test(key)) continue;
-            if (/^(sec-|proxy-|:)/i.test(key)) continue;
-            if (value == null) continue;
-            safe[key] = String(value);
+    function countPluginActionsIn(container) {
+        if (!container?.querySelectorAll) return 0;
+        let count = 0;
+        for (const el of container.querySelectorAll('button, [role="button"], a')) {
+            if (findPluginActionLabel(el)) count += 1;
         }
-        return safe;
+        return count;
     }
 
-    function isJsonLikeBody(body) {
-        if (typeof body !== 'string') return false;
-        const trimmed = body.trim();
-        return trimmed.startsWith('{') || trimmed.startsWith('[');
+    function findPluginCardAncestor(el) {
+        let cur = el;
+        let card = null;
+        for (let depth = 0; cur && cur !== document.body && depth < 7; depth += 1) {
+            const parent = cur.parentElement;
+            if (!parent || parent === document.body) break;
+            const text = cleanText(parent.textContent);
+            if (text.length > 180) break;
+            // Do not cross into a list container that holds multiple plugin actions
+            if (parent !== el && countPluginActionsIn(parent) > 1) break;
+            if (text.length >= 4) card = parent;
+            cur = parent;
+        }
+        return card || el;
     }
 
-    function parseJsonBody(body) {
-        if (!isJsonLikeBody(body)) return null;
-        if (body.length > 2_000_000) return null;
-        try {
-            return JSON.parse(body);
-        } catch {
-            return null;
+    function createPluginStarButton(pluginName) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fbe-plugin-star';
+        btn.setAttribute('data-fbe-ui', '1');
+        btn.dataset.pluginName = pluginName;
+        btn.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const result = togglePluginFavorite(pluginFavorites, pluginName);
+            savePluginFavorites(result.list);
+            pluginUIHandles?.setStatus?.(
+                result.added
+                    ? `已收藏插件「${result.favorite.name}」`
+                    : `已取消收藏插件「${result.favorite.name}」`
+            );
+        });
+        updatePluginStarButtonState(btn, pluginName);
+        return btn;
+    }
+
+    function isFavoritePluginName(name) {
+        const key = cleanText(name).toLowerCase();
+        return Boolean(key) && pluginFavorites.some(item => item.name.toLowerCase() === key);
+    }
+
+    function updatePluginStarButtonState(btn, pluginName) {
+        if (!btn) return;
+        const active = isFavoritePluginName(pluginName);
+        btn.classList.toggle('is-favorite', active);
+        btn.setAttribute('aria-pressed', String(active));
+        btn.title = active ? '取消收藏此插件' : '收藏此插件';
+        btn.textContent = active ? '★ 已收藏' : '☆ 收藏';
+    }
+
+    function updateInjectedPluginStars() {
+        for (const btn of document.querySelectorAll('.fbe-plugin-star')) {
+            updatePluginStarButtonState(btn, btn.dataset.pluginName || '');
         }
     }
 
-    function captureWidthUpdateCandidate(method, url, headers, body) {
-        if (replayingWidthUpdate) return;
-        const upperMethod = String(method || 'GET').toUpperCase();
-        if (upperMethod === 'GET' || upperMethod === 'HEAD' || upperMethod === 'OPTIONS') return;
-        const parsed = parseJsonBody(typeof body === 'string' ? body : '');
-        if (!parsed) return;
-        const bindings = findWidthBindings(parsed);
-        if (bindings.length === 0) return;
-        netIntel.widthTemplate = {
-            method: upperMethod,
-            url: (() => {
-                try { return new URL(url, location.href).href; } catch { return String(url); }
-            })(),
-            headers: sanitizeRequestHeaders(headers),
-            jsonBody: parsed,
-            viewId: detectViewIdInData(url, parsed),
-            capturedAt: Date.now(),
+    function scanAndInjectPluginStars() {
+        if (!settings.pluginFavorites || !document.body) return;
+        const roots = findPluginPanelRoots();
+        if (roots.length === 0) return;
+        const processedCards = new Set();
+        for (const root of roots) {
+            const actionEls = root.querySelectorAll('button, [role="button"], a, span, div');
+            let checked = 0;
+            for (const el of actionEls) {
+                checked += 1;
+                if (checked > 8000) break;
+                if (isFbeUiElement(el) || el.closest?.('.fbe-plugin-star')) continue;
+                const actionLabel = findPluginActionLabel(el);
+                if (!actionLabel) continue;
+                if (el.querySelector?.('button, [role="button"]')) continue;
+                const card = findPluginCardAncestor(el);
+                if (!card || processedCards.has(card)) continue;
+                processedCards.add(card);
+                if (card.querySelector?.('.fbe-plugin-star')) continue;
+                const pluginName = extractPluginNameFromCard(card, el);
+                if (!pluginName) continue;
+                const star = createPluginStarButton(pluginName);
+                const parent = el.parentElement;
+                if (parent && parent !== card) {
+                    const wrapper = document.createElement('span');
+                    wrapper.className = 'fbe-plugin-star-wrap';
+                    wrapper.setAttribute('data-fbe-ui', '1');
+                    wrapper.append(star);
+                    parent.insertBefore(wrapper, el);
+                } else if (parent) {
+                    parent.insertBefore(star, el);
+                } else {
+                    card.append(star);
+                }
+            }
+        }
+    }
+
+    let pluginStarScanScheduled = false;
+    function schedulePluginStarScan() {
+        if (!settings.pluginFavorites || pluginStarScanScheduled) return;
+        pluginStarScanScheduled = true;
+        requestAnimationFrame(() => {
+            pluginStarScanScheduled = false;
+            scanAndInjectPluginStars();
+        });
+    }
+
+    function findPluginPanelTrigger() {
+        const candidates = [];
+        for (const el of document.querySelectorAll('button, [role="button"], a, [aria-label*="插件"], [title*="插件"], [data-testid*="plugin"], [data-testid*="extension"], [class*="plugin"], [class*="Plugin"]')) {
+            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+            if (el.closest?.('[class*="plugin-panel"], [class*="pluginPanel"], [class*="plugin-market"], [class*="pluginMarket"]')) continue;
+            const label = cleanText(
+                el.getAttribute?.('aria-label')
+                || el.getAttribute?.('title')
+                || el.textContent
+                || ''
+            );
+            if (!label || label.length > 24 || !/插件/.test(label)) continue;
+            const rect = el.getBoundingClientRect?.() || { top: 0, left: 0, width: 0, height: 0 };
+            if (rect.top > 300) continue;
+            let score = Math.max(0, 260 - rect.top);
+            if (/^(多维表格)?插件(市场|中心)?$/i.test(label)) score += 120;
+            if (/插件/.test(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '')) score += 40;
+            if (rect.left > window.innerWidth * 0.55) score += 60;
+            candidates.push({ el, score });
+        }
+        candidates.sort((a, b) => b.score - a.score);
+        return candidates[0]?.el || null;
+    }
+
+    function findPluginEntryByName(pluginName) {
+        const target = cleanText(pluginName).toLowerCase();
+        if (!target) return null;
+        const roots = findPluginPanelRoots();
+        if (roots.length === 0) return null;
+        let matchedEl = null;
+        let prefixCandidate = null;
+        for (const root of roots) {
+            const nodes = root.querySelectorAll('button, [role="button"], a, span, div, p, h3, h4, h5');
+            let checked = 0;
+            for (const el of nodes) {
+                checked += 1;
+                if (checked > 12000) break;
+                if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+                const text = cleanText(el.textContent);
+                if (!text || text.length > 80) continue;
+                const normalized = text.replace(/\s*(使用|立即使用|添加|打开|安装|已添加|已安装|Use|Add|Open|Install)$/i, '').trim().toLowerCase();
+                if (normalized === target) {
+                    matchedEl = el;
+                    break;
+                }
+                if (!prefixCandidate && normalized.startsWith(target) && normalized.length <= target.length + 8) {
+                    prefixCandidate = el;
+                }
+            }
+            if (matchedEl) break;
+        }
+        if (!matchedEl) matchedEl = prefixCandidate;
+        if (!matchedEl) return null;
+
+        // Descend to the innermost element carrying the same text
+        let leaf = matchedEl;
+        for (const child of matchedEl.querySelectorAll('*')) {
+            if (isFbeUiElement(child)) continue;
+            if (cleanText(child.textContent).toLowerCase() === target) leaf = child;
+        }
+        const card = findPluginCardAncestor(leaf);
+        let clickable = null;
+        for (const el of card.querySelectorAll('button, [role="button"], a, span, div')) {
+            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+            if (el.querySelector?.('button, [role="button"]')) continue;
+            if (findPluginActionLabel(el)) {
+                clickable = el;
+                break;
+            }
+        }
+        if (!clickable) {
+            clickable = leaf.closest?.('button, [role="button"], a') || leaf;
+        }
+        return { clickable, card, leaf };
+    }
+
+    async function loadFavoritePlugin(favorite, options = {}) {
+        const name = cleanText(favorite?.name);
+        if (!name) return false;
+        const openPanel = async () => {
+            const trigger = findPluginPanelTrigger();
+            if (trigger) {
+                try { trigger.click(); } catch { /* ignore */ }
+                await waitMs(options.openDelay ?? 650);
+            }
         };
-        if (pendingWidthFit && Date.now() < pendingWidthFit.expiresAt) {
-            const pending = pendingWidthFit;
-            pendingWidthFit = null;
-            setTimeout(() => {
-                applyAutoFitColumns(pending.mode, pending.ui);
-            }, 350);
+
+        let entry = findPluginEntryByName(name);
+        if (!entry) {
+            await openPanel();
+            entry = findPluginEntryByName(name);
         }
-    }
-
-    function ingestNetworkResponse(url, text) {
-        if (!text || typeof text !== 'string' || text.length > 8_000_000) return;
-        const trimmed = text.trim();
-        if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return;
-        let json;
-        try { json = JSON.parse(trimmed); } catch { return; }
+        if (!entry) {
+            // Some sidebars require clicking the trigger again to return to the plugin list
+            await openPanel();
+            entry = findPluginEntryByName(name);
+        }
+        if (!entry) return false;
         try {
-            collectFieldsFromPayload(json);
-            collectRecordsFromPayload(json);
-            netIntel.lastResponseAt = Date.now();
-        } catch { /* keep page unaffected */ }
-    }
-
-    function installNetworkHooks() {
-        if (!pageWindow || pageWindow.__fbeNetworkHooksInstalled) return;
-        try {
-            Object.defineProperty(pageWindow, '__fbeNetworkHooksInstalled', {
-                value: true,
-                configurable: true,
-                enumerable: false,
-            });
+            entry.clickable.click();
         } catch {
-            pageWindow.__fbeNetworkHooksInstalled = true;
+            return false;
         }
-
-        // Hook fetch
-        try {
-            const originalFetch = pageWindow.fetch;
-            if (typeof originalFetch === 'function') {
-                pageWindow.fetch = function patchedFetch(input, init) {
-                    let url = '';
-                    let method = 'GET';
-                    let body = null;
-                    let headers = {};
-                    try {
-                        if (typeof input === 'string' || input instanceof pageWindow.URL) {
-                            url = String(input);
-                        } else if (input && typeof input === 'object') {
-                            url = String(input.url || '');
-                            method = input.method || method;
-                            if (input.headers) {
-                                if (typeof input.headers.forEach === 'function') {
-                                    input.headers.forEach((v, k) => { headers[k] = v; });
-                                } else {
-                                    Object.assign(headers, input.headers);
-                                }
-                            }
-                        }
-                        if (init && typeof init === 'object') {
-                            if (init.method) method = init.method;
-                            if (init.body != null) body = typeof init.body === 'string' ? init.body : null;
-                            if (init.headers) {
-                                if (typeof init.headers.forEach === 'function') {
-                                    init.headers.forEach((v, k) => { headers[k] = v; });
-                                } else {
-                                    Object.assign(headers, init.headers);
-                                }
-                            }
-                        }
-                    } catch { /* ignore */ }
-
-                    const promise = originalFetch.apply(this, arguments);
-                    try {
-                        if (promise && typeof promise.then === 'function') {
-                            promise.then((response) => {
-                                try {
-                                    if (!response || !response.ok) return;
-                                    if (!replayingWidthUpdate) {
-                                        captureWidthUpdateCandidate(method, url, headers, body);
-                                    }
-                                    const contentType = response.headers?.get?.('content-type') || '';
-                                    const contentLength = Number(response.headers?.get?.('content-length') || 0);
-                                    if (contentLength && contentLength > 8_000_000) return;
-                                    if (contentType && !/json|text\/plain/i.test(contentType)) return;
-                                    response.clone().text().then((text) => {
-                                        ingestNetworkResponse(url, text);
-                                    }).catch(() => {});
-                                } catch { /* ignore */ }
-                            }).catch(() => {});
-                        }
-                    } catch { /* ignore */ }
-                    return promise;
-                };
-            }
-        } catch { /* ignore */ }
-
-        // Hook XMLHttpRequest
-        try {
-            const XHR = pageWindow.XMLHttpRequest;
-            if (XHR && XHR.prototype && !XHR.prototype.__fbePatched) {
-                const metaMap = new WeakMap();
-                const originalOpen = XHR.prototype.open;
-                const originalSend = XHR.prototype.send;
-                const originalSetHeader = XHR.prototype.setRequestHeader;
-                XHR.prototype.open = function patchedOpen(method, url) {
-                    metaMap.set(this, {
-                        method: String(method || 'GET'),
-                        url: String(url || ''),
-                        headers: {},
-                        body: null,
-                    });
-                    return originalOpen.apply(this, arguments);
-                };
-                XHR.prototype.setRequestHeader = function patchedSetHeader(name, value) {
-                    const meta = metaMap.get(this);
-                    if (meta && name) meta.headers[name] = value;
-                    return originalSetHeader.apply(this, arguments);
-                };
-                XHR.prototype.send = function patchedSend(body) {
-                    const meta = metaMap.get(this);
-                    if (meta) meta.body = typeof body === 'string' ? body : null;
-                    try {
-                        this.addEventListener('load', () => {
-                            try {
-                                if (replayingWidthUpdate) return;
-                                const status = Number(this.status || 0);
-                                if (status >= 200 && status < 400) {
-                                    if (meta) captureWidthUpdateCandidate(meta.method, meta.url, meta.headers, meta.body);
-                                    let text = '';
-                                    if (this.responseType === '' || this.responseType === 'text') {
-                                        text = this.responseText || '';
-                                    } else if (this.responseType === 'json') {
-                                        try { text = JSON.stringify(this.response); } catch { text = ''; }
-                                    }
-                                    if (text && meta) ingestNetworkResponse(meta.url, text);
-                                }
-                            } catch { /* ignore */ }
-                        });
-                    } catch { /* ignore */ }
-                    return originalSend.apply(this, arguments);
-                };
-                try { XHR.prototype.__fbePatched = true; } catch { /* ignore */ }
-            }
-        } catch { /* ignore */ }
+        await waitMs(options.clickDelay ?? 500);
+        return true;
     }
 
-    function getCurrentViewIdFromUrl() {
-        try {
-            const url = new URL(location.href);
-            const view = url.searchParams.get('view') || url.searchParams.get('view_id') || '';
-            return /^vew/i.test(view) ? view : '';
-        } catch {
-            return '';
+    async function runPluginAutoLoad(options = {}) {
+        if (!settings.pluginFavorites) return;
+        if (pluginAutoLoadRunning) return;
+        if (pluginFavorites.length === 0) {
+            if (options.manual) pluginUIHandles?.setStatus?.('收藏夹为空，请先添加常用插件');
+            return;
         }
-    }
+        const tableContainer = await waitForSelector(document.documentElement, '#bitable-container, #bitable', 8000, 200);
+        if (!tableContainer && !options.manual) return;
 
-    function collectFieldsFromConfigPanels() {
-        const fields = [];
+        pluginAutoLoadRunning = true;
+        pluginUIHandles?.render?.();
+        const favorites = pluginFavorites.slice();
+        const total = favorites.length;
+        pluginUIHandles?.setStatus?.(
+            options.manual ? `正在打开 ${total} 个收藏插件…` : `正在为新表自动加载 ${total} 个收藏插件…`
+        );
+        let loaded = 0;
+        const missing = [];
         try {
-            for (const panel of findFieldConfigPanels(document)) {
-                for (const row of findFieldConfigRows(panel)) {
-                    const labelHost = row.querySelector?.('[class*="name"], [class*="title"], [class*="label"], [class*="text"]') || row;
-                    let text = cleanText(labelHost.textContent || '');
-                    if (!text) continue;
-                    text = text
-                        .replace(/(显示|隐藏|冻结|取消冻结|删除|复制|编辑|更多|字段|列)+$/g, '')
-                        .replace(/\s+/g, ' ')
-                        .trim();
-                    if (!text) continue;
-                    fields.push({ id: '', name: text.slice(0, 80) });
+            if (options.manual) {
+                // When triggered manually, always attempt opening the plugin panel list first
+                const trigger = findPluginPanelTrigger();
+                if (trigger) {
+                    try { trigger.click(); } catch { /* ignore */ }
+                    await waitMs(650);
                 }
             }
-        } catch { /* ignore */ }
-        return fields;
-    }
-
-    function getFieldsForAutoFit() {
-        const captured = netIntel.fieldList.filter(f => f.name || f.id);
-        if (captured.length > 0) return captured;
-        const fromPanels = collectFieldsFromConfigPanels();
-        for (const field of fromPanels) {
-            registerCapturedField(field.id, field.name);
-        }
-        return netIntel.fieldList.filter(f => f.name || f.id);
-    }
-
-    function buildWidthUpdateRequests(template, computedWidths, viewIds) {
-        if (!template || !template.jsonBody) return [];
-        const targets = computedWidths.map(item => ({
-            fieldId: item.id || '',
-            name: item.name || '',
-            width: item.width,
-        }));
-        const requests = [];
-        for (const viewId of viewIds) {
-            const payload = JSON.parse(JSON.stringify(template.jsonBody));
-            if (template.viewId && viewId && template.viewId !== viewId) {
-                replaceValueDeep(payload, template.viewId, viewId);
-            }
-            const payloads = rewriteWidthPayload(payload, targets);
-            for (const bodyPayload of payloads) {
-                let url = template.url;
-                if (template.viewId && viewId && template.viewId !== viewId) {
-                    url = url.split(template.viewId).join(viewId);
-                }
-                requests.push({
-                    method: template.method,
-                    url,
-                    headers: template.headers,
-                    body: JSON.stringify(bodyPayload),
+            for (const favorite of favorites) {
+                const ok = await loadFavoritePlugin(favorite, {
+                    openDelay: options.manual ? 500 : 650,
+                    clickDelay: options.manual ? 420 : 500,
                 });
-            }
-        }
-        return requests;
-    }
-
-    async function replayWidthRequest(request) {
-        const fetchFn = pageWindow.fetch || window.fetch;
-        if (typeof fetchFn !== 'function') throw new Error('页面不支持 fetch');
-        let url = request.url;
-        try { url = new URL(request.url, location.href).href; } catch { /* keep relative */ }
-        const init = {
-            method: request.method || 'POST',
-            headers: { ...(request.headers || {}) },
-            credentials: 'include',
-            body: request.body,
-        };
-        const response = await fetchFn.call(pageWindow, url, init);
-        if (response && response.ok === false) {
-            throw new Error(`HTTP ${response.status}`);
-        }
-        return response;
-    }
-
-    let widthFitRunning = false;
-    let pendingWidthFit = null;
-    async function applyAutoFitColumns(mode, ui = {}) {
-        if (widthFitRunning) return;
-        const setCardStatus = typeof ui.setStatus === 'function' ? ui.setStatus : () => {};
-        const setBusy = typeof ui.setBusy === 'function' ? ui.setBusy : () => {};
-
-        const fields = getFieldsForAutoFit();
-        if (fields.length === 0) {
-            setCardStatus('未获取到字段信息');
-            showModalDialog({
-                title: '未获取到字段信息',
-                body: '请确认当前位于表格视图并已加载数据后重试；也可以先打开一次「字段配置」面板，脚本会从面板中读取字段列表。',
-                buttons: [{ label: '知道了', variant: 'primary', autoFocus: true }],
-            });
-            return;
-        }
-
-        if (!netIntel.widthTemplate) {
-            pendingWidthFit = {
-                mode,
-                ui,
-                expiresAt: Date.now() + 120000,
-            };
-            setCardStatus('等待学习列宽接口：请手动拖动任意一列宽度一次，随后会自动继续');
-            showModalDialog({
-                title: '首次使用需要学习一次列宽接口',
-                body: '飞书多维表格的列宽没有公开接口，脚本需要先记录一次当前版本的列宽更新请求。请关闭此提示后，在表格中手动拖动任意一列的分隔线调整宽度一次（只需一次），脚本会在 2 分钟内自动继续完成本次「' + (mode === 'header' ? '按照表头调整列宽' : '按照内容调整列宽') + '」。学习结果仅在当前页面会话内有效。',
-                buttons: [{ label: '知道了', variant: 'primary', autoFocus: true }],
-            });
-            return;
-        }
-
-        const cellTexts = {};
-        for (const [key, list] of netIntel.cellTexts.entries()) {
-            cellTexts[key] = list;
-        }
-        const computed = computeColumnWidths(fields, cellTexts, mode);
-        const currentViewId = getCurrentViewIdFromUrl() || netIntel.widthTemplate.viewId || '';
-        let viewIds = [currentViewId];
-        if (widthApplyScope === 'all') {
-            const ids = new Set(Array.from(netIntel.views.keys()));
-            if (currentViewId) ids.add(currentViewId);
-            if (ids.size > 0) viewIds = Array.from(ids);
-        }
-
-        const requests = buildWidthUpdateRequests(netIntel.widthTemplate, computed, viewIds);
-        if (requests.length === 0) {
-            setCardStatus('未能解析列宽更新请求，请手动拖动一次列宽后重试');
-            return;
-        }
-
-        widthFitRunning = true;
-        setBusy(true);
-        setCardStatus(`正在适配 ${computed.length} 列列宽…`);
-        let successCount = 0;
-        let lastError = '';
-        try {
-            for (const request of requests) {
-                try {
-                    replayingWidthUpdate = true;
-                    await replayWidthRequest(request);
-                    successCount += 1;
-                } catch (error) {
-                    lastError = error?.message || String(error);
-                } finally {
-                    replayingWidthUpdate = false;
-                }
-                await new Promise(resolve => setTimeout(resolve, 40));
+                if (ok) loaded += 1;
+                else missing.push(favorite.name);
+                await waitMs(120);
             }
         } finally {
-            widthFitRunning = false;
-            setBusy(false);
+            pluginAutoLoadRunning = false;
+            pluginUIHandles?.render?.();
         }
+        const missingText = missing.length > 0 ? `；未找到：${missing.slice(0, 4).join('、')}${missing.length > 4 ? ' 等' : ''}` : '';
+        pluginUIHandles?.setStatus?.(
+            loaded === total
+                ? `已加载全部 ${loaded} 个收藏插件`
+                : `已加载 ${loaded}/${total} 个收藏插件${missingText}`
+        );
+    }
 
-        const modeLabel = mode === 'header' ? '按表头' : '按内容';
-        const scopeLabel = widthApplyScope === 'all' ? `${viewIds.length} 个视图` : '当前视图';
-        if (successCount > 0 && successCount === requests.length) {
-            setCardStatus(`已完成${modeLabel}适配 ${computed.length} 列（${scopeLabel}）`);
-        } else if (successCount > 0) {
-            setCardStatus(`部分完成：成功 ${successCount}/${requests.length} 次请求${lastError ? `（${lastError}）` : ''}`);
-        } else {
-            setCardStatus(`适配失败${lastError ? `：${lastError}` : ''}`);
-        }
+    function maybeAutoLoadPlugins(options = {}) {
+        if (!settings.pluginFavorites || !settings.pluginAutoLoad) return;
+        if (pluginFavorites.length === 0) return;
+        const key = deriveBitableContextKey(location.href);
+        if (!options.force && key === lastPluginAutoLoadKey) return;
+        lastPluginAutoLoadKey = key;
+        const delay = options.delay ?? 1600;
+        setTimeout(() => {
+            runPluginAutoLoad({ manual: Boolean(options.force) });
+        }, delay);
     }
 
     // =========================================================================
@@ -1691,81 +1270,182 @@
                 background: #3370ff;
                 color: #ffffff;
             }
-            #${UI_ROOT_ID} .fbe-beauty-card {
+            #${UI_ROOT_ID} .fbe-plugin-card {
                 display: grid;
-                gap: 9px;
-                padding: 11px 12px;
+                gap: 8px;
+                padding: 10px 11px;
                 border: 1px solid #dee0e3;
                 border-radius: 9px;
                 background: #fafbfc;
             }
-            #${UI_ROOT_ID} .fbe-beauty-card[hidden] {
+            #${UI_ROOT_ID} .fbe-plugin-card[hidden] {
                 display: none !important;
             }
-            #${UI_ROOT_ID} .fbe-beauty-title {
-                font-size: 14px;
+            #${UI_ROOT_ID} .fbe-plugin-card-title {
+                font-size: 13px;
                 font-weight: 600;
                 color: #1f2329;
-                letter-spacing: 0.2px;
             }
-            #${UI_ROOT_ID} .fbe-radio-row {
-                display: flex;
-                align-items: center;
-                flex-wrap: wrap;
-                gap: 10px 14px;
-                font-size: 12px;
-                color: #1f2329;
-            }
-            #${UI_ROOT_ID} .fbe-radio {
+            #${UI_ROOT_ID} .fbe-plugin-auto-row,
+            #${UI_ROOT_ID} .fbe-plugin-check {
                 display: inline-flex;
                 align-items: center;
-                gap: 5px;
+                gap: 6px;
+                font-size: 12px;
+                color: #1f2329;
                 cursor: pointer;
             }
-            #${UI_ROOT_ID} .fbe-radio input[type="radio"] {
+            #${UI_ROOT_ID} .fbe-plugin-check input[type="checkbox"] {
                 width: 14px;
                 height: 14px;
                 margin: 0;
                 accent-color: #3370ff;
                 cursor: pointer;
             }
-            #${UI_ROOT_ID} .fbe-beauty-actions {
-                display: grid;
-                gap: 7px;
-            }
-            #${UI_ROOT_ID} .fbe-beauty-btn {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
+            #${UI_ROOT_ID} .fbe-plugin-add-row {
+                display: flex;
                 gap: 6px;
-                width: 100%;
-                padding: 8px 12px;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-input {
+                flex: 1;
+                min-width: 0;
+                box-sizing: border-box;
+                padding: 5px 8px;
+                border: 1px solid #dee0e3;
+                border-radius: 6px;
+                background: #ffffff;
+                color: #1f2329;
+                font: 12px/1.4 inherit;
+                outline: none;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-input:focus {
+                border-color: #3370ff;
+                box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.12);
+            }
+            #${UI_ROOT_ID} .fbe-plugin-add-btn,
+            #${UI_ROOT_ID} .fbe-plugin-load-all {
+                padding: 5px 10px;
                 border: 1px solid #3370ff;
                 border-radius: 6px;
                 background: #3370ff;
                 color: #ffffff;
-                font: 500 13px/1.4 inherit;
+                font: 500 12px/1.4 inherit;
                 cursor: pointer;
-                transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+                white-space: nowrap;
             }
-            #${UI_ROOT_ID} .fbe-beauty-btn:hover:not(:disabled) {
+            #${UI_ROOT_ID} .fbe-plugin-add-btn:hover,
+            #${UI_ROOT_ID} .fbe-plugin-load-all:hover:not(:disabled) {
                 background: #245bdb;
                 border-color: #245bdb;
             }
-            #${UI_ROOT_ID} .fbe-beauty-btn:disabled {
+            #${UI_ROOT_ID} .fbe-plugin-load-all {
+                width: 100%;
+                padding: 7px 10px;
+                font-size: 12px;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-load-all:disabled {
                 opacity: 0.6;
                 cursor: wait;
             }
-            #${UI_ROOT_ID} .fbe-beauty-icon {
-                font-size: 14px;
-                line-height: 1;
+            #${UI_ROOT_ID} .fbe-plugin-list {
+                display: grid;
+                gap: 5px;
+                max-height: 150px;
+                overflow: auto;
             }
-            #${UI_ROOT_ID} .fbe-beauty-status {
-                min-height: 0;
+            #${UI_ROOT_ID} .fbe-plugin-item {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 6px;
+                padding: 5px 7px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-name {
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                font-size: 12px;
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-item-actions {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                flex-shrink: 0;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-mini-btn {
+                padding: 2px 7px;
+                border: 1px solid #dee0e3;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #3370ff;
+                font: 500 11px/1.5 inherit;
+                cursor: pointer;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-mini-btn:hover {
+                border-color: #3370ff;
+                background: #f5f8ff;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-mini-btn.is-remove {
                 color: #646a73;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-mini-btn.is-remove:hover {
+                border-color: #f54a45;
+                color: #d83931;
+                background: #fff5f5;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-empty,
+            #${UI_ROOT_ID} .fbe-plugin-hint,
+            #${UI_ROOT_ID} .fbe-plugin-status {
                 font-size: 11px;
                 line-height: 1.4;
+                color: #646a73;
                 overflow-wrap: anywhere;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-empty {
+                padding: 8px 6px;
+                border: 1px dashed #dee0e3;
+                border-radius: 6px;
+                text-align: center;
+                background: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-status {
+                color: #245bdb;
+            }
+
+            /* Injected favorite star on Feishu plugin cards */
+            .fbe-plugin-star-wrap {
+                display: inline-flex;
+                align-items: center;
+                margin-left: 4px;
+                vertical-align: middle;
+            }
+            .fbe-plugin-star {
+                display: inline-flex;
+                align-items: center;
+                padding: 1px 6px;
+                border: 1px solid #dee0e3;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #646a73;
+                font: 500 11px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                white-space: nowrap;
+                cursor: pointer;
+                transition: all 0.15s ease;
+            }
+            .fbe-plugin-star:hover {
+                border-color: #f5a623;
+                color: #d48806;
+                background: #fffbe6;
+            }
+            .fbe-plugin-star.is-favorite {
+                border-color: #f5a623;
+                color: #b37400;
+                background: #fff7e6;
             }
             #${UI_ROOT_ID} .fbe-menu-footer {
                 display: flex;
@@ -2132,6 +1812,7 @@
         if (nextKey !== lastSeenViewKey) {
             lastSeenViewKey = nextKey;
             closeActiveModal();
+            maybeAutoLoadPlugins();
         }
     }
 
@@ -2377,9 +2058,7 @@
         const featureButtons = new Map();
         const tabButtons = new Map();
         const tabPanels = new Map();
-        let beautyCard = null;
-        let beautyButtons = [];
-        let beautyStatusEl = null;
+        let pluginCard = null;
         let activeTabKey = FEATURE_CATEGORIES[0]?.key || 'view';
 
         function createFeatureButton(item) {
@@ -2413,84 +2092,150 @@
             return btn;
         }
 
-        function setBeautyStatus(message) {
-            if (!beautyStatusEl) return;
-            beautyStatusEl.textContent = message || '';
-        }
-
-        function setBeautyBusy(busy) {
-            for (const button of beautyButtons) {
-                button.disabled = Boolean(busy);
-            }
-        }
-
-        function createBeautyCard() {
+        function createPluginFavoritesCard() {
             const card = document.createElement('div');
-            card.className = 'fbe-beauty-card';
+            card.className = 'fbe-plugin-card';
 
             const cardTitle = document.createElement('div');
-            cardTitle.className = 'fbe-beauty-title';
-            cardTitle.textContent = '✨ 一键美化视图';
+            cardTitle.className = 'fbe-plugin-card-title';
+            cardTitle.textContent = '🧩 插件收藏夹';
 
-            const radioRow = document.createElement('div');
-            radioRow.className = 'fbe-radio-row';
+            const autoRow = document.createElement('label');
+            autoRow.className = 'fbe-plugin-check';
+            const autoCheckbox = document.createElement('input');
+            autoCheckbox.type = 'checkbox';
+            autoCheckbox.checked = settings.pluginAutoLoad === true;
+            autoCheckbox.addEventListener('change', () => {
+                updateSettings({ pluginAutoLoad: autoCheckbox.checked });
+                setPluginStatus(autoCheckbox.checked ? '已开启：打开新表时自动加载收藏插件' : '已关闭自动加载，可手动点击「立即加载全部」');
+            });
+            const autoText = document.createElement('span');
+            autoText.textContent = '新表自动加载收藏插件';
+            autoRow.append(autoCheckbox, autoText);
 
-            const scopeOptions = [
-                { value: 'current', label: '仅当前视图生效' },
-                { value: 'all', label: '对所有视图生效' },
-            ];
-            for (const option of scopeOptions) {
-                const label = document.createElement('label');
-                label.className = 'fbe-radio';
-                const input = document.createElement('input');
-                input.type = 'radio';
-                input.name = 'fbe-width-scope';
-                input.value = option.value;
-                input.checked = widthApplyScope === option.value;
-                input.addEventListener('change', () => {
-                    if (!input.checked) return;
-                    widthApplyScope = option.value === 'all' ? 'all' : 'current';
-                    writeStorage(WIDTH_SCOPE_KEY, widthApplyScope);
-                });
-                const textSpan = document.createElement('span');
-                textSpan.textContent = option.label;
-                label.append(input, textSpan);
-                radioRow.append(label);
+            const addRow = document.createElement('div');
+            addRow.className = 'fbe-plugin-add-row';
+            const nameInput = document.createElement('input');
+            nameInput.type = 'text';
+            nameInput.className = 'fbe-plugin-input';
+            nameInput.placeholder = '输入插件名称（如：查找替换）';
+            nameInput.setAttribute('aria-label', '收藏多维表格插件名称');
+            const addBtn = document.createElement('button');
+            addBtn.type = 'button';
+            addBtn.className = 'fbe-plugin-add-btn';
+            addBtn.textContent = '收藏';
+            addRow.append(nameInput, addBtn);
+
+            const loadAllBtn = document.createElement('button');
+            loadAllBtn.type = 'button';
+            loadAllBtn.className = 'fbe-plugin-load-all';
+            loadAllBtn.textContent = '立即加载全部收藏插件';
+
+            const listEl = document.createElement('div');
+            listEl.className = 'fbe-plugin-list';
+
+            const hintEl = document.createElement('div');
+            hintEl.className = 'fbe-plugin-hint';
+            hintEl.textContent = '提示：打开飞书右侧插件面板后，可直接点插件旁的「☆ 收藏」加入收藏夹。';
+
+            const pluginStatusEl = document.createElement('div');
+            pluginStatusEl.className = 'fbe-plugin-status';
+            pluginStatusEl.setAttribute('role', 'status');
+
+            function setPluginStatus(message) {
+                pluginStatusEl.textContent = message || '';
             }
 
-            const actions = document.createElement('div');
-            actions.className = 'fbe-beauty-actions';
-            const modes = [
-                { mode: 'content', icon: '⇿', label: '按照内容调整列宽' },
-                { mode: 'header', icon: '☰', label: '按照表头调整列宽' },
-            ];
-            for (const modeCfg of modes) {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'fbe-beauty-btn';
-                button.dataset.fitMode = modeCfg.mode;
-                const iconSpan = document.createElement('span');
-                iconSpan.className = 'fbe-beauty-icon';
-                iconSpan.textContent = modeCfg.icon;
-                const labelSpan = document.createElement('span');
-                labelSpan.textContent = modeCfg.label;
-                button.append(iconSpan, labelSpan);
-                button.addEventListener('click', (event) => {
+            function addFavoriteFromInput() {
+                const name = cleanText(nameInput.value);
+                if (!name) {
+                    setPluginStatus('请输入插件名称');
+                    nameInput.focus?.();
+                    return;
+                }
+                const result = togglePluginFavorite(pluginFavorites, name);
+                if (!result.added) {
+                    setPluginStatus(`插件「${name}」已在收藏夹中`);
+                    return;
+                }
+                savePluginFavorites(result.list);
+                nameInput.value = '';
+                setPluginStatus(`已收藏插件「${result.favorite.name}」`);
+            }
+
+            addBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                addFavoriteFromInput();
+            });
+            nameInput.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
                     event.stopPropagation();
-                    applyAutoFitColumns(modeCfg.mode, {
-                        setStatus: setBeautyStatus,
-                        setBusy: setBeautyBusy,
+                    addFavoriteFromInput();
+                }
+            });
+
+            loadAllBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                runPluginAutoLoad({ manual: true });
+            });
+
+            function renderPluginFavorites() {
+                autoCheckbox.checked = settings.pluginAutoLoad === true;
+                loadAllBtn.disabled = pluginAutoLoadRunning;
+                loadAllBtn.textContent = pluginAutoLoadRunning ? '正在加载收藏插件…' : '立即加载全部收藏插件';
+                listEl.innerHTML = '';
+                if (pluginFavorites.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.className = 'fbe-plugin-empty';
+                    empty.textContent = '还没有收藏插件';
+                    listEl.append(empty);
+                    return;
+                }
+                for (const favorite of pluginFavorites) {
+                    const row = document.createElement('div');
+                    row.className = 'fbe-plugin-item';
+                    row.dataset.pluginName = favorite.name;
+
+                    const nameEl = document.createElement('span');
+                    nameEl.className = 'fbe-plugin-name';
+                    nameEl.textContent = favorite.name;
+                    nameEl.title = favorite.name;
+
+                    const actions = document.createElement('span');
+                    actions.className = 'fbe-plugin-item-actions';
+
+                    const openBtn = document.createElement('button');
+                    openBtn.type = 'button';
+                    openBtn.className = 'fbe-plugin-mini-btn';
+                    openBtn.textContent = '打开';
+                    openBtn.addEventListener('click', async (event) => {
+                        event.stopPropagation();
+                        setPluginStatus(`正在打开「${favorite.name}」…`);
+                        const ok = await loadFavoritePlugin(favorite, { openDelay: 500, clickDelay: 420 });
+                        setPluginStatus(ok ? `已打开插件「${favorite.name}」` : `未在当前插件面板中找到「${favorite.name}」，请先打开多维表格插件面板或确认插件名称`);
                     });
-                });
-                actions.append(button);
-                beautyButtons.push(button);
+
+                    const removeBtn = document.createElement('button');
+                    removeBtn.type = 'button';
+                    removeBtn.className = 'fbe-plugin-mini-btn is-remove';
+                    removeBtn.textContent = '移除';
+                    removeBtn.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        const result = togglePluginFavorite(pluginFavorites, favorite.name);
+                        savePluginFavorites(result.list);
+                        setPluginStatus(`已移除插件「${favorite.name}」`);
+                    });
+
+                    actions.append(openBtn, removeBtn);
+                    row.append(nameEl, actions);
+                    listEl.append(row);
+                }
             }
 
-            beautyStatusEl = document.createElement('div');
-            beautyStatusEl.className = 'fbe-beauty-status';
-            beautyStatusEl.setAttribute('role', 'status');
-
-            card.append(cardTitle, radioRow, actions, beautyStatusEl);
+            card.append(cardTitle, autoRow, addRow, loadAllBtn, listEl, hintEl, pluginStatusEl);
+            pluginUIHandles = { render: renderPluginFavorites, setStatus: setPluginStatus };
+            renderPluginFavorites();
             return card;
         }
 
@@ -2514,9 +2259,9 @@
 
             for (const item of FEATURE_LIST.filter(f => f.category === category.key)) {
                 list.append(createFeatureButton(item));
-                if (item.key === 'columnAutoFit') {
-                    beautyCard = createBeautyCard();
-                    list.append(beautyCard);
+                if (item.key === 'pluginFavorites') {
+                    pluginCard = createPluginFavoritesCard();
+                    list.append(pluginCard);
                 }
             }
             panel.append(list);
@@ -2762,9 +2507,10 @@
                 entry.btn.setAttribute('aria-pressed', String(active));
                 entry.pill.textContent = active ? '开' : '关';
             }
-            if (beautyCard) {
-                beautyCard.hidden = settings.columnAutoFit !== true;
+            if (pluginCard) {
+                pluginCard.hidden = settings.pluginFavorites !== true;
             }
+            pluginUIHandles?.render?.();
             launcher.classList.toggle('is-active', enabledCount > 0);
             launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${FEATURE_LIST.length} 项，可拖动）`;
         }
@@ -2792,6 +2538,12 @@
             teardownAllFieldConfigPanels();
         } else {
             scanFieldConfigPanels();
+        }
+        if (settings.pluginFavorites) {
+            schedulePluginStarScan();
+            maybeAutoLoadPlugins();
+        } else {
+            document.querySelectorAll('.fbe-plugin-star-wrap, .fbe-plugin-star').forEach(el => el.remove());
         }
     }
 
@@ -2828,6 +2580,9 @@
                     if (settings.disableMentionNotify) {
                         scanMentionWrappers(node);
                     }
+                    if (settings.pluginFavorites) {
+                        schedulePluginStarScan();
+                    }
                     needFieldScan = true;
                 }
                 if (mutation.removedNodes.length > 0 && enhancedPanels.size > 0) {
@@ -2844,6 +2599,8 @@
 
         scanMentionWrappers(document.body);
         scanFieldConfigPanels();
+        scanAndInjectPluginStars();
+        maybeAutoLoadPlugins();
 
         // Capture-phase click handler for view guard & "保存" secondary confirmation
         document.addEventListener('click', (event) => {
@@ -2891,10 +2648,15 @@
                 launcherPosition = newVal;
                 uiHandles?.restorePosition();
             });
+            GM_addValueChangeListener(PLUGIN_FAVORITES_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                pluginFavorites = normalizePluginFavorites(newVal);
+                pluginUIHandles?.render?.();
+                updateInjectedPluginStars();
+            });
         }
     }
 
-    installNetworkHooks();
 
     if (document.body) {
         installObserversAndListeners();
