@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.5.6
+// @version      0.5.7
 // @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏夹（常用多维表插件收藏、打开新表自动固定到多维表侧边栏），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.5.6';
+        : '0.5.7';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -1790,18 +1790,31 @@
     }
 
     async function ensurePluginPanelOpen(openDelay = 650) {
-        if (isPluginPanelOpen()) return { open: true, openedByScript: false };
+        const waitForListReady = async () => {
+            if (findPluginEntryRows().length > 0) return true;
+            return waitUntil(() => findPluginEntryRows().length > 0, 2800, 120);
+        };
+        if (isPluginPanelOpen()) {
+            await waitForListReady();
+            return { open: true, openedByScript: false };
+        }
         // If a plugin is currently running in the right panel, go back to the list first
         const backBtn = document.querySelector('.extension-running-v4-header-back button');
         if (backBtn && isElementVisible(backBtn)) {
             try { backBtn.click(); } catch { /* ignore */ }
             const backOk = await waitUntil(isPluginPanelOpen, 1200, 100);
-            if (backOk) return { open: true, openedByScript: false };
+            if (backOk) {
+                await waitForListReady();
+                return { open: true, openedByScript: false };
+            }
         }
         const trigger = findPluginPanelTrigger();
         if (!trigger) return { open: false, openedByScript: false };
         try { trigger.click(); } catch { return { open: false, openedByScript: false }; }
         const opened = await waitUntil(isPluginPanelOpen, Math.max(1800, openDelay + 900), 100);
+        if (opened) {
+            await waitForListReady();
+        }
         return { open: opened, openedByScript: opened };
     }
 
