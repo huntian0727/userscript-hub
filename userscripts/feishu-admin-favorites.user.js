@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.19.1
+// @version      0.19.2
 // @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
@@ -49,19 +49,37 @@
     ];
     const hostId = 'feishu-admin-favorites';
 
+    const doubaoAdmin = 'https://admin.doubao.com';
+    const adminOrigins = new Set(['https://baili-pharm.feishu.cn', doubaoAdmin]);
+
     function adminPath(value) {
-        if (typeof value !== 'string') return null;
+        if (typeof value !== 'string' || !value.trim()) return null;
         try {
             const url = new URL(value, location.origin);
-            if (url.origin !== location.origin) return null;
+            if (!adminOrigins.has(url.origin)) return null;
             if (url.username || url.password) return null;
             if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
                 return url.pathname + url.search + url.hash;
             }
             // 两个后台共享收藏，豆包独有的路径需要保留域名。
-            return url.origin === 'https://admin.doubao.com' ? url.href : null;
+            return url.origin === doubaoAdmin && !/^\/accounts(?:\/|$)/.test(url.pathname) ? url.href : null;
         } catch {
             return null;
+        }
+    }
+
+    function menuKeyForUrl(key) {
+        if (typeof key !== 'string' || !key.startsWith('url:')) return key;
+        const path = adminPath(key.slice(4));
+        return path ? `url:${path}` : key;
+    }
+
+    function sameSiteEndpoint(value, endpoint) {
+        try {
+            const url = new URL(value, document.baseURI);
+            return url.origin === location.origin && url.pathname.replace(/\/$/, '') === endpoint;
+        } catch {
+            return false;
         }
     }
 
@@ -1953,8 +1971,8 @@
             const headersMap = new WeakMap();
 
             proto.open = function (method, url) {
-                if (!this.__feishuHitLogSub && typeof url === 'string' && url.includes(endpoint)) {
-                    this.__feishuHitLog = { method, url };
+                if (!this.__feishuHitLogSub && sameSiteEndpoint(url, endpoint)) {
+                    this.__feishuHitLog = { method, url: new URL(url, document.baseURI).href };
                     headersMap.set(this, []);
                 } else {
                     this.__feishuHitLog = null;
@@ -2707,7 +2725,7 @@
                 const NativeXHR = pageWindow.XMLHttpRequest;
                 const xhr = new NativeXHR();
                 xhr.__feishuHitLogSub = true;
-                xhr.open('POST', deviceSearchEndpoint, true);
+                xhr.open('POST', new URL(deviceSearchEndpoint, location.origin).href, true);
                 xhr.withCredentials = true;
                 let hasCsrf = false;
                 let hasContentType = false;
@@ -2763,7 +2781,7 @@
 
             const more = document.createElement('a');
             more.className = 'feishu-hitlog-dev-more';
-            more.href = '/admin/security/terminal-security/device_old';
+            more.href = new URL('/admin/security/terminal-security/device_old', location.origin).href;
             more.target = '_blank';
             more.rel = 'noopener noreferrer';
             more.textContent = '设备管理 ↗';
@@ -2823,7 +2841,7 @@
                         if (uid) params.set('uid', String(uid));
                         if (item?.id) params.set('id', String(item.id));
                         if (item?.did) params.set('did', String(item.did));
-                        const detailHref = `/admin/security/terminal-security/device_old#feishu-device-detail&${params.toString()}`;
+                        const detailHref = new URL(`/admin/security/terminal-security/device_old#feishu-device-detail&${params.toString()}`, location.origin).href;
 
                         const tr = document.createElement('tr');
                         const tdName = document.createElement('td');
@@ -3292,7 +3310,7 @@
                 }
                 const NativeXHR = pageWindow.XMLHttpRequest;
                 const xhr = new NativeXHR();
-                xhr.open('POST', '/suite/admin/device/search', true);
+                xhr.open('POST', new URL('/suite/admin/device/search', location.origin).href, true);
                 xhr.withCredentials = true;
                 xhr.setRequestHeader('Content-Type', 'application/json;charset=UTF-8');
                 xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -4880,7 +4898,7 @@
 
     function hiddenMenuKeys() {
         const saved = GM_getValue(menuKey, []);
-        return new Set(Array.isArray(saved) ? saved : []);
+        return new Set(Array.isArray(saved) ? saved.map(menuKeyForUrl) : []);
     }
 
     function menuFilteringIsEnabled() {
@@ -4938,7 +4956,7 @@
                 while (parent !== sidebar && !groupKeys.has(parent)) {
                     parent = parent.parentElement;
                 }
-                const identity = path && path !== '/' ? path : name;
+                const identity = path && path !== '/' ? (/^https:\/\//i.test(path) ? adminPath(path) ?? path : path) : name;
                 const key = href ? `url:${href}` : JSON.stringify([groupKeys.get(parent) ?? '', identity]);
                 if (group) groupKeys.set(group, key);
 
@@ -5140,7 +5158,7 @@
             format: backupFormat,
             version: 1,
             favorites,
-            hiddenMenus: [...new Set(hiddenMenus)].sort(),
+            hiddenMenus: [...new Set([...hiddenMenus].map(menuKeyForUrl))].sort(),
             position: launcherPosition === null ? null : { x: launcherPosition.x, y: launcherPosition.y },
         };
         // In a version 1 backup an absent switch means filtering is enabled.
@@ -5172,8 +5190,9 @@
             throw new Error('备份中的配置字段无效。');
         }
         const favorites = normalizeFavorites(value.favorites);
-        if (favorites.length !== value.favorites.length) {
-            throw new Error('备份中有无效或重复的收藏入口。');
+        if (favorites.length !== value.favorites.length &&
+            value.favorites.some(entry => !favoriteAddress(entry?.path) || typeof entry?.name !== 'string' || !entry.name.trim())) {
+            throw new Error('备份中有无效的收藏入口。');
         }
         return configuration(favorites, value.hiddenMenus, value.position, value.menuFilteringEnabled !== false);
     }
@@ -5616,7 +5635,7 @@
             status.textContent = `已收藏为「${existing.name}」`;
             return;
         }
-        const title = document.title.trim().replace(/\s*[-–—|｜]\s*飞书管理后台\s*$/, '');
+        const title = document.title.trim().replace(/\s*[-–—|｜]\s*(?:飞书|豆包|企业)管理后台\s*$/, '');
         showForm(path, title || '常用页面', false, add);
     });
     addLink.addEventListener('click', () => showForm(null, '', false, addLink));
