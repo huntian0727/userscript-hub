@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.9.2
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存，并折叠原生未保存提示条为小徽标），以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.10.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存，并折叠原生未保存提示条为小徽标）、多维表格快捷键速查面板，以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.9.2';
+        : '0.10.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -34,6 +34,7 @@
     const FILTER_SNAPSHOTS_KEY = 'fbe_filter_snapshots_v1';
     const FILTER_CACHE_KEY = 'fbe_filter_cache_v1';
     const PEOPLE_USAGE_KEY = 'fbe_recent_people_v1';
+    const SHORTCUT_PLATFORM_KEY = 'fbe_shortcut_platform_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const STYLE_ID = 'fbe-enhance-style';
@@ -46,6 +47,7 @@
         textHoverPreview: true,
         recentPeopleFirst: true,
         filterSnapshots: true,
+        shortcutCheatSheet: true,
     });
 
     const FEATURE_LIST = [
@@ -91,12 +93,19 @@
             hint: '人员选择下拉中，常选的人自动置顶显示在最上方',
             category: 'field',
         },
+        {
+            key: 'shortcutCheatSheet',
+            label: '快捷键速查',
+            hint: '右下角 ⌨ 按钮或 Alt + / 呼出多维表格快捷键速查面板',
+            category: 'tools',
+        },
     ];
 
     const FEATURE_CATEGORIES = [
         { key: 'view', label: '视图防护' },
         { key: 'field', label: '字段效率' },
         { key: 'plugins', label: '插件收藏' },
+        { key: 'tools', label: '快捷工具' },
     ];
 
     // =========================================================================
@@ -1016,6 +1025,62 @@
         return cache;
     }
 
+    // -------------------------------------------------------------------------
+    // Bitable keyboard shortcuts cheat sheet data & helpers
+    // -------------------------------------------------------------------------
+
+    const SHORTCUT_CATEGORIES = Object.freeze([
+        { key: 'edit', label: '编辑与剪贴板' },
+        { key: 'select', label: '查找与选择' },
+        { key: 'record', label: '记录操作' },
+        { key: 'view', label: '视图与导航' },
+    ]);
+
+    const BITABLE_SHORTCUTS = Object.freeze([
+        { id: 'undo', action: '撤销', category: 'edit', mac: [['⌘', 'Z']], windows: [['Ctrl', 'Z']] },
+        { id: 'redo', action: '重做', category: 'edit', mac: [['⌘', 'Y'], ['⌘', 'Shift', 'Z']], windows: [['Ctrl', 'Y'], ['Ctrl', 'Shift', 'Z']] },
+        { id: 'copy', action: '复制', category: 'edit', mac: [['⌘', 'C']], windows: [['Ctrl', 'C']] },
+        { id: 'cut', action: '剪切', category: 'edit', mac: [['⌘', 'X']], windows: [['Ctrl', 'X']] },
+        { id: 'paste', action: '粘贴', category: 'edit', mac: [['⌘', 'V']], windows: [['Ctrl', 'V']] },
+        { id: 'fill-down', action: '向下填充内容', note: '先选中单元格及其下方空白单元格', category: 'edit', mac: [['⌘', 'D']], windows: [['Ctrl', 'D']] },
+        { id: 'find-table', action: '在数据表中查找', category: 'select', mac: [['⌘', 'F']], windows: [['Ctrl', 'F']] },
+        { id: 'find-all', action: '在全部文件中查找', category: 'select', mac: [['⌘', 'Shift', 'F']], windows: [['Ctrl', 'Shift', 'F']] },
+        { id: 'select-all', action: '全选', category: 'select', mac: [['⌘', 'A']], windows: [['Ctrl', 'A']] },
+        { id: 'select-record', action: '选中一条记录（选中一行）', category: 'select', mac: [['Shift', 'Space']], windows: [['Shift', 'Space']] },
+        { id: 'horizontal-scroll', action: '水平滑动表格', note: '按住 Shift 滚动鼠标滚轮', category: 'select', mac: [['Shift', '滑动鼠标滚轮']], windows: [['Shift', '滑动鼠标滚轮']] },
+        { id: 'insert-above', action: '向上新增一条记录（新增一行）', category: 'record', mac: [['⌘', 'Shift', 'Enter']], windows: [['Ctrl', 'Shift', 'Enter']] },
+        { id: 'insert-below', action: '向下新增一条记录（新增一行）', category: 'record', mac: [['Shift', 'Enter']], windows: [['Shift', 'Enter']] },
+        { id: 'expand-record', action: '展开记录详情', category: 'record', mac: [['⌘', 'E']], windows: [['Ctrl', 'E']] },
+        { id: 'save-view', action: '保存视图配置', category: 'view', mac: [['⌘', 'S']], windows: [['Ctrl', 'S']] },
+        { id: 'sort-panel', action: '打开排序面板', category: 'view', mac: [['⌘', 'Shift', 'S']], windows: [['Ctrl', 'Shift', 'S']] },
+        { id: 'prev-table', action: '移至上一个数据表', category: 'view', mac: [['⌘', 'Fn', '↑']], windows: [['Ctrl', 'Fn', '↑']] },
+        { id: 'next-table', action: '移至下一个数据表', category: 'view', mac: [['⌘', 'Fn', '↓']], windows: [['Ctrl', 'Fn', '↓']] },
+        { id: 'toggle-sidebar', action: '展开/折叠左侧的侧边栏', category: 'view', mac: [['⌘', '\\']], windows: [['Ctrl', '\\']] },
+    ]);
+
+    function detectShortcutPlatform(platform = '', userAgent = '') {
+        const source = `${platform || ''} ${userAgent || ''}`;
+        return /mac|iphone|ipad|ipod/i.test(source) ? 'mac' : 'windows';
+    }
+
+    function getShortcutCombos(item, platform = 'windows') {
+        if (!item) return [];
+        return platform === 'mac' ? (item.mac || []) : (item.windows || []);
+    }
+
+    function filterBitableShortcuts(query = '', categoryKey = 'all', platform = 'windows') {
+        const q = cleanText(query).toLowerCase();
+        return BITABLE_SHORTCUTS.filter((item) => {
+            if (categoryKey && categoryKey !== 'all' && item.category !== categoryKey) return false;
+            if (!q) return true;
+            const combos = getShortcutCombos(item, platform)
+                .map(combo => `${combo.join(' ')} ${combo.join(' + ')}`)
+                .join(' ');
+            const haystack = `${item.action} ${item.note || ''} ${combos}`.toLowerCase();
+            return haystack.includes(q);
+        });
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -1051,6 +1116,11 @@
             setFilterCacheEntry,
             clearFilterCacheEntry,
             clearFilterCacheBySnapshotId,
+            SHORTCUT_CATEGORIES,
+            BITABLE_SHORTCUTS,
+            detectShortcutPlatform,
+            getShortcutCombos,
+            filterBitableShortcuts,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -3568,6 +3638,232 @@
             #${UI_ROOT_ID} .fbe-plugin-status {
                 color: #245bdb;
             }
+            /* Shortcut cheat sheet trigger + panel */
+            #${UI_ROOT_ID} .fbe-shortcut-btn {
+                position: absolute;
+                right: 0;
+                bottom: 42px;
+                display: grid;
+                place-items: center;
+                box-sizing: border-box;
+                width: 32px;
+                height: 32px;
+                padding: 0;
+                border: 1px solid #dee0e3;
+                border-radius: 9px;
+                background: #ffffff;
+                color: #3370ff;
+                box-shadow: 0 2px 10px rgba(31, 35, 41, 0.14);
+                font: 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-shortcut-btn:hover {
+                background: #f5f8ff;
+                border-color: #3370ff;
+            }
+            #${UI_ROOT_ID} .fbe-shortcut-btn[hidden] {
+                display: none !important;
+            }
+            .fbe-shortcut-panel {
+                position: fixed;
+                z-index: 2147483001;
+                display: flex;
+                flex-direction: column;
+                box-sizing: border-box;
+                width: min(480px, calc(100vw - 16px));
+                max-height: min(600px, calc(100vh - 16px));
+                border: 1px solid #dee0e3;
+                border-radius: 10px;
+                background: #ffffff;
+                color: #1f2329;
+                box-shadow: 0 10px 30px rgba(31, 35, 41, 0.2);
+                font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                user-select: text;
+                touch-action: auto;
+                overflow: hidden;
+            }
+            .fbe-shortcut-panel[hidden] {
+                display: none !important;
+            }
+            .fbe-shortcut-header {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding: 10px 12px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            .fbe-shortcut-title {
+                flex: 1;
+                min-width: 0;
+                font-size: 14px;
+                font-weight: 600;
+                color: #1f2329;
+                white-space: nowrap;
+            }
+            .fbe-shortcut-platform {
+                display: inline-flex;
+                padding: 2px;
+                border-radius: 6px;
+                background: #f2f3f5;
+            }
+            .fbe-shortcut-platform-btn {
+                padding: 2px 7px;
+                border: 0;
+                border-radius: 4px;
+                background: transparent;
+                color: #646a73;
+                font: 500 11px/1.5 inherit;
+                cursor: pointer;
+            }
+            .fbe-shortcut-platform-btn.is-active {
+                background: #ffffff;
+                color: #245bdb;
+                box-shadow: 0 1px 2px rgba(31, 35, 41, 0.12);
+            }
+            .fbe-shortcut-close {
+                width: 24px;
+                height: 24px;
+                padding: 0;
+                border: 0;
+                border-radius: 5px;
+                background: transparent;
+                color: #646a73;
+                font-size: 18px;
+                line-height: 1;
+                cursor: pointer;
+            }
+            .fbe-shortcut-close:hover {
+                background: #f2f3f5;
+                color: #1f2329;
+            }
+            .fbe-shortcut-search-wrap {
+                padding: 8px 12px 4px;
+            }
+            .fbe-shortcut-search {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 6px 9px;
+                border: 1px solid #dee0e3;
+                border-radius: 6px;
+                background: #ffffff;
+                color: #1f2329;
+                font: 12px/1.4 inherit;
+                outline: none;
+            }
+            .fbe-shortcut-search:focus {
+                border-color: #3370ff;
+                box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.12);
+            }
+            .fbe-shortcut-tabs {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 4px;
+                padding: 4px 12px 8px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            .fbe-shortcut-tab {
+                padding: 3px 8px;
+                border: 1px solid transparent;
+                border-radius: 999px;
+                background: #f5f6f7;
+                color: #646a73;
+                font: 500 11px/1.5 inherit;
+                cursor: pointer;
+            }
+            .fbe-shortcut-tab:hover {
+                color: #1f2329;
+            }
+            .fbe-shortcut-tab.is-active {
+                background: #eaf0ff;
+                border-color: #bacefd;
+                color: #245bdb;
+            }
+            .fbe-shortcut-list {
+                flex: 1;
+                min-height: 0;
+                overflow-y: auto;
+                padding: 6px 12px;
+                display: grid;
+                gap: 2px;
+            }
+            .fbe-shortcut-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 6px 4px;
+                border-bottom: 1px solid #f5f6f7;
+            }
+            .fbe-shortcut-row:last-child {
+                border-bottom: 0;
+            }
+            .fbe-shortcut-main {
+                min-width: 0;
+                flex: 1;
+            }
+            .fbe-shortcut-action {
+                font-size: 13px;
+                color: #1f2329;
+            }
+            .fbe-shortcut-note {
+                margin-top: 2px;
+                font-size: 11px;
+                color: #8f959e;
+            }
+            .fbe-shortcut-keys {
+                display: inline-flex;
+                align-items: center;
+                justify-content: flex-end;
+                flex-wrap: wrap;
+                gap: 4px;
+                flex-shrink: 0;
+                max-width: 58%;
+            }
+            .fbe-shortcut-combo {
+                display: inline-flex;
+                align-items: center;
+                gap: 3px;
+                white-space: nowrap;
+            }
+            .fbe-shortcut-keys kbd {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                min-width: 20px;
+                box-sizing: border-box;
+                padding: 2px 6px;
+                border: 1px solid #d0d3d6;
+                border-bottom-width: 2px;
+                border-radius: 5px;
+                background: #fafbfc;
+                color: #1f2329;
+                font: 500 11px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                white-space: nowrap;
+            }
+            .fbe-shortcut-plus,
+            .fbe-shortcut-or {
+                color: #8f959e;
+                font-size: 11px;
+            }
+            .fbe-shortcut-or {
+                margin: 0 2px;
+            }
+            .fbe-shortcut-empty {
+                padding: 18px 6px;
+                text-align: center;
+                color: #8f959e;
+                font-size: 12px;
+            }
+            .fbe-shortcut-footer {
+                padding: 7px 12px;
+                border-top: 1px solid #eff0f1;
+                background: #fafbfc;
+                color: #8f959e;
+                font-size: 11px;
+                line-height: 1.4;
+            }
+
             /* Compact personal-filter chip replacing the native long notice bar */
             .fbe-personal-filter-chip-wrap {
                 position: relative;
@@ -4663,6 +4959,268 @@
 
     let uiHandles = null;
 
+    function createShortcutCheatSheet(root, onOpen) {
+        const savedPlatform = readStorage(SHORTCUT_PLATFORM_KEY, '');
+        let platform = savedPlatform === 'mac' || savedPlatform === 'windows'
+            ? savedPlatform
+            : detectShortcutPlatform(navigator.platform || '', navigator.userAgent || '');
+        let activeCategory = 'all';
+        let query = '';
+        let isOpen = false;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fbe-shortcut-btn';
+        btn.textContent = '⌨';
+        btn.title = '多维表格快捷键（Alt + /）';
+        btn.setAttribute('aria-label', '查看多维表格快捷键');
+        btn.setAttribute('aria-expanded', 'false');
+
+        const panel = document.createElement('div');
+        panel.id = 'fbe-shortcut-panel';
+        panel.className = 'fbe-shortcut-panel';
+        panel.hidden = true;
+        panel.setAttribute('data-fbe-ui', '1');
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', '多维表格快捷键');
+
+        const header = document.createElement('div');
+        header.className = 'fbe-shortcut-header';
+        const title = document.createElement('span');
+        title.className = 'fbe-shortcut-title';
+        title.textContent = '⌨ 多维表格快捷键';
+
+        const platformSwitch = document.createElement('div');
+        platformSwitch.className = 'fbe-shortcut-platform';
+        const platformButtons = new Map();
+        for (const cfg of [{ key: 'mac', label: 'Mac' }, { key: 'windows', label: 'Windows' }]) {
+            const pbtn = document.createElement('button');
+            pbtn.type = 'button';
+            pbtn.className = 'fbe-shortcut-platform-btn';
+            pbtn.textContent = cfg.label;
+            pbtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                platform = cfg.key;
+                writeStorage(SHORTCUT_PLATFORM_KEY, platform);
+                renderAll();
+            });
+            platformButtons.set(cfg.key, pbtn);
+            platformSwitch.append(pbtn);
+        }
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-shortcut-close';
+        closeBtn.textContent = '×';
+        closeBtn.title = '关闭';
+        closeBtn.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        });
+        header.append(title, platformSwitch, closeBtn);
+
+        const searchWrap = document.createElement('div');
+        searchWrap.className = 'fbe-shortcut-search-wrap';
+        const searchInput = document.createElement('input');
+        searchInput.type = 'search';
+        searchInput.className = 'fbe-shortcut-search';
+        searchInput.placeholder = '搜索操作或快捷键，例如：复制、查找、Ctrl + F';
+        searchInput.setAttribute('aria-label', '搜索快捷键');
+        searchInput.addEventListener('input', () => {
+            query = searchInput.value || '';
+            renderList();
+        });
+        searchWrap.append(searchInput);
+
+        const tabsEl = document.createElement('div');
+        tabsEl.className = 'fbe-shortcut-tabs';
+        tabsEl.setAttribute('role', 'tablist');
+
+        const listEl = document.createElement('div');
+        listEl.className = 'fbe-shortcut-list';
+
+        const footer = document.createElement('div');
+        footer.className = 'fbe-shortcut-footer';
+        footer.textContent = '按官方帮助中心整理 · 按 Alt + / 可随时打开或关闭';
+
+        panel.append(header, searchWrap, tabsEl, listEl, footer);
+        root.append(btn, panel);
+
+        function renderKeyCombos(combos) {
+            const wrap = document.createElement('span');
+            wrap.className = 'fbe-shortcut-keys';
+            combos.forEach((combo, comboIndex) => {
+                if (comboIndex > 0) {
+                    const or = document.createElement('span');
+                    or.className = 'fbe-shortcut-or';
+                    or.textContent = '或';
+                    wrap.append(or);
+                }
+                const comboEl = document.createElement('span');
+                comboEl.className = 'fbe-shortcut-combo';
+                combo.forEach((key, keyIndex) => {
+                    if (keyIndex > 0) {
+                        const plus = document.createElement('span');
+                        plus.className = 'fbe-shortcut-plus';
+                        plus.textContent = '+';
+                        comboEl.append(plus);
+                    }
+                    const kbd = document.createElement('kbd');
+                    kbd.textContent = key;
+                    comboEl.append(kbd);
+                });
+                wrap.append(comboEl);
+            });
+            return wrap;
+        }
+
+        function renderTabs() {
+            tabsEl.innerHTML = '';
+            const allCategories = [{ key: 'all', label: '全部' }, ...SHORTCUT_CATEGORIES];
+            for (const cat of allCategories) {
+                const tab = document.createElement('button');
+                tab.type = 'button';
+                tab.className = 'fbe-shortcut-tab';
+                tab.setAttribute('role', 'tab');
+                tab.setAttribute('aria-selected', String(activeCategory === cat.key));
+                tab.classList.toggle('is-active', activeCategory === cat.key);
+                tab.textContent = cat.label;
+                tab.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    activeCategory = cat.key;
+                    renderTabs();
+                    renderList();
+                });
+                tabsEl.append(tab);
+            }
+        }
+
+        function renderList() {
+            listEl.innerHTML = '';
+            const items = filterBitableShortcuts(query, activeCategory, platform);
+            if (items.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'fbe-shortcut-empty';
+                empty.textContent = '没有匹配的快捷键';
+                listEl.append(empty);
+                return;
+            }
+            for (const item of items) {
+                const row = document.createElement('div');
+                row.className = 'fbe-shortcut-row';
+                const main = document.createElement('div');
+                main.className = 'fbe-shortcut-main';
+                const actionEl = document.createElement('div');
+                actionEl.className = 'fbe-shortcut-action';
+                actionEl.textContent = item.action;
+                main.append(actionEl);
+                if (item.note) {
+                    const noteEl = document.createElement('div');
+                    noteEl.className = 'fbe-shortcut-note';
+                    noteEl.textContent = item.note;
+                    main.append(noteEl);
+                }
+                const keysEl = renderKeyCombos(getShortcutCombos(item, platform));
+                row.append(main, keysEl);
+                listEl.append(row);
+            }
+        }
+
+        function renderAll() {
+            for (const [key, pbtn] of platformButtons) {
+                pbtn.classList.toggle('is-active', platform === key);
+                pbtn.setAttribute('aria-pressed', String(platform === key));
+            }
+            renderTabs();
+            renderList();
+        }
+
+        function placePanel() {
+            if (panel.hidden) return;
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 800;
+            const rr = root.getBoundingClientRect();
+            const pw = panel.offsetWidth || 460;
+            const ph = panel.offsetHeight || 420;
+            const gap = 8;
+            let left = rr.left - gap - pw;
+            let top = rr.bottom - ph;
+            if (left < gap) left = rr.right + gap;
+            if (left + pw > vw - gap) left = Math.max(gap, vw - pw - gap);
+            top = clamp(top, vh - ph - gap);
+            if (top < gap) top = gap;
+            panel.style.left = `${Math.round(left)}px`;
+            panel.style.top = `${Math.round(top)}px`;
+        }
+
+        function open() {
+            if (settings.shortcutCheatSheet !== true) return;
+            if (typeof onOpen === 'function') onOpen();
+            panel.hidden = false;
+            isOpen = true;
+            btn.setAttribute('aria-expanded', 'true');
+            renderAll();
+            placePanel();
+        }
+
+        function close() {
+            if (!isOpen && panel.hidden) return;
+            panel.hidden = true;
+            isOpen = false;
+            btn.setAttribute('aria-expanded', 'false');
+        }
+
+        function toggle() {
+            if (isOpen) close();
+            else open();
+        }
+
+        btn.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggle();
+        });
+
+        document.addEventListener('pointerdown', (event) => {
+            if (!isOpen) return;
+            if (!root.contains(event.target)) close();
+        }, true);
+
+        document.addEventListener('keydown', (event) => {
+            if (event.altKey && !event.ctrlKey && !event.metaKey && (event.code === 'Slash' || event.key === '/' || event.key === '÷')) {
+                if (settings.shortcutCheatSheet !== true) return;
+                event.preventDefault();
+                event.stopPropagation();
+                toggle();
+                return;
+            }
+            if (event.key === 'Escape' && isOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+            }
+        }, true);
+
+        window.addEventListener('resize', placePanel);
+        window.addEventListener('scroll', placePanel, true);
+
+        return {
+            button: btn,
+            panel,
+            open,
+            close,
+            toggle,
+            reposition: placePanel,
+            render: () => {
+                btn.hidden = settings.shortcutCheatSheet !== true;
+                if (settings.shortcutCheatSheet !== true) close();
+                if (isOpen) renderAll();
+            },
+        };
+    }
+
     function mountLauncherUI() {
         if (window.top !== window.self) return;
         if (document.getElementById(UI_ROOT_ID)) return;
@@ -4909,6 +5467,8 @@
         menu.append(header, tabBar, ...tabPanels.values(), footer, statusEl);
         root.append(launcher, menu);
         document.body.append(root);
+        let shortcutHandles = null;
+        shortcutHandles = createShortcutCheatSheet(root, () => setMenuOpen(false));
 
         function setStatus(message) {
             statusEl.textContent = message || '';
@@ -5006,6 +5566,7 @@
             root.style.left = `${clamp(left, b.maxLeft)}px`;
             root.style.top = `${clamp(top, b.maxTop)}px`;
             placeMenu();
+            shortcutHandles?.reposition?.();
         }
 
         function restorePosition() {
@@ -5022,7 +5583,10 @@
         function setMenuOpen(open) {
             menu.hidden = !open;
             launcher.setAttribute('aria-expanded', String(open));
-            if (open) placeMenu();
+            if (open) {
+                shortcutHandles?.close?.();
+                placeMenu();
+            }
         }
 
         launcher.addEventListener('pointerdown', (event) => {
@@ -5112,11 +5676,17 @@
                 pluginCard.hidden = settings.pluginFavorites !== true;
             }
             pluginUIHandles?.render?.();
+            shortcutHandles?.render?.();
             launcher.classList.toggle('is-active', enabledCount > 0);
             launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${FEATURE_LIST.length} 项，可拖动）`;
         }
 
-        uiHandles = { renderMenu, restorePosition };
+        uiHandles = {
+            renderMenu,
+            restorePosition,
+            closeShortcutPanel: () => shortcutHandles?.close?.(),
+            toggleShortcutPanel: () => shortcutHandles?.toggle?.(),
+        };
         renderMenu();
         restorePosition();
     }

@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.9.2 collapsed personal filter chip and persistent cache', () => {
+test('metadata defines v0.10.0 shortcut cheat sheet and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.9.2');
+    assert.equal(meta.version, '0.10.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -164,11 +164,17 @@ test('metadata defines v0.9.2 collapsed personal filter chip and persistent cach
         'filterSnapshots',
         'textHoverPreview',
         'recentPeopleFirst',
+        'shortcutCheatSheet',
     ]);
-    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'plugins']);
+    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'plugins', 'tools']);
     assert.equal(helpers.DEFAULT_SETTINGS.textHoverPreview, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recentPeopleFirst, true);
     assert.equal(helpers.DEFAULT_SETTINGS.filterSnapshots, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.shortcutCheatSheet, true);
+    assert.match(source, /fbe-shortcut-panel/);
+    assert.match(source, /fbe-shortcut-btn/);
+    assert.match(source, /Alt \+ \//);
+    assert.match(source, /BITABLE_SHORTCUTS/);
     assert.match(source, /fbe-text-hover-tooltip/);
     assert.match(source, /fbe-recent-people-block/);
     assert.match(source, /fbe-filter-snapshot-panel/);
@@ -356,6 +362,24 @@ test('filter info equivalence and persistent filter cache helpers work determini
     assert.deepEqual(clearedBySnap, {});
     const normalizedCache = helpers.normalizeFilterCache({ empty: { filterInfo: { conditions: [] } }, keep: cache['base|tbl|vew'] });
     assert.deepEqual(Object.keys(normalizedCache), ['keep']);
+});
+
+test('shortcut cheat sheet data covers official shortcuts and filters by query/category/platform', () => {
+    assert.deepEqual(helpers.SHORTCUT_CATEGORIES.map(c => c.key), ['edit', 'select', 'record', 'view']);
+    assert.ok(helpers.BITABLE_SHORTCUTS.length >= 19);
+    for (const item of helpers.BITABLE_SHORTCUTS) {
+        assert.ok(item.action);
+        assert.ok(helpers.SHORTCUT_CATEGORIES.some(c => c.key === item.category));
+        assert.ok(Array.isArray(item.mac) && item.mac.length > 0);
+        assert.ok(Array.isArray(item.windows) && item.windows.length > 0);
+    }
+    assert.equal(helpers.detectShortcutPlatform('MacIntel', 'Macintosh'), 'mac');
+    assert.equal(helpers.detectShortcutPlatform('Win32', 'Windows NT'), 'windows');
+    assert.deepEqual(helpers.filterBitableShortcuts('复制', 'all', 'windows').map(i => i.id), ['copy']);
+    assert.ok(helpers.filterBitableShortcuts('Ctrl + F', 'all', 'windows').some(i => i.id === 'find-table'));
+    assert.equal(helpers.filterBitableShortcuts('', 'view', 'mac').length, 5);
+    assert.equal(helpers.filterBitableShortcuts('不存在的操作', 'all', 'windows').length, 0);
+    assert.deepEqual(helpers.getShortcutCombos(helpers.BITABLE_SHORTCUTS.find(i => i.id === 'redo'), 'mac'), [['⌘', 'Y'], ['⌘', 'Shift', 'Z']]);
 });
 
 test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {
