@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.2.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、未锁定公共视图防改乱提醒、高危删除/清空二次确认、字段配置「只看显示」过滤，以及可拖动迷你开关面板与一键检查更新。
+// @version      0.3.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（修改弹窗提醒 + 保存二次确认弹窗）、字段配置「只看显示」过滤隐藏字段，以及可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,19 +26,17 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.2.0';
+        : '0.3.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
-    const BANNER_ID = 'fbe-view-guard-banner';
-    const CONFIRM_OVERLAY_ID = 'fbe-danger-confirm-overlay';
+    const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const STYLE_ID = 'fbe-enhance-style';
 
     const DEFAULT_SETTINGS = Object.freeze({
         disableMentionNotify: true,
         viewGuard: true,
-        dangerConfirm: true,
         fieldConfigOnlyVisible: true,
     });
 
@@ -50,13 +48,8 @@
         },
         {
             key: 'viewGuard',
-            label: '公共视图防改乱',
-            hint: '未锁定视图修改筛选/排序/分组时弹出提醒',
-        },
-        {
-            key: 'dangerConfirm',
-            label: '高危操作二次确认',
-            hint: '删除表/视图/字段/记录或清空数据时二次拦截',
+            label: '公共视图防乱改',
+            hint: '改视图时弹窗提醒，点击「保存」时二次弹窗确认',
         },
         {
             key: 'fieldConfigOnlyVisible',
@@ -66,7 +59,7 @@
     ];
 
     // =========================================================================
-    // Pure helper functions (also directly unit-tested)
+    // Pure helper functions (directly unit-tested)
     // =========================================================================
 
     function compareScriptVersions(a, b) {
@@ -123,6 +116,12 @@
         return el.getAttribute?.('class') || '';
     }
 
+    function parseRgbLuminance(color) {
+        const m = String(color || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+        if (!m) return null;
+        return 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+    }
+
     function getCurrentViewKey(href) {
         try {
             const url = new URL(href || location.href);
@@ -134,17 +133,27 @@
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Field Config Panel detection & row visibility classification
+    // -------------------------------------------------------------------------
+
+    const FIELD_BATCH_ACTION_RE = /^(全部隐藏|隐藏全部|隐藏所有|隐藏所有字段|全部显示|显示全部|显示所有|显示所有字段|Hide all|Show all)$/i;
+    const FIELD_PANEL_TEXT_RE = /(全部隐藏|隐藏全部|隐藏所有|隐藏所有字段|全部显示|显示全部|显示所有|显示所有字段|Hide all|Show all)/i;
+    const FIELD_ADD_TEXT_RE = /^(新增字段|新建字段|添加字段|Add field)$/i;
+    const FIELD_SEARCH_PLACEHOLDER_RE = /(搜索字段|查找字段|搜索列名|搜索|Search)/i;
+    const FIELD_PANEL_CLASS_RE = /field[-_]?config|fieldConfig|field[-_]?manage|fieldManage|field[-_]?setting|fieldSetting|field[-_]?panel|fieldPanel|column[-_]?config|columnConfig/i;
+
     /**
      * Determine whether a field row inside Feishu Bitable's "字段配置" panel
      * is currently visible (true), hidden (false), or unknown (null).
      */
-    function isFieldRowVisible(row) {
+    function isFieldRowVisible(row, context = null) {
         if (!row || row.nodeType !== 1) return null;
 
-        // 1. Explicit data attributes on row or toggle descendants
-        const dataHost = row.matches?.('[data-visible], [data-hidden]')
+        // 1. Explicit data attributes on row or descendants
+        const dataHost = row.matches?.('[data-visible], [data-hidden], [data-checked]')
             ? row
-            : row.querySelector?.('[data-visible], [data-hidden]');
+            : row.querySelector?.('[data-visible], [data-hidden], [data-checked]');
         if (dataHost) {
             const dataHidden = dataHost.getAttribute('data-hidden');
             if (dataHidden === 'true' || dataHidden === '1') return false;
@@ -152,19 +161,20 @@
             const dataVisible = dataHost.getAttribute('data-visible');
             if (dataVisible === 'true' || dataVisible === '1') return true;
             if (dataVisible === 'false' || dataVisible === '0') return false;
+            const dataChecked = dataHost.getAttribute('data-checked');
+            if (dataChecked === 'true' || dataChecked === '1') return true;
+            if (dataChecked === 'false' || dataChecked === '0') return false;
         }
 
         // 2. Native checkbox input
         const checkbox = row.querySelector?.('input[type="checkbox"]');
-        if (checkbox) {
-            if (typeof checkbox.checked === 'boolean') {
-                if (checkbox.disabled && !checkbox.checked) {
-                    const wrap = checkbox.closest?.('[class*="switch"], [class*="checkbox"]');
-                    const wrapCls = getClassString(wrap);
-                    if (/checked|active/i.test(wrapCls) && !/unchecked/i.test(wrapCls)) return true;
-                }
-                return checkbox.checked;
+        if (checkbox && typeof checkbox.checked === 'boolean') {
+            if (checkbox.disabled && !checkbox.checked) {
+                const wrap = checkbox.closest?.('[class*="switch"], [class*="checkbox"]');
+                const wrapCls = getClassString(wrap);
+                if (/checked|active/i.test(wrapCls) && !/unchecked/i.test(wrapCls)) return true;
             }
+            return checkbox.checked;
         }
 
         // 3. ARIA switch / checkbox
@@ -175,34 +185,40 @@
             if (checked === 'false') return false;
         }
 
-        // 4. Feishu Universe Design / Semi / custom switch classes
+        // 4. Feishu Universe Design / Semi / custom switch classes (plus background color fallback)
         const switchEl = row.querySelector?.('.ud__switch, .semi-switch, [class*="switch"]');
         if (switchEl) {
             const cls = getClassString(switchEl);
             if (/(?:^|[\s_-])unchecked(?:$|[\s_-])|(?:^|[\s_-])switch[-_]?off(?:$|[\s_-])/i.test(cls)) return false;
             if (/(?:^|[\s_-])checked(?:$|[\s_-])|(?:^|[\s_-])active(?:$|[\s_-])|(?:^|[\s_-])switch[-_]?on(?:$|[\s_-])/i.test(cls)) return true;
+            if (typeof getComputedStyle === 'function') {
+                const bg = getComputedStyle(switchEl).backgroundColor || '';
+                const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+                if (m) {
+                    const [, r, g, b] = m.map(Number);
+                    if (b > r + 35 && b > 140) return true; // Feishu blue active switch
+                    if (Math.abs(r - g) < 18 && Math.abs(g - b) < 18 && r > 150) return false; // Gray inactive switch
+                }
+            }
             if (switchEl.getAttribute('aria-disabled') === 'true' || /(?:^|[\s_-])disabled(?:$|[\s_-])/i.test(cls)) {
-                // Primary/index column switch is disabled and always visible
                 return true;
             }
             return false;
         }
 
-        // 5. Eye / visibility toggle icon button (two-pass so child invisible icon beats parent wrapper class)
+        // 5. Two-pass eye / visibility icon inspection (including Universe Design SVG data-icon & xlink:href)
         const iconCandidates = Array.from(row.querySelectorAll?.(
-            'button, [role="button"], [class*="eye"], [class*="visible"], [class*="invisible"], [class*="hide"], [data-testid*="eye"], [data-testid*="visible"], [data-testid*="hide"], svg, use'
+            'button, [role="button"], span, i, svg, use, [data-icon], [data-testid]'
         ) || []);
 
-        const hiddenIconPattern = /invisible|unvisible|not[-_]?visible|eye[-_]?off|eye[-_]?close|eye[-_]?slash|eye[-_]?hide|hide[-_]?eye|icon[-_]?hide|hide[-_]?outlined|field[-_]?hide|hidden[-_]?icon/i;
-        const visibleIconPattern = /eye[-_]?open|eye[-_]?on|eye[-_]?show|visible[-_]?icon|visible[-_]?outlined|icon[-_]?show|icon[-_]?visible/i;
+        const hiddenIconPattern = /invisible|unvisible|not[-_]?visible|eye[-_]?off|eye[-_]?close|eye[-_]?slash|eye[-_]?hide|hide[-_]?eye|icon[-_]?hide|hide[-_]?outlined|field[-_]?hide|hidden[-_]?icon|close[-_]?eye/i;
+        const visibleIconPattern = /eye[-_]?open|eye[-_]?on|eye[-_]?show|visible[-_]?icon|visible[-_]?outlined|icon[-_]?show|icon[-_]?visible|open[-_]?eye/i;
 
-        // Pass 1: explicit hidden icon or explicit action label
+        // Pass 1: action labels or explicit hidden icons always win over parent wrapper classes
         for (const el of iconCandidates) {
             const label = cleanText(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '');
             if (label) {
-                // Action label "显示" / "取消隐藏" means the field is currently hidden
                 if (/^(显示|显示字段|取消隐藏|show|unhide)/i.test(label)) return false;
-                // Action label "隐藏" means the field is currently visible
                 if (/^(隐藏|隐藏字段|hide)/i.test(label)) return true;
             }
             const meta = [
@@ -215,7 +231,7 @@
             if (hiddenIconPattern.test(meta)) return false;
         }
 
-        // Pass 2: explicit visible icon or aria-pressed state
+        // Pass 2: explicit visible icons or aria-pressed state
         for (const el of iconCandidates) {
             const meta = [
                 getClassString(el),
@@ -233,27 +249,79 @@
 
         // 6. Row-level hidden class fallback
         const rowCls = getClassString(row);
-        if (/(?:^|[\s_-])(is[-_]?hidden|field[-_]?hidden|hidden[-_]?field|row[-_]?hidden|item[-_]?hidden|invisible|unvisible|unchecked)(?:$|[\s_-])/i.test(rowCls)) {
+        if (/(?:^|[\s_-])(is[-_]?hidden|field[-_]?hidden|hidden[-_]?field|row[-_]?hidden|item[-_]?hidden|invisible|unvisible|unchecked|dimmed|muted|disabled[-_]?row)(?:$|[\s_-])/i.test(rowCls)) {
             return false;
         }
         if (/(?:^|[\s_-])(is[-_]?visible|field[-_]?visible|visible[-_]?field|checked)(?:$|[\s_-])/i.test(rowCls)) {
             return true;
         }
 
+        // 7. Computed visual style fallback (muted text / low opacity compared to sibling rows)
+        if (typeof getComputedStyle === 'function') {
+            const rowStyle = getComputedStyle(row);
+            const rowOpacity = parseFloat(rowStyle.opacity);
+            if (Number.isFinite(rowOpacity) && rowOpacity > 0 && rowOpacity <= 0.65) {
+                return false;
+            }
+            if (context && context.hasDarkRow) {
+                const lum = getRowTextLuminance(row);
+                if (lum !== null && lum >= 120) return false;
+                if (lum !== null && lum <= 85) return true;
+            }
+        }
+
         return null;
+    }
+
+    function getRowTextLuminance(row) {
+        if (typeof getComputedStyle !== 'function' || !row) return null;
+        const textNodeHost = row.querySelector?.('[class*="name"], [class*="title"], [class*="label"], [class*="text"], span') || row;
+        return parseRgbLuminance(getComputedStyle(textNodeHost).color);
+    }
+
+    function buildRowVisibilityContext(rows) {
+        let hasDarkRow = false;
+        if (typeof getComputedStyle === 'function') {
+            for (const row of rows) {
+                const lum = getRowTextLuminance(row);
+                if (lum !== null && lum <= 85) {
+                    hasDarkRow = true;
+                    break;
+                }
+            }
+        }
+        return { hasDarkRow };
+    }
+
+    function promoteSingleChildWrapper(el, panel) {
+        const p = el.parentElement;
+        if (
+            p
+            && p !== panel
+            && p.children.length === 1
+            && p.matches?.('[role="listitem"], [draggable="true"], [data-rbd-draggable-id], [data-index]')
+        ) {
+            return p;
+        }
+        return el;
     }
 
     /**
      * Find field item rows inside a "字段配置" panel container.
+     * Supports explicit classes, switch/eye toggle grouping, AND generic list fallback.
      */
     function findFieldConfigRows(panel) {
         if (!panel || panel.nodeType !== 1) return [];
 
-        const isExcluded = (el) => Boolean(
-            el.closest?.('[data-fbe-ui="1"]')
-            || el.hasAttribute?.('data-fbe-ui')
-            || /^(全部隐藏|隐藏全部|全部显示|显示全部|新增字段|新建字段|添加字段|字段配置|只看显示)$/.test(cleanText(el.textContent))
-        );
+        const isExcluded = (el) => {
+            if (!el || el.nodeType !== 1) return true;
+            if (el.closest?.('[data-fbe-ui="1"]') || el.hasAttribute?.('data-fbe-ui')) return true;
+            const text = cleanText(el.textContent);
+            if (!text) return true;
+            if (FIELD_BATCH_ACTION_RE.test(text) || FIELD_ADD_TEXT_RE.test(text)) return true;
+            if (/^(字段配置|字段管理|管理字段|只看显示|固定列|冻结列)$/.test(text)) return true;
+            return false;
+        };
 
         // Strategy 1: explicit class / data attributes
         const explicitSelectors = [
@@ -266,65 +334,69 @@
             '[class*="fieldSettingItem"]',
             '[class*="field-manage-item"]',
             '[class*="fieldManageItem"]',
+            '[class*="field-list-item"]',
+            '[class*="fieldListItem"]',
             '[class*="field-item"]',
             '[class*="fieldItem"]',
             '[class*="column-item"]',
         ];
         for (const selector of explicitSelectors) {
-            const matches = Array.from(panel.querySelectorAll(selector))
-                .filter(el => !isExcluded(el) && isFieldRowVisible(el) !== null);
+            const matches = Array.from(panel.querySelectorAll(selector)).filter(el => !isExcluded(el));
             if (matches.length > 0) {
-                // Avoid returning nested descendants if both parent and child matched
                 const deduped = matches.filter(el => !matches.some(other => other !== el && other.contains(el)));
-                // Promote to immediate sole-child DnD/listitem wrapper to avoid leaving empty slots
-                return deduped.map(el => {
-                    const p = el.parentElement;
-                    if (
-                        p
-                        && p !== panel
-                        && p.children.length === 1
-                        && p.matches?.('[role="listitem"], [draggable="true"], [data-rbd-draggable-id]')
-                    ) {
-                        return p;
-                    }
-                    return el;
-                });
+                return deduped.map(el => promoteSingleChildWrapper(el, panel));
             }
         }
 
-        // Strategy 2: structural fallback from repeating switch/checkbox/eye toggles
+        // Strategy 2: structural fallback from repeating switch / checkbox / eye / icon controls
         const toggles = Array.from(panel.querySelectorAll(
-            'input[type="checkbox"], [role="switch"], .ud__switch, .semi-switch, [class*="switch"], [class*="eye"], [aria-label*="隐藏"], [aria-label*="显示"], [title*="隐藏"], [title*="显示"]'
+            'input[type="checkbox"], [role="switch"], .ud__switch, .semi-switch, [class*="switch"], [class*="eye"], [class*="visible"], [class*="invisible"], [data-icon*="Visible"], [data-icon*="Invisible"], [data-icon*="Eye"], [aria-label*="隐藏"], [aria-label*="显示"], [title*="隐藏"], [title*="显示"]'
         )).filter(el => !isExcluded(el));
 
-        if (toggles.length === 0) return [];
-
-        // Deduplicate toggles that sit inside another matched toggle
-        const leafToggles = toggles.filter(el => !toggles.some(other => other !== el && el.contains(other)));
-
-        // Group ancestor rows by their parent container to find the repeating field list
-        const parentGroups = new Map();
-        for (const toggle of leafToggles) {
-            let cur = toggle.parentElement;
-            let depth = 0;
-            while (cur && cur !== panel && depth < 6) {
-                const parent = cur.parentElement;
-                if (!parent || parent === panel.parentElement) break;
-                if (!parentGroups.has(parent)) parentGroups.set(parent, new Set());
-                parentGroups.get(parent).add(cur);
-                cur = parent;
-                depth += 1;
+        if (toggles.length > 0) {
+            const leafToggles = toggles.filter(el => !toggles.some(other => other !== el && el.contains(other)));
+            const parentGroups = new Map();
+            for (const toggle of leafToggles) {
+                let cur = toggle.parentElement;
+                let depth = 0;
+                while (cur && cur !== panel && depth < 6) {
+                    const parent = cur.parentElement;
+                    if (!parent || parent === panel.parentElement) break;
+                    if (!parentGroups.has(parent)) parentGroups.set(parent, new Set());
+                    parentGroups.get(parent).add(cur);
+                    cur = parent;
+                    depth += 1;
+                }
             }
+            let bestRows = [];
+            for (const [, rowSet] of parentGroups) {
+                const rows = Array.from(rowSet).filter(row => !isExcluded(row));
+                if (rows.length > bestRows.length) bestRows = rows;
+            }
+            if (bestRows.length > 0) return bestRows;
         }
 
-        let bestRows = [];
-        for (const [, rowSet] of parentGroups) {
-            const rows = Array.from(rowSet).filter(row => !isExcluded(row) && isFieldRowVisible(row) !== null);
-            if (rows.length > bestRows.length) {
-                bestRows = rows;
+        // Strategy 3: pure structural list container fallback (handles obfuscated class names)
+        let bestContainerChildren = [];
+        const containers = Array.from(panel.querySelectorAll('div, ul, ol'));
+        for (const container of containers) {
+            if (container.closest?.('[data-fbe-ui="1"]')) continue;
+            const kids = Array.from(container.children).filter(child => {
+                if (isExcluded(child)) return false;
+                if (child.querySelector?.('input[type="text"], input[type="search"]')) return false;
+                const hasControlOrIcon = Boolean(child.querySelector?.('svg, input, button, [role="switch"], [role="checkbox"], [class*="switch"]'));
+                if (!hasControlOrIcon) return false;
+                if (typeof child.getBoundingClientRect === 'function') {
+                    const rect = child.getBoundingClientRect();
+                    if (rect.height > 0 && (rect.height < 20 || rect.height > 72)) return false;
+                }
+                return true;
+            });
+            if (kids.length >= 2 && kids.length > bestContainerChildren.length) {
+                bestContainerChildren = kids;
             }
         }
-        return bestRows;
+        return bestContainerChildren;
     }
 
     /**
@@ -332,99 +404,107 @@
      */
     function isFieldConfigPanel(el) {
         if (!el || el.nodeType !== 1) return false;
-        if (el.id === UI_ROOT_ID || el.closest?.(`#${UI_ROOT_ID}`) || el.closest?.(`#${CONFIRM_OVERLAY_ID}`)) {
+        if (el.id === UI_ROOT_ID || el.closest?.(`#${UI_ROOT_ID}`) || el.closest?.(`#${MODAL_OVERLAY_ID}`)) {
             return false;
         }
+
+        // Reject full-screen / root layout containers
+        if (typeof el.getBoundingClientRect === 'function' && typeof window !== 'undefined' && window.innerWidth) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 150 || rect.height < 100) return false;
+            if (rect.width > Math.max(720, window.innerWidth * 0.7)) return false;
+        }
+
         const cls = getClassString(el);
         const testId = el.getAttribute?.('data-testid') || '';
-        const hasExplicitHint = /field[-_]?config|fieldConfig|field[-_]?manage|fieldManage|field[-_]?setting|column[-_]?config/i.test(`${cls} ${testId}`);
+        const hasExplicitClass = FIELD_PANEL_CLASS_RE.test(`${cls} ${testId}`);
 
         const text = cleanText(el.textContent);
-        const hasBatchAction = /(全部隐藏|隐藏全部|全部显示|显示全部|Hide all|Show all)/i.test(text);
+        const hasBatchAction = FIELD_PANEL_TEXT_RE.test(text);
+        const hasAddField = /(新增字段|新建字段|添加字段|Add field)/i.test(text);
         const hasTitle = /(字段配置|字段管理|管理字段|Field configuration|Manage fields)/i.test(text);
-        const hasSearchInput = Boolean(el.querySelector?.(
-            'input[placeholder*="搜索字段"], input[placeholder*="查找字段"], input[placeholder*="Search field"], input[placeholder*="搜索"]'
+        const hasSearchInput = Boolean(Array.from(el.querySelectorAll?.('input') || []).some(
+            input => FIELD_SEARCH_PLACEHOLDER_RE.test(input.getAttribute?.('placeholder') || '')
         ));
 
-        if (!hasExplicitHint && !hasBatchAction && !(hasTitle && hasSearchInput)) {
-            return false;
+        const hasRows = findFieldConfigRows(el).length > 0;
+
+        if (hasExplicitClass && (hasRows || (hasSearchInput && (hasBatchAction || hasAddField)))) {
+            return true;
         }
-        const rows = findFieldConfigRows(el);
-        return rows.length > 0;
+        if (hasBatchAction && (hasRows || hasSearchInput)) {
+            return true;
+        }
+        if (hasTitle && hasSearchInput && (hasRows || hasAddField)) {
+            return true;
+        }
+        if (hasAddField && hasSearchInput && hasRows) {
+            return true;
+        }
+        return false;
     }
 
     /**
-     * Classify whether clicking target is a high-risk destructive action.
-     * Returns { actionLabel, detail, category } or null.
+     * Discover open "字段配置" panels anywhere in the document using
+     * anchor-upward search (immune to obfuscated popover class names).
      */
-    function classifyDangerClick(target) {
-        if (!target || target.nodeType !== 1) return null;
-        if (target.closest?.(`#${UI_ROOT_ID}, #${BANNER_ID}, #${CONFIRM_OVERLAY_ID}`)) return null;
+    function findFieldConfigPanels(doc = document) {
+        if (!doc) return [];
+        const candidates = new Set();
 
-        const clickable = target.closest?.('button, [role="button"], [role="menuitem"], li, a, [class*="menu-item"], [class*="dropdown-item"]') || target;
-        if (clickable.disabled || clickable.getAttribute?.('aria-disabled') === 'true') return null;
-
-        const buttonText = cleanText(clickable.textContent);
-        if (!buttonText || buttonText.length > 40) return null;
-
-        // Ignore explicit cancel / close buttons
-        if (/^(取消|关闭|返回|暂不|保留|Cancel|Close)$/i.test(buttonText)) return null;
-
-        // Case 1: Confirm button inside a modal / alertdialog
-        const dialog = clickable.closest?.(
-            '[role="dialog"], [role="alertdialog"], dialog[open], .ud__modal, .ud__dialog, .semi-modal, .arco-modal, .ant-modal, [class*="modal-content"], [class*="dialog-content"]'
-        );
-        if (dialog) {
-            const dialogText = cleanText(dialog.textContent);
-            const btnCls = getClassString(clickable);
-            const isConfirmBtn = /^(删除|确认删除|确定删除|确定|确认|清空|确认清空|继续删除|永久删除|Delete|Confirm|Clear)$/i.test(buttonText)
-                || (/(删除|清空|Delete|Clear)/i.test(buttonText) && /danger|error|destructive|red|primary/i.test(btnCls));
-            const dangerContextMatch = dialogText.match(
-                /(删除数据表|删除此表|删除表格|删除视图|删除字段|删除该字段|删除列|删除所选记录|删除记录|批量删除|清空数据|清空内容|清空字段|清空记录|永久删除|不可恢复|Delete table|Delete view|Delete field|Delete record|Clear)/i
-            );
-            if (isConfirmBtn && dangerContextMatch) {
-                const actionLabel = dangerContextMatch[1];
-                return {
-                    actionLabel,
-                    detail: `即将在弹窗中点击「${buttonText}」执行「${actionLabel}」，请确认操作无误。`,
-                    category: `modal:${actionLabel}`,
-                    clickable,
-                };
-            }
-            return null;
-        }
-
-        // Case 2: Direct destructive menu items (operations that may execute immediately without native modal)
-        const inMenu = Boolean(clickable.closest?.(
-            '[role="menu"], [role="listbox"], .ud__menu, .ud__dropdown, .ud__popover, [class*="menu"], [class*="dropdown"], [class*="context"]'
+        // 1. Anchor-upward search from batch action buttons ("全部隐藏"/"隐藏全部"/"全部显示"/"显示全部") or "新增字段"
+        const anchorNodes = Array.from(doc.querySelectorAll(
+            'button, [role="button"], span, div, a, input'
         ));
-        if (inMenu) {
-            const directDangerMatch = buttonText.match(
-                /^(删除所选记录|删除记录|删除行|批量删除|清空内容|清空数据|清空字段|清空记录|清空单元格|Delete record|Delete rows|Clear content)$/i
-            );
-            if (directDangerMatch) {
-                const actionLabel = directDangerMatch[1];
-                return {
-                    actionLabel,
-                    detail: `即将执行「${actionLabel}」，此操作可能直接修改或移除数据，请确认。`,
-                    category: `direct:${actionLabel}`,
-                    clickable,
-                };
+        for (const node of anchorNodes) {
+            if (node.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) continue;
+            let isAnchor = false;
+            if (node.tagName === 'INPUT') {
+                isAnchor = FIELD_SEARCH_PLACEHOLDER_RE.test(node.getAttribute?.('placeholder') || '');
+            } else if (node.children.length <= 2) {
+                const txt = cleanText(node.textContent);
+                isAnchor = FIELD_BATCH_ACTION_RE.test(txt) || FIELD_ADD_TEXT_RE.test(txt);
+            }
+            if (!isAnchor) continue;
+            if (!isElementVisible(node)) continue;
+
+            // Walk upward to find the panel wrapper
+            let cur = node.parentElement;
+            let depth = 0;
+            while (cur && cur !== doc.body && cur !== doc.documentElement && depth < 10) {
+                if (isElementVisible(cur) && isFieldConfigPanel(cur)) {
+                    candidates.add(cur);
+                    break;
+                }
+                cur = cur.parentElement;
+                depth += 1;
             }
         }
 
-        return null;
+        // 2. Direct class-hint fallback
+        const classHits = Array.from(doc.querySelectorAll(
+            '[class*="field-config"], [class*="fieldConfig"], [class*="field-manage"], [class*="fieldManage"], [class*="field-setting"], [class*="fieldPanel"], [class*="field-panel"]'
+        ));
+        for (const el of classHits) {
+            if (isElementVisible(el) && isFieldConfigPanel(el)) {
+                candidates.add(el);
+            }
+        }
+
+        const list = Array.from(candidates);
+        // Keep only innermost panels to avoid duplicate injection on nested wrappers
+        return list.filter(el => !list.some(other => other !== el && el.contains(other)));
     }
 
-    /**
-     * Detect whether a clicked toolbar control or active popover indicates
-     * modifying Filter / Sort / Group on the current view.
-     */
+    // -------------------------------------------------------------------------
+    // Public View Guard: modify warning + "清除 / 保存" bar Save intercept
+    // -------------------------------------------------------------------------
+
     function matchViewConfigTrigger(target) {
         if (!target || target.nodeType !== 1) return null;
-        if (target.closest?.(`#${UI_ROOT_ID}, #${BANNER_ID}, #${CONFIRM_OVERLAY_ID}`)) return null;
+        if (target.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) return null;
 
-        const control = target.closest?.('button, [role="button"], [class*="toolbar-item"], [class*="tool-item"], [class*="action-item"]') || target;
+        const control = target.closest?.('button, [role="button"], [class*="toolbar-item"], [class*="tool-item"], [class*="action-item"], [class*="toolbar"]') || target;
         const label = cleanText(
             control.textContent
             || control.getAttribute?.('aria-label')
@@ -432,8 +512,7 @@
             || ''
         );
 
-        // Toolbar buttons: "筛选", "筛选 2", "排序", "分组", etc.
-        const toolbarMatch = label.match(/^(筛选|排序|分组|Filter|Sort|Group)(?:\s*\d+)?$/i);
+        const toolbarMatch = label.match(/^(筛选|排序|分组|视图配置|Filter|Sort|Group)(?:\s*\d+)?$/i);
         if (toolbarMatch) {
             const inToolbar = Boolean(control.closest?.(
                 '[class*="toolbar"], [class*="tool-bar"], [class*="view-bar"], [class*="header"], #bitable-container, #bitable'
@@ -441,7 +520,6 @@
             if (inToolbar) return toolbarMatch[1];
         }
 
-        // Interaction inside an open filter/sort/group popover
         const popover = target.closest?.(
             '[class*="filter-panel"], [class*="filterPanel"], [class*="sort-panel"], [class*="sortPanel"], [class*="group-panel"], [class*="groupPanel"], .ud__popover, [role="dialog"]'
         );
@@ -456,30 +534,101 @@
         return null;
     }
 
+    function matchFieldConfigToolbarClick(target) {
+        if (!target || target.nodeType !== 1) return false;
+        if (target.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) return false;
+        const control = target.closest?.('button, [role="button"], [class*="toolbar-item"], [class*="tool-item"], [class*="action-item"], span, div') || target;
+        const label = cleanText(control.textContent);
+        return /^(字段配置|字段管理|隐藏字段|字段)(?:\s*\d+)?$/i.test(label);
+    }
+
     /**
-     * Best-effort check whether the active Feishu Bitable view is locked.
+     * Detect Feishu Bitable's temporary view-change bar (e.g. "你调整了排序 清除 保存")
+     * when the user clicks the "保存" button.
+     * Returns { summary, clickable } or null.
      */
+    function classifyViewSaveClick(target) {
+        if (!target || target.nodeType !== 1) return null;
+        if (target.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) return null;
+
+        // Find the clicked "保存" element
+        let clickable = null;
+        let cur = target;
+        let depth = 0;
+        while (cur && depth < 4) {
+            const txt = cleanText(cur.textContent);
+            if (/^(保存|保存视图|保存更改|保存修改|Save)$/i.test(txt)) {
+                clickable = cur;
+                break;
+            }
+            cur = cur.parentElement;
+            depth += 1;
+        }
+        if (!clickable) return null;
+        if (clickable.disabled || clickable.getAttribute?.('aria-disabled') === 'true') return null;
+
+        // Walk up to check if this "保存" belongs to the "你调整了xxx 清除 保存" capsule bar
+        let bar = clickable.parentElement;
+        let up = 0;
+        while (bar && up < 6) {
+            const barText = cleanText(bar.textContent);
+            if (barText.length > 140) break;
+
+            const hasClear = /(?:^|\s)(清除|重置|恢复默认|取消修改|Clear|Discard)(?:\s|$)/i.test(barText)
+                || Array.from(bar.querySelectorAll?.('button, [role="button"], span, a, div') || []).some(
+                    el => el !== clickable && /^(清除|重置|Clear|Discard)$/i.test(cleanText(el.textContent))
+                );
+
+            const hasViewChangeText = /(你(调整|修改|更改|改变)了|已(调整|修改|更改)|排序|筛选|分组|字段配置|视图配置|行高|冻结|条件格式|视图)/i.test(barText);
+
+            if (hasClear && hasViewChangeText) {
+                const summary = cleanText(
+                    barText
+                        .replace(/清除/g, '')
+                        .replace(/保存视图|保存更改|保存修改|保存/g, '')
+                ) || '视图配置调整';
+                return {
+                    summary,
+                    clickable,
+                    bar,
+                };
+            }
+            bar = bar.parentElement;
+            up += 1;
+        }
+        return null;
+    }
+
+    /**
+     * Detect if a newly rendered DOM node contains Feishu's "你调整了xxx 清除 保存" bar.
+     */
+    function findViewChangeSummaryInNode(root) {
+        if (!root || root.nodeType !== 1) return null;
+        if (root.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) return null;
+        const text = cleanText(root.textContent);
+        if (!text || text.length > 180) return null;
+        const m = text.match(/(你(?:调整|修改|更改|改变)了[^\s清除保存]{1,16})/);
+        if (m && /清除/.test(text) && /保存/.test(text)) {
+            return m[1];
+        }
+        return null;
+    }
+
     function isCurrentViewLocked(doc = document) {
         if (!doc) return false;
         const lockSelectors = [
-            '[data-testid*="view-lock"]',
             '[data-testid*="unlock-view"]',
-            '[class*="view-lock"]',
-            '[class*="viewLock"]',
-            '[class*="locked-view"]',
-            '[class*="view-locked"]',
-            '[aria-label*="已锁定"]',
+            '[aria-label*="视图已锁定"]',
             '[aria-label*="解锁视图"]',
-            '[title*="已锁定"]',
+            '[title*="视图已锁定"]',
             '[title*="解锁视图"]',
         ];
         for (const selector of lockSelectors) {
             const nodes = doc.querySelectorAll?.(selector) || [];
             for (const node of nodes) {
                 if (!isElementVisible(node)) continue;
-                const meta = `${getClassString(node)} ${node.getAttribute?.('aria-label') || ''} ${node.getAttribute?.('title') || ''} ${cleanText(node.textContent)}`;
-                if (/unlock[-_]?view|已锁定|解锁视图|视图已锁定|is[-_]?locked|view[-_]?locked/i.test(meta)
-                    && !/未锁定/i.test(meta)) {
+                const meta = `${node.getAttribute?.('aria-label') || ''} ${node.getAttribute?.('title') || ''} ${cleanText(node.textContent)}`;
+                if (/(视图已锁定|解锁视图|unlock[-_]?view)/i.test(meta) && !/未锁定/i.test(meta)) {
                     return true;
                 }
             }
@@ -497,11 +646,15 @@
             isFieldRowVisible,
             findFieldConfigRows,
             isFieldConfigPanel,
-            classifyDangerClick,
+            findFieldConfigPanels,
             matchViewConfigTrigger,
+            matchFieldConfigToolbarClick,
+            classifyViewSaveClick,
+            findViewChangeSummaryInNode,
             isCurrentViewLocked,
             getCurrentViewKey,
             DEFAULT_SETTINGS,
+            FEATURE_LIST,
         };
         return;
     }
@@ -590,7 +743,7 @@
             #${UI_ROOT_ID} .fbe-menu {
                 position: absolute;
                 box-sizing: border-box;
-                width: min(268px, calc(100vw - 16px));
+                width: min(272px, calc(100vw - 16px));
                 max-height: calc(100vh - 16px);
                 overflow: auto;
                 padding: 10px;
@@ -752,7 +905,7 @@
                 display: inline-flex;
                 align-items: center;
                 gap: 4px;
-                padding: 3px 9px;
+                padding: 3px 10px;
                 border: 1px solid #dee0e3;
                 border-radius: 5px;
                 background: #ffffff;
@@ -778,86 +931,47 @@
                 white-space: nowrap;
             }
 
-            /* View guard floating top banner */
-            #${BANNER_ID} {
-                position: fixed;
-                top: 12px;
-                left: 50%;
-                transform: translateX(-50%);
-                z-index: 2147483001;
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                max-width: min(680px, calc(100vw - 24px));
-                padding: 8px 14px;
-                border: 1px solid #ffd591;
-                border-radius: 8px;
-                background: #fffbe6;
-                color: #8c4a00;
-                box-shadow: 0 4px 16px rgba(31, 35, 41, 0.14);
-                font: 13px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-            }
-            #${BANNER_ID}[hidden] {
-                display: none !important;
-            }
-            #${BANNER_ID} .fbe-banner-text {
-                flex: 1 1 auto;
-            }
-            #${BANNER_ID} .fbe-banner-actions {
-                display: inline-flex;
-                gap: 6px;
-                flex-shrink: 0;
-            }
-            #${BANNER_ID} .fbe-banner-btn {
-                padding: 3px 8px;
-                border: 1px solid #ffc069;
-                border-radius: 5px;
-                background: #ffffff;
-                color: #8c4a00;
-                font-size: 12px;
-                cursor: pointer;
-            }
-            #${BANNER_ID} .fbe-banner-btn:hover {
-                background: #fff2cc;
-            }
-
-            /* Danger secondary confirmation overlay */
-            #${CONFIRM_OVERLAY_ID} {
+            /* Shared modal overlay for view guard & save confirmation */
+            #${MODAL_OVERLAY_ID} {
                 position: fixed;
                 inset: 0;
                 z-index: 2147483005;
                 display: grid;
                 place-items: center;
                 padding: 16px;
-                background: rgba(31, 35, 41, 0.48);
+                background: rgba(31, 35, 41, 0.45);
                 font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-confirm-card {
-                width: min(400px, 100%);
+            #${MODAL_OVERLAY_ID} .fbe-modal-card {
+                width: min(410px, 100%);
                 padding: 18px 20px;
                 border-radius: 10px;
                 background: #ffffff;
                 color: #1f2329;
                 box-shadow: 0 12px 32px rgba(31, 35, 41, 0.24);
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-confirm-title {
+            #${MODAL_OVERLAY_ID} .fbe-modal-title {
                 margin: 0 0 8px;
                 font-size: 15px;
                 font-weight: 600;
+                color: #d46b08;
+            }
+            #${MODAL_OVERLAY_ID} .fbe-modal-title.is-danger {
                 color: #d83931;
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-confirm-body {
+            #${MODAL_OVERLAY_ID} .fbe-modal-body {
                 margin: 0 0 16px;
                 font-size: 13px;
                 color: #4e5969;
                 word-break: break-word;
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-confirm-actions {
+            #${MODAL_OVERLAY_ID} .fbe-modal-actions {
                 display: flex;
                 justify-content: flex-end;
                 gap: 8px;
+                flex-wrap: wrap;
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-btn-cancel {
+            #${MODAL_OVERLAY_ID} .fbe-btn-secondary {
                 padding: 6px 14px;
                 border: 1px solid #dee0e3;
                 border-radius: 6px;
@@ -866,10 +980,23 @@
                 font: 500 13px/1.4 inherit;
                 cursor: pointer;
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-btn-cancel:hover {
+            #${MODAL_OVERLAY_ID} .fbe-btn-secondary:hover {
                 background: #f5f6f7;
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-btn-danger {
+            #${MODAL_OVERLAY_ID} .fbe-btn-primary {
+                padding: 6px 14px;
+                border: 1px solid #3370ff;
+                border-radius: 6px;
+                background: #3370ff;
+                color: #ffffff;
+                font: 500 13px/1.4 inherit;
+                cursor: pointer;
+            }
+            #${MODAL_OVERLAY_ID} .fbe-btn-primary:hover {
+                background: #245bdb;
+                border-color: #245bdb;
+            }
+            #${MODAL_OVERLAY_ID} .fbe-btn-danger {
                 padding: 6px 14px;
                 border: 1px solid #f54a45;
                 border-radius: 6px;
@@ -878,7 +1005,7 @@
                 font: 500 13px/1.4 inherit;
                 cursor: pointer;
             }
-            #${CONFIRM_OVERLAY_ID} .fbe-btn-danger:hover {
+            #${MODAL_OVERLAY_ID} .fbe-btn-danger:hover {
                 background: #d83931;
                 border-color: #d83931;
             }
@@ -887,7 +1014,7 @@
     }
 
     // =========================================================================
-    // Feature 1: 人员字段默认不通知 (improved & multi-entry)
+    // Feature 1: 人员字段默认不通知
     // =========================================================================
 
     const handledMentionWrappers = new WeakSet();
@@ -955,141 +1082,50 @@
     }
 
     // =========================================================================
-    // Feature 2: 公共视图防改乱提醒 (unlocked view guard)
+    // Feature 2: 公共视图防乱改（弹窗提醒 + 点击「保存」二次弹窗确认）
     // =========================================================================
 
     const mutedViewKeys = new Set();
     let dismissedViewKey = '';
-    let bannerTimer = null;
+    let activeModalCleanup = null;
+    let bypassSaveTarget = null;
+    let saveGraceUntil = 0;
 
-    function getOrCreateViewGuardBanner() {
-        let banner = document.getElementById(BANNER_ID);
-        if (banner) return banner;
-        banner = document.createElement('div');
-        banner.id = BANNER_ID;
-        banner.hidden = true;
-        banner.setAttribute('role', 'status');
-        banner.setAttribute('data-fbe-ui', '1');
-
-        const text = document.createElement('span');
-        text.className = 'fbe-banner-text';
-
-        const actions = document.createElement('span');
-        actions.className = 'fbe-banner-actions';
-
-        const dismissBtn = document.createElement('button');
-        dismissBtn.type = 'button';
-        dismissBtn.className = 'fbe-banner-btn';
-        dismissBtn.textContent = '知道了';
-        dismissBtn.addEventListener('click', () => {
-            dismissedViewKey = getCurrentViewKey(location.href);
-            hideViewGuardBanner();
-        });
-
-        const muteBtn = document.createElement('button');
-        muteBtn.type = 'button';
-        muteBtn.className = 'fbe-banner-btn';
-        muteBtn.textContent = '本视图不再提醒';
-        muteBtn.addEventListener('click', () => {
-            mutedViewKeys.add(getCurrentViewKey(location.href));
-            hideViewGuardBanner();
-        });
-
-        actions.append(dismissBtn, muteBtn);
-        banner.append(text, actions);
-        document.body.append(banner);
-        return banner;
-    }
-
-    function hideViewGuardBanner() {
-        const banner = document.getElementById(BANNER_ID);
-        if (banner) banner.hidden = true;
-        if (bannerTimer) {
-            clearTimeout(bannerTimer);
-            bannerTimer = null;
+    function closeActiveModal() {
+        if (typeof activeModalCleanup === 'function') {
+            activeModalCleanup();
+            activeModalCleanup = null;
         }
     }
 
-    function showViewGuardBanner(actionName) {
-        if (!settings.viewGuard) return;
-        if (window.top !== window.self) return;
-        const viewKey = getCurrentViewKey(location.href);
-        if (mutedViewKeys.has(viewKey) || dismissedViewKey === viewKey) return;
-        if (isCurrentViewLocked(document)) return;
-
-        const banner = getOrCreateViewGuardBanner();
-        const text = banner.querySelector('.fbe-banner-text');
-        if (text) {
-            text.textContent = `当前视图未锁定：正在操作「${actionName}」，修改将同步影响协作视图，请注意确认。`;
-        }
-        banner.hidden = false;
-        if (bannerTimer) clearTimeout(bannerTimer);
-        bannerTimer = setTimeout(() => {
-            hideViewGuardBanner();
-        }, 8000);
-    }
-
-    let lastSeenViewKey = getCurrentViewKey(location.href);
-    function checkViewChanged() {
-        const nextKey = getCurrentViewKey(location.href);
-        if (nextKey !== lastSeenViewKey) {
-            lastSeenViewKey = nextKey;
-            dismissedViewKey = '';
-            hideViewGuardBanner();
-        }
-    }
-
-    // =========================================================================
-    // Feature 3: 高危操作二次确认
-    // =========================================================================
-
-    const approvedDangerGrace = new Map();
-    let bypassClickTarget = null;
-
-    function isDangerGraceActive(category) {
-        const expireAt = approvedDangerGrace.get(category) || 0;
-        if (expireAt > Date.now()) return true;
-        approvedDangerGrace.delete(category);
-        return false;
-    }
-
-    function openDangerConfirmDialog(info) {
-        const existing = document.getElementById(CONFIRM_OVERLAY_ID);
-        if (existing) existing.remove();
+    function showModalDialog({ title, body, danger = false, buttons = [] }) {
+        closeActiveModal();
+        ensureStyles();
 
         const overlay = document.createElement('div');
-        overlay.id = CONFIRM_OVERLAY_ID;
+        overlay.id = MODAL_OVERLAY_ID;
         overlay.setAttribute('role', 'alertdialog');
         overlay.setAttribute('aria-modal', 'true');
         overlay.setAttribute('data-fbe-ui', '1');
 
         const card = document.createElement('div');
-        card.className = 'fbe-confirm-card';
+        card.className = 'fbe-modal-card';
 
-        const title = document.createElement('h3');
-        title.className = 'fbe-confirm-title';
-        title.textContent = `高危操作二次确认：${info.actionLabel}`;
+        const titleEl = document.createElement('h3');
+        titleEl.className = danger ? 'fbe-modal-title is-danger' : 'fbe-modal-title';
+        titleEl.textContent = title;
 
-        const body = document.createElement('p');
-        body.className = 'fbe-confirm-body';
-        body.textContent = info.detail;
+        const bodyEl = document.createElement('p');
+        bodyEl.className = 'fbe-modal-body';
+        bodyEl.textContent = body;
 
         const actions = document.createElement('div');
-        actions.className = 'fbe-confirm-actions';
-
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'fbe-btn-cancel';
-        cancelBtn.textContent = '取消';
-
-        const confirmBtn = document.createElement('button');
-        confirmBtn.type = 'button';
-        confirmBtn.className = 'fbe-btn-danger';
-        confirmBtn.textContent = `确认执行「${info.actionLabel}」`;
+        actions.className = 'fbe-modal-actions';
 
         const close = () => {
             document.removeEventListener('keydown', onKeyDown, true);
             overlay.remove();
+            if (activeModalCleanup === close) activeModalCleanup = null;
         };
 
         const onKeyDown = (event) => {
@@ -1100,37 +1136,111 @@
             }
         };
 
-        cancelBtn.addEventListener('click', close);
+        let focusTarget = null;
+        for (const cfg of buttons) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = cfg.variant === 'danger'
+                ? 'fbe-btn-danger'
+                : (cfg.variant === 'primary' ? 'fbe-btn-primary' : 'fbe-btn-secondary');
+            btn.textContent = cfg.label;
+            btn.addEventListener('click', () => {
+                close();
+                if (typeof cfg.onClick === 'function') cfg.onClick();
+            });
+            actions.append(btn);
+            if (cfg.autoFocus) focusTarget = btn;
+        }
+
         overlay.addEventListener('click', (event) => {
             if (event.target === overlay) close();
         });
-        confirmBtn.addEventListener('click', () => {
-            close();
-            approvedDangerGrace.set(info.category, Date.now() + 4000);
-            // Also grant modal grace for the same action name if direct menu click opens a native modal
-            approvedDangerGrace.set(`modal:${info.actionLabel}`, Date.now() + 4000);
-            if (info.clickable && info.clickable.isConnected) {
-                bypassClickTarget = info.clickable;
-                try {
-                    info.clickable.click();
-                } finally {
-                    setTimeout(() => {
-                        if (bypassClickTarget === info.clickable) bypassClickTarget = null;
-                    }, 0);
-                }
-            }
-        });
 
-        actions.append(cancelBtn, confirmBtn);
-        card.append(title, body, actions);
+        card.append(titleEl, bodyEl, actions);
         overlay.append(card);
         document.body.append(overlay);
         document.addEventListener('keydown', onKeyDown, true);
-        cancelBtn.focus({ preventScroll: true });
+        activeModalCleanup = close;
+        (focusTarget || actions.firstElementChild)?.focus?.({ preventScroll: true });
+    }
+
+    function showViewGuardModal(actionName) {
+        if (!settings.viewGuard) return;
+        if (window.top !== window.self) return;
+        if (document.getElementById(MODAL_OVERLAY_ID)) return;
+
+        const viewKey = getCurrentViewKey(location.href);
+        if (mutedViewKeys.has(viewKey) || dismissedViewKey === viewKey) return;
+        if (isCurrentViewLocked(document)) return;
+
+        showModalDialog({
+            title: '⚠️ 公共视图防乱改提醒',
+            body: `当前视图未锁定，您正在操作「${actionName}」。如果只是个人临时查看，修改后请勿点击「保存」（用完可点「清除」），避免覆盖团队公共视图。`,
+            danger: false,
+            buttons: [
+                {
+                    label: '本视图不再提醒',
+                    variant: 'secondary',
+                    onClick: () => {
+                        mutedViewKeys.add(getCurrentViewKey(location.href));
+                    },
+                },
+                {
+                    label: '我知道了',
+                    variant: 'primary',
+                    autoFocus: true,
+                    onClick: () => {
+                        dismissedViewKey = getCurrentViewKey(location.href);
+                    },
+                },
+            ],
+        });
+    }
+
+    function showViewSaveConfirmModal(info) {
+        showModalDialog({
+            title: '⚠️ 二次确认：保存到公共视图？',
+            body: `检测到视图变更「${info.summary}」。点击「确认保存」后，本次修改将覆盖当前公共视图并同步给所有协作者，确定要保存吗？`,
+            danger: true,
+            buttons: [
+                {
+                    label: '取消，不保存',
+                    variant: 'secondary',
+                    autoFocus: true,
+                },
+                {
+                    label: '确认保存',
+                    variant: 'danger',
+                    onClick: () => {
+                        saveGraceUntil = Date.now() + 3000;
+                        if (info.clickable && info.clickable.isConnected) {
+                            bypassSaveTarget = info.clickable;
+                            try {
+                                info.clickable.click();
+                            } finally {
+                                setTimeout(() => {
+                                    if (bypassSaveTarget === info.clickable) bypassSaveTarget = null;
+                                }, 50);
+                            }
+                        }
+                    },
+                },
+            ],
+        });
+    }
+
+    let lastSeenViewKey = getCurrentViewKey(location.href);
+    function checkViewChanged() {
+        const nextKey = getCurrentViewKey(location.href);
+        if (nextKey !== lastSeenViewKey) {
+            lastSeenViewKey = nextKey;
+            dismissedViewKey = '';
+            closeActiveModal();
+        }
     }
 
     // =========================================================================
-    // Feature 4: 字段配置「只看显示」按钮
+    // Feature 3: 字段配置「只看显示」按钮
     // =========================================================================
 
     const panelFilterState = new WeakMap();
@@ -1141,11 +1251,12 @@
         if (!state || !panel.isConnected) return;
 
         const rows = findFieldConfigRows(panel);
+        const ctx = buildRowVisibilityContext(rows);
         let visibleCount = 0;
         let hiddenCount = 0;
 
         for (const row of rows) {
-            const visible = isFieldRowVisible(row);
+            const visible = isFieldRowVisible(row, ctx);
             if (visible === false) {
                 hiddenCount += 1;
                 if (state.onlyVisible) {
@@ -1176,9 +1287,13 @@
             button.textContent = state.onlyVisible ? '✓ 只看显示' : '只看显示';
         }
         if (stat) {
-            stat.textContent = state.onlyVisible
-                ? `显示 ${visibleCount} 项（已隐藏 ${hiddenCount} 项）`
-                : `显示 ${visibleCount} / 隐藏 ${hiddenCount}`;
+            if (rows.length === 0) {
+                stat.textContent = '未检测到字段项';
+            } else {
+                stat.textContent = state.onlyVisible
+                    ? `显示 ${visibleCount} 项（已藏 ${hiddenCount} 项）`
+                    : `显示 ${visibleCount} / 隐藏 ${hiddenCount}`;
+            }
         }
     }
 
@@ -1224,14 +1339,32 @@
 
         bar.append(button, stat);
 
-        // Prefer inserting right after search box wrapper, or at the top of the panel
-        const searchInput = panel.querySelector(
-            'input[placeholder*="搜索"], input[placeholder*="查找"], input[placeholder*="Search"]'
+        // Insert right after the search box container if found, otherwise at the top of the panel
+        const searchInput = Array.from(panel.querySelectorAll('input')).find(
+            input => FIELD_SEARCH_PLACEHOLDER_RE.test(input.getAttribute('placeholder') || '')
         );
-        const searchContainer = searchInput?.closest?.('[class*="search"], [class*="input-wrapper"], [class*="header"]');
-        if (searchContainer && searchContainer.parentElement && panel.contains(searchContainer.parentElement)) {
-            searchContainer.insertAdjacentElement('afterend', bar);
-        } else {
+        let inserted = false;
+        if (searchInput) {
+            let anchor = searchInput;
+            while (anchor.parentElement && anchor.parentElement !== panel) {
+                const parent = anchor.parentElement;
+                if (parent.children.length > 1 && parent.contains(searchInput)) {
+                    // Check if anchor is the direct child of a vertical stack inside panel
+                    const pStyle = typeof getComputedStyle === 'function' ? getComputedStyle(parent) : null;
+                    if (!pStyle || pStyle.display !== 'flex' || pStyle.flexDirection.startsWith('column')) {
+                        anchor.insertAdjacentElement('afterend', bar);
+                        inserted = true;
+                        break;
+                    }
+                }
+                anchor = parent;
+            }
+            if (!inserted && anchor.parentElement === panel) {
+                anchor.insertAdjacentElement('afterend', bar);
+                inserted = true;
+            }
+        }
+        if (!inserted) {
             panel.insertBefore(bar, panel.firstChild);
         }
 
@@ -1270,7 +1403,7 @@
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['class', 'aria-checked', 'aria-pressed', 'aria-label', 'title', 'checked', 'data-visible', 'data-hidden'],
+            attributeFilter: ['class', 'style', 'aria-checked', 'aria-pressed', 'aria-label', 'title', 'checked', 'data-visible', 'data-hidden', 'data-icon'],
         });
         state.observer = panelObserver;
 
@@ -1282,34 +1415,12 @@
     function scanFieldConfigPanels() {
         if (!settings.fieldConfigOnlyVisible) return;
 
-        // Prune disconnected panels
         for (const panel of Array.from(enhancedPanels)) {
             if (!panel.isConnected) teardownFieldConfigPanel(panel);
         }
 
-        const candidateSelector = [
-            '[class*="field-config"]',
-            '[class*="fieldConfig"]',
-            '[class*="field-manage"]',
-            '[class*="fieldManage"]',
-            '[class*="field-setting"]',
-            '[class*="column-config"]',
-            '.ud__popover',
-            '.ud__popover-content',
-            '.semi-popover',
-            '[role="dialog"]',
-            '[role="tooltip"]',
-        ].join(', ');
-
-        const candidates = Array.from(document.querySelectorAll(candidateSelector))
-            .filter(el => isElementVisible(el) && isFieldConfigPanel(el));
-
-        // Keep only innermost matching panels so we don't inject twice on nested wrappers
-        const innermost = candidates.filter(
-            el => !candidates.some(other => other !== el && el.contains(other))
-        );
-
-        for (const panel of innermost) {
+        const panels = findFieldConfigPanels(document);
+        for (const panel of panels) {
             if (panelFilterState.has(panel)) {
                 applyFieldConfigFilter(panel);
             } else {
@@ -1319,7 +1430,7 @@
     }
 
     // =========================================================================
-    // Feature 6: 迷你浮动入口 + 独立开关 + 一键检查更新
+    // Feature 4: 迷你浮动入口 + 独立开关 + 一键检查更新
     // =========================================================================
 
     let uiHandles = null;
@@ -1428,7 +1539,6 @@
             statusEl.hidden = !message;
         }
 
-        // Update checker (same pattern as feishu-admin-favorites)
         let forceReinstallUntil = 0;
         updateBtn.addEventListener('click', () => {
             if (forceReinstallUntil > Date.now()) {
@@ -1487,7 +1597,6 @@
             });
         });
 
-        // Position & drag logic
         let drag = null;
         let suppressClick = false;
 
@@ -1644,7 +1753,7 @@
             scanMentionWrappers(document.body);
         }
         if (!settings.viewGuard) {
-            hideViewGuardBanner();
+            closeActiveModal();
         }
         if (!settings.fieldConfigOnlyVisible) {
             teardownAllFieldConfigPanels();
@@ -1663,21 +1772,34 @@
         });
     }
 
+    function scheduleBurstFieldScan() {
+        if (!settings.fieldConfigOnlyVisible) return;
+        for (const delay of [60, 180, 400, 800]) {
+            setTimeout(scheduleFieldConfigScan, delay);
+        }
+    }
+
     function installObserversAndListeners() {
         ensureStyles();
         mountLauncherUI();
 
-        // Single clean body observer for mention wrappers and field config panels
         const bodyObserver = new MutationObserver((mutations) => {
             let needFieldScan = false;
             for (const mutation of mutations) {
                 if (mutation.type !== 'childList') continue;
                 for (const node of mutation.addedNodes) {
                     if (node.nodeType !== 1) continue;
-                    if (node.id === UI_ROOT_ID || node.id === BANNER_ID || node.id === CONFIRM_OVERLAY_ID) continue;
+                    if (node.id === UI_ROOT_ID || node.id === MODAL_OVERLAY_ID) continue;
                     if (node.hasAttribute?.('data-fbe-ui')) continue;
+
                     if (settings.disableMentionNotify) {
                         scanMentionWrappers(node);
+                    }
+                    if (settings.viewGuard) {
+                        const summary = findViewChangeSummaryInNode(node);
+                        if (summary) {
+                            showViewGuardModal(summary);
+                        }
                     }
                     needFieldScan = true;
                 }
@@ -1693,51 +1815,50 @@
             subtree: true,
         });
 
-        // Initial pass for any already-mounted elements
         scanMentionWrappers(document.body);
         scanFieldConfigPanels();
 
-        // Capture-phase click handler for danger confirm & view guard
+        // Capture-phase click handler for view guard & "保存" secondary confirmation
         document.addEventListener('click', (event) => {
             checkViewChanged();
             const target = event.target;
             if (!target || target.nodeType !== 1) return;
 
-            // 1. Danger confirm guard
-            if (settings.dangerConfirm) {
-                if (bypassClickTarget && (target === bypassClickTarget || bypassClickTarget.contains(target))) {
+            if (settings.viewGuard) {
+                // 1. Intercept "保存" on the "你调整了xxx 清除 保存" bar
+                if (bypassSaveTarget && (target === bypassSaveTarget || bypassSaveTarget.contains(target))) {
                     return;
                 }
-                const danger = classifyDangerClick(target);
-                if (danger && !isDangerGraceActive(danger.category)) {
+                const saveClick = classifyViewSaveClick(target);
+                if (saveClick && Date.now() > saveGraceUntil) {
                     event.preventDefault();
                     event.stopPropagation();
                     event.stopImmediatePropagation();
-                    openDangerConfirmDialog(danger);
+                    showViewSaveConfirmModal(saveClick);
                     return;
                 }
-            }
 
-            // 2. View guard notice
-            if (settings.viewGuard) {
+                // 2. Pop up reminder when opening/modifying filter/sort/group/view-config
                 const trigger = matchViewConfigTrigger(target);
                 if (trigger) {
-                    showViewGuardBanner(trigger);
+                    showViewGuardModal(trigger);
                 }
             }
 
-            // 3. Re-scan field config panel shortly after toolbar click
+            // 3. Burst scan right after clicking "字段配置" or other toolbar buttons
             if (settings.fieldConfigOnlyVisible) {
-                setTimeout(scheduleFieldConfigScan, 120);
+                if (matchFieldConfigToolbarClick(target)) {
+                    scheduleBurstFieldScan();
+                } else {
+                    setTimeout(scheduleFieldConfigScan, 150);
+                }
             }
         }, true);
 
-        // Watch URL changes for view switches
         window.addEventListener('popstate', checkViewChanged);
         window.addEventListener('hashchange', checkViewChanged);
         setInterval(checkViewChanged, 1500);
 
-        // Cross-tab settings & position sync
         if (typeof GM_addValueChangeListener === 'function') {
             GM_addValueChangeListener(SETTINGS_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;

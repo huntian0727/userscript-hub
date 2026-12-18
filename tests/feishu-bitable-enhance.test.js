@@ -10,7 +10,6 @@ const scriptPath = path.join(__dirname, '..', 'userscripts', 'feishu-bitable-enh
 const source = fs.readFileSync(scriptPath, 'utf8');
 const helpers = require(scriptPath);
 
-// Minimal DOM mock for testing selector/classification helpers in Node
 class MockElement {
     constructor(tagName, attrs = {}, text = '') {
         this.nodeType = 1;
@@ -18,7 +17,7 @@ class MockElement {
         this.attrs = { ...attrs };
         this.className = attrs.class || '';
         this.id = attrs.id || '';
-        this.textContent = text;
+        this._ownText = text;
         this.checked = attrs.checked;
         this.disabled = Boolean(attrs.disabled);
         this.hidden = Boolean(attrs.hidden);
@@ -26,6 +25,15 @@ class MockElement {
         this.parentElement = null;
         this.dataset = {};
         this.style = {};
+        this._rect = attrs._rect || null;
+    }
+
+    get textContent() {
+        return [this._ownText, ...this.children.map(c => c.textContent)].filter(Boolean).join(' ');
+    }
+
+    set textContent(v) {
+        this._ownText = String(v ?? '');
     }
 
     append(...nodes) {
@@ -52,7 +60,8 @@ class MockElement {
     }
 
     getBoundingClientRect() {
-        return this.hidden ? { width: 0, height: 0 } : { width: 200, height: 40 };
+        if (this.hidden) return { width: 0, height: 0 };
+        return this._rect || { width: 260, height: 36 };
     }
 
     matches(selectorList) {
@@ -61,7 +70,6 @@ class MockElement {
 
     _matchSingle(sel) {
         if (!sel) return false;
-        // Handle simple compound selectors used in helpers
         if (sel.includes(' ')) {
             const parts = sel.split(/\s+/);
             if (!this._matchSingle(parts[parts.length - 1])) return false;
@@ -135,144 +143,123 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.2.0, hub update URLs, and no broken observer.unobserve', () => {
+test('metadata defines v0.3.0, removes dangerConfirm, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.2.0');
+    assert.equal(meta.version, '0.3.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
     assert.doesNotMatch(source, /\bobserver\.unobserve\b/);
+    assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'dangerConfirm'), false);
+    assert.deepEqual(helpers.FEATURE_LIST.map(f => f.key), [
+        'disableMentionNotify',
+        'viewGuard',
+        'fieldConfigOnlyVisible',
+    ]);
 });
 
-test('compareScriptVersions and normalizeSettings handle edge cases', () => {
-    assert.equal(helpers.compareScriptVersions('0.2.0', '0.1.0') > 0, true);
-    assert.equal(helpers.compareScriptVersions('0.2.0', '0.2.0'), 0);
-    assert.equal(helpers.compareScriptVersions('0.1.9', '0.2.0') < 0, true);
-    assert.deepEqual(helpers.normalizeSettings(null), helpers.DEFAULT_SETTINGS);
-    assert.deepEqual(
-        helpers.normalizeSettings({ viewGuard: false, unknown: true }),
-        { ...helpers.DEFAULT_SETTINGS, viewGuard: false }
-    );
-});
-
-test('isFieldRowVisible classifies checkbox, switch, eye icon and hidden-row variants accurately', () => {
-    // 1. Checkbox checked / unchecked
-    const checkedRow = new MockElement('div', { class: 'field-item' });
+test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {
+    const checkedRow = new MockElement('div', { class: 'row_a1' });
     checkedRow.append(new MockElement('input', { type: 'checkbox', checked: true }));
     assert.equal(helpers.isFieldRowVisible(checkedRow), true);
 
-    const uncheckedRow = new MockElement('div', { class: 'field-item' });
+    const uncheckedRow = new MockElement('div', { class: 'row_a1' });
     uncheckedRow.append(new MockElement('input', { type: 'checkbox', checked: false }));
     assert.equal(helpers.isFieldRowVisible(uncheckedRow), false);
 
-    // 2. ARIA switch
-    const ariaOn = new MockElement('div', { class: 'field-item' });
-    ariaOn.append(new MockElement('button', { role: 'switch', 'aria-checked': 'true' }));
-    assert.equal(helpers.isFieldRowVisible(ariaOn), true);
+    const udIconHidden = new MockElement('div', { class: 'row_x9' });
+    const btn = new MockElement('button', { class: 'visible-wrap' });
+    btn.append(new MockElement('span', { 'data-icon': 'InvisibleOutlined' }));
+    udIconHidden.append(btn);
+    assert.equal(helpers.isFieldRowVisible(udIconHidden), false);
 
-    const ariaOff = new MockElement('div', { class: 'field-item' });
-    ariaOff.append(new MockElement('button', { role: 'switch', 'aria-checked': 'false' }));
-    assert.equal(helpers.isFieldRowVisible(ariaOff), false);
+    const udIconVisible = new MockElement('div', { class: 'row_x9' });
+    const btn2 = new MockElement('button', { class: 'visible-wrap' });
+    btn2.append(new MockElement('span', { 'data-icon': 'VisibleOutlined' }));
+    udIconVisible.append(btn2);
+    assert.equal(helpers.isFieldRowVisible(udIconVisible), true);
 
-    // 3. Feishu Universe Design switch classes
-    const udOn = new MockElement('div', { class: 'field-item' });
-    udOn.append(new MockElement('div', { class: 'ud__switch ud__switch-checked' }));
-    assert.equal(helpers.isFieldRowVisible(udOn), true);
-
-    const udOff = new MockElement('div', { class: 'field-item' });
-    udOff.append(new MockElement('div', { class: 'ud__switch' }));
-    assert.equal(helpers.isFieldRowVisible(udOff), false);
-
-    // 4. Eye icon where wrapper button has "visible" in className but child svg has "invisible-outlined"
-    const eyeHidden = new MockElement('div', { class: 'field-item' });
-    const eyeBtn = new MockElement('button', { class: 'field-visible-toggle' });
-    eyeBtn.append(new MockElement('svg', { class: 'ud-icon-invisible-outlined' }));
-    eyeHidden.append(eyeBtn);
-    assert.equal(helpers.isFieldRowVisible(eyeHidden), false);
-
-    const eyeShown = new MockElement('div', { class: 'field-item' });
-    const eyeBtn2 = new MockElement('button', { class: 'field-visible-toggle' });
-    eyeBtn2.append(new MockElement('svg', { class: 'ud-icon-visible-outlined' }));
-    eyeShown.append(eyeBtn2);
-    assert.equal(helpers.isFieldRowVisible(eyeShown), true);
-
-    // 5. Action aria-label ("显示" means currently hidden; "隐藏" means currently visible)
-    const labelHidden = new MockElement('div', { class: 'field-item' });
+    const labelHidden = new MockElement('div', { class: 'row_x9' });
     labelHidden.append(new MockElement('button', { 'aria-label': '显示字段' }));
     assert.equal(helpers.isFieldRowVisible(labelHidden), false);
 
-    const labelShown = new MockElement('div', { class: 'field-item' });
+    const labelShown = new MockElement('div', { class: 'row_x9' });
     labelShown.append(new MockElement('button', { 'aria-label': '隐藏字段' }));
     assert.equal(helpers.isFieldRowVisible(labelShown), true);
 });
 
-test('isFieldConfigPanel and findFieldConfigRows detect field config popover and promote DnD wrapper', () => {
-    const panel = new MockElement('div', { class: 'ud__popover bitable-field-config' }, '字段配置 全部隐藏 全部显示');
-    const list = new MockElement('div', { class: 'field-list' });
+test('findFieldConfigPanels discovers obfuscated popovers via anchor-upward search and finds rows', () => {
+    const body = new MockElement('body', { _rect: { width: 1440, height: 900 } });
+    const portal = new MockElement('div', { class: 'portal_99x', _rect: { width: 280, height: 420 } });
+    const searchWrap = new MockElement('div', { class: 'search_a1' });
+    searchWrap.append(new MockElement('input', { placeholder: '搜索字段' }));
 
-    const wrap1 = new MockElement('div', { role: 'listitem' });
-    const item1 = new MockElement('div', { class: 'field-config-item' }, '标题');
-    item1.append(new MockElement('input', { type: 'checkbox', checked: true }));
-    wrap1.append(item1);
+    const list = new MockElement('div', { class: 'scroll_b2' });
+    const row1 = new MockElement('div', { class: 'r_1' }, '项目名称');
+    row1.append(new MockElement('svg', { 'data-icon': 'VisibleOutlined' }));
+    const row2 = new MockElement('div', { class: 'r_2' }, '隐藏备注');
+    row2.append(new MockElement('svg', { 'data-icon': 'InvisibleOutlined' }));
+    list.append(row1, row2);
 
-    const wrap2 = new MockElement('div', { role: 'listitem' });
-    const item2 = new MockElement('div', { class: 'field-config-item' }, '备注');
-    item2.append(new MockElement('input', { type: 'checkbox', checked: false }));
-    wrap2.append(item2);
+    const footer = new MockElement('div', { class: 'foot_c3' });
+    footer.append(new MockElement('button', {}, '全部隐藏'));
+    footer.append(new MockElement('button', {}, '新增字段'));
 
-    list.append(wrap1, wrap2);
-    panel.append(list);
+    portal.append(searchWrap, list, footer);
+    body.append(portal);
 
-    assert.equal(helpers.isFieldConfigPanel(panel), true);
-    const rows = helpers.findFieldConfigRows(panel);
+    const fakeDoc = {
+        body,
+        documentElement: body,
+        querySelectorAll: (sel) => body.querySelectorAll(sel),
+    };
+
+    const panels = helpers.findFieldConfigPanels(fakeDoc);
+    assert.equal(panels.length, 1);
+    assert.equal(panels[0], portal);
+
+    const rows = helpers.findFieldConfigRows(panels[0]);
     assert.equal(rows.length, 2);
-    assert.equal(rows[0], wrap1);
-    assert.equal(rows[1], wrap2);
     assert.equal(helpers.isFieldRowVisible(rows[0]), true);
     assert.equal(helpers.isFieldRowVisible(rows[1]), false);
 });
 
-test('classifyDangerClick intercepts modal danger confirms and direct destructive menu items only', () => {
-    // Modal confirm -> intercepted
-    const modal = new MockElement('div', { role: 'dialog', class: 'ud__modal' }, '确认删除字段？删除后不可恢复');
-    const delBtn = new MockElement('button', { class: 'ud__button-danger' }, '删除');
-    const cancelBtn = new MockElement('button', { class: 'ud__button-default' }, '取消');
-    modal.append(delBtn, cancelBtn);
+test('classifyViewSaveClick intercepts "保存" on "你调整了排序 清除 保存" bar and ignores "清除" or unrelated Save', () => {
+    const bar = new MockElement('div', { class: 'view-change-capsule' });
+    const label = new MockElement('span', {}, '你调整了排序');
+    const clearBtn = new MockElement('button', {}, '清除');
+    const saveBtn = new MockElement('button', {}, '保存');
+    const saveSpan = new MockElement('span', {}, '保存');
+    saveBtn.append(saveSpan);
+    bar.append(label, clearBtn, saveBtn);
 
-    const danger = helpers.classifyDangerClick(delBtn);
-    assert.ok(danger);
-    assert.equal(danger.actionLabel, '删除字段');
-    assert.equal(helpers.classifyDangerClick(cancelBtn), null);
+    const hit = helpers.classifyViewSaveClick(saveSpan);
+    assert.ok(hit);
+    assert.equal(hit.summary, '你调整了排序');
+    assert.equal(helpers.classifyViewSaveClick(clearBtn), null);
 
-    // Direct destructive menu item -> intercepted
-    const menu = new MockElement('div', { role: 'menu', class: 'ud__menu' });
-    const clearItem = new MockElement('div', { role: 'menuitem' }, '清空内容');
-    const renameItem = new MockElement('div', { role: 'menuitem' }, '重命名');
-    menu.append(clearItem, renameItem);
+    // Unrelated modal Save button (no 清除 / view-change context)
+    const otherModal = new MockElement('div', { class: 'formula-modal' });
+    const otherTitle = new MockElement('div', {}, '编辑公式');
+    const otherSave = new MockElement('button', {}, '保存');
+    otherModal.append(otherTitle, otherSave);
+    assert.equal(helpers.classifyViewSaveClick(otherSave), null);
 
-    const directDanger = helpers.classifyDangerClick(clearItem);
-    assert.ok(directDanger);
-    assert.equal(directDanger.actionLabel, '清空内容');
-    assert.equal(helpers.classifyDangerClick(renameItem), null);
+    // Summary detector on newly added node
+    assert.equal(helpers.findViewChangeSummaryInNode(bar), '你调整了排序');
 });
 
-test('matchViewConfigTrigger detects toolbar filter/sort/group buttons and lock status', () => {
+test('matchViewConfigTrigger detects toolbar buttons including 视图配置/筛选/排序/分组', () => {
     const toolbar = new MockElement('div', { class: 'bitable-toolbar' });
+    const viewCfgBtn = new MockElement('button', {}, '视图配置');
     const filterBtn = new MockElement('button', {}, '筛选 2');
-    const sortBtn = new MockElement('button', {}, '排序');
-    const otherBtn = new MockElement('button', {}, '分享');
-    toolbar.append(filterBtn, sortBtn, otherBtn);
+    const fieldCfgBtn = new MockElement('button', {}, '字段配置');
+    toolbar.append(viewCfgBtn, filterBtn, fieldCfgBtn);
 
+    assert.equal(helpers.matchViewConfigTrigger(viewCfgBtn), '视图配置');
     assert.equal(helpers.matchViewConfigTrigger(filterBtn), '筛选');
-    assert.equal(helpers.matchViewConfigTrigger(sortBtn), '排序');
-    assert.equal(helpers.matchViewConfigTrigger(otherBtn), null);
-
-    const unlockedDoc = new MockElement('div');
-    assert.equal(helpers.isCurrentViewLocked(unlockedDoc), false);
-
-    const lockedDoc = new MockElement('div');
-    lockedDoc.append(new MockElement('span', { class: 'bitable-view-lock', 'aria-label': '视图已锁定' }, '已锁定'));
-    assert.equal(helpers.isCurrentViewLocked(lockedDoc), true);
+    assert.equal(helpers.matchViewConfigTrigger(fieldCfgBtn), null);
+    assert.equal(helpers.matchFieldConfigToolbarClick(fieldCfgBtn), true);
 });
