@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.6.1
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、个人插件快捷栏（本地常驻图标栏 1 键直达常用插件、从「最近使用」一键导入、不改动文档共享设置），以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.7.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏（收藏的插件置顶显示在插件面板「最近使用」最上方，仅本地生效、不改动共享侧边栏），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,15 +26,12 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.6.1';
+        : '0.7.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
-    const DOCK_POSITION_KEY = 'fbe_plugin_dock_position_v1';
-    const DOCK_COLLAPSED_KEY = 'fbe_plugin_dock_collapsed_v1';
     const PLUGIN_FAVORITES_KEY = 'fbe_plugin_favorites_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
-    const DOCK_ROOT_ID = 'fbe-plugin-dock';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const STYLE_ID = 'fbe-enhance-style';
 
@@ -66,8 +63,8 @@
         },
         {
             key: 'pluginFavorites',
-            label: '个人插件快捷栏',
-            hint: '右侧常驻个人常用插件图标栏，1 键直达不改共享设置',
+            label: '插件收藏置顶',
+            hint: '收藏的插件置顶显示在插件面板「最近使用」最上方，不改共享侧边栏',
             category: 'plugins',
         },
     ];
@@ -75,7 +72,7 @@
     const FEATURE_CATEGORIES = [
         { key: 'view', label: '视图防护' },
         { key: 'field', label: '字段效率' },
-        { key: 'plugins', label: '插件快捷' },
+        { key: 'plugins', label: '插件收藏' },
     ];
 
     // =========================================================================
@@ -796,8 +793,6 @@
 
     let settings = normalizeSettings(readStorage(SETTINGS_KEY, null));
     let launcherPosition = readStorage(POSITION_KEY, null);
-    let dockPosition = readStorage(DOCK_POSITION_KEY, null);
-    let dockCollapsed = Boolean(readStorage(DOCK_COLLAPSED_KEY, false));
 
     function updateSettings(patch) {
         settings = normalizeSettings({ ...settings, ...patch });
@@ -806,23 +801,21 @@
     }
 
     // =========================================================================
-    // Feature: 个人插件快捷栏（本地常驻图标栏，1 键直达常用插件，不改动文档共享设置）
+    // Feature: 插件收藏置顶（收藏的插件置顶显示在插件面板「最近使用」最上方，仅本地生效）
     // =========================================================================
 
     const PLUGIN_SECTION_HEADING_RE = /^(最近使用|为你推荐|已安装|已添加|插件市场|探索插件市场|推荐插件|全部插件|Recently used|Recommended|Installed|All extensions|Explore Extensions)$/i;
     const RECENT_SECTION_HEADING_RE = /^(最近使用|Recently used)$/i;
     let pluginFavorites = normalizePluginFavorites(readStorage(PLUGIN_FAVORITES_KEY, []));
     let pluginUIHandles = null;
-    let pluginDockHandles = null;
     let activeOpeningPluginKey = '';
-    let pluginImportRunning = false;
 
     function savePluginFavorites(nextList) {
         pluginFavorites = normalizePluginFavorites(nextList);
         writeStorage(PLUGIN_FAVORITES_KEY, pluginFavorites);
         pluginUIHandles?.render?.();
-        pluginDockHandles?.render?.();
         updateInjectedPluginStars();
+        applyPinnedFavoritesInRecentSection();
     }
 
     function waitMs(ms) {
@@ -831,7 +824,7 @@
 
     function isFbeUiElement(el) {
         if (!el || el.nodeType !== 1) return false;
-        return Boolean(el.closest?.(`#${UI_ROOT_ID}, #${DOCK_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) || el.hasAttribute?.('data-fbe-ui');
+        return Boolean(el.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) || el.hasAttribute?.('data-fbe-ui');
     }
 
     function findPluginPanelRoots() {
@@ -978,7 +971,8 @@
             if (scanned > 2500) break;
             if (isFbeUiElement(node) || !isElementVisible(node)) continue;
             const kids = Array.from(node.children || []).filter((kid) => {
-                if (!kid || kid.nodeType !== 1 || isFbeUiElement(kid) || !isElementVisible(kid)) return false;
+                if (!kid || kid.nodeType !== 1 || isFbeUiElement(kid)) return false;
+                if (!isElementVisible(kid) && kid.dataset?.fbePinnedHidden !== '1') return false;
                 if (kid.classList?.contains('fbe-plugin-star-wrap') || kid.classList?.contains('fbe-plugin-star')) return false;
                 const text = cleanText(kid.textContent);
                 return text.length >= 2 && text.length <= 220;
@@ -1149,9 +1143,9 @@
             const result = togglePluginFavorite(pluginFavorites, pluginName, { iconUrl });
             savePluginFavorites(result.list);
             if (result.added) {
-                pluginUIHandles?.setStatus?.(`已加入个人插件快捷栏「${result.favorite.name}」`);
+                pluginUIHandles?.setStatus?.(`已置顶「${result.favorite.name}」到最近使用`);
             } else {
-                pluginUIHandles?.setStatus?.(`已从个人插件快捷栏移除「${result.favorite.name}」`);
+                pluginUIHandles?.setStatus?.(`已取消置顶「${result.favorite.name}」`);
             }
         });
         updatePluginStarButtonState(btn, pluginName);
@@ -1168,8 +1162,8 @@
         const active = isFavoritePluginName(pluginName);
         btn.classList.toggle('is-favorite', active);
         btn.setAttribute('aria-pressed', String(active));
-        btn.title = active ? '取消收藏此插件' : '收藏此插件';
-        btn.textContent = active ? '★ 已收藏' : '☆ 收藏';
+        btn.title = active ? '取消置顶（从最近使用最上方移除）' : '置顶到「最近使用」最上方';
+        btn.textContent = active ? '★ 已置顶' : '☆ 置顶';
     }
 
     function updateInjectedPluginStars() {
@@ -1220,7 +1214,8 @@
         // Direct v4 Feishu extension market rows (exact interactive element carrying React onMouseOver)
         const v4Items = document.querySelectorAll('.extension-market-grid-list-flex-container-v4-item-v4');
         for (const item of v4Items) {
-            if (!item || seenRows.has(item) || isFbeUiElement(item) || !isElementVisible(item)) continue;
+            if (!item || seenRows.has(item) || isFbeUiElement(item)) continue;
+            if (!isElementVisible(item) && item.dataset?.fbePinnedHidden !== '1') continue;
             seenRows.add(item);
             const titleEl = item.querySelector?.('.extension-market-grid-list-flex-container-v4-item-content-title-recommend');
             const name = cleanText(titleEl?.textContent || '') || extractPluginNameFromCard(item, null);
@@ -1239,6 +1234,7 @@
             for (const rawRow of section.items) {
                 const row = unwrapPluginInteractiveRow(rawRow);
                 if (!row || seenRows.has(row) || isFbeUiElement(row)) continue;
+                if (!isElementVisible(row) && row.dataset?.fbePinnedHidden !== '1') continue;
                 seenRows.add(row);
                 const name = extractPluginNameFromCard(row, null);
                 if (!name) continue;
@@ -1303,7 +1299,7 @@
         requestAnimationFrame(() => {
             pluginStarScanScheduled = false;
             scanAndInjectPluginStars();
-            pluginDockHandles?.syncRunningState?.();
+            applyPinnedFavoritesInRecentSection();
         });
     }
 
@@ -1623,68 +1619,8 @@
         return { open: opened, openedByScript: opened };
     }
 
-    function findRecentPluginEntries() {
-        const results = [];
-        const seen = new Set();
-        const pushRow = (row) => {
-            const interactive = unwrapPluginInteractiveRow(row);
-            if (!interactive || isFbeUiElement(interactive) || !isElementVisible(interactive)) return;
-            const titleEl = interactive.querySelector?.('.extension-market-grid-list-flex-container-v4-item-content-title-recommend');
-            const name = cleanText(titleEl?.textContent || '') || extractPluginNameFromCard(interactive, null);
-            const key = normalizePluginMatchKey(name);
-            if (!name || !key || seen.has(key)) return;
-            seen.add(key);
-            const iconUrl = extractPluginIconUrl(interactive);
-            results.push(iconUrl ? { name, iconUrl } : { name });
-        };
-
-        // Strategy 1: exact v4 heading ("最近使用" / "Recently used") and its sibling/parent list
-        const v4Titles = Array.from(document.querySelectorAll('.extension-market-grid-list-list-title-v4'));
-        const recentHeading = v4Titles.find(el => isElementVisible(el) && RECENT_SECTION_HEADING_RE.test(cleanText(el.textContent)));
-        if (recentHeading) {
-            let sectionRoot = recentHeading.parentElement;
-            for (let depth = 0; sectionRoot && depth < 4; depth += 1) {
-                const titlesInside = sectionRoot.querySelectorAll('.extension-market-grid-list-list-title-v4');
-                const itemsInside = sectionRoot.querySelectorAll('.extension-market-grid-list-flex-container-v4-item-v4');
-                if (titlesInside.length === 1 && itemsInside.length > 0) {
-                    for (const item of itemsInside) pushRow(item);
-                    if (results.length > 0) return results;
-                }
-                if (titlesInside.length > 1) break;
-                sectionRoot = sectionRoot.parentElement;
-            }
-            // Sibling walk between "Recently used" heading and next heading
-            let sib = recentHeading.nextElementSibling;
-            let steps = 0;
-            while (sib && steps < 8) {
-                steps += 1;
-                if (sib.matches?.('.extension-market-grid-list-list-title-v4') || sib.querySelector?.('.extension-market-grid-list-list-title-v4')) break;
-                for (const item of sib.querySelectorAll?.('.extension-market-grid-list-flex-container-v4-item-v4') || []) {
-                    pushRow(item);
-                }
-                sib = sib.nextElementSibling;
-            }
-            if (results.length > 0) return results;
-        }
-
-        // Strategy 2: generic section detection
-        for (const sec of findPluginSections()) {
-            if (RECENT_SECTION_HEADING_RE.test(sec.headingText)) {
-                for (const row of sec.items) pushRow(row);
-            }
-        }
-        if (results.length > 0) return results;
-
-        // Strategy 3: v4 rows without an explicit "Use / 使用" button are "Recently used" rows
-        for (const entry of findPluginEntryRows()) {
-            const hasUseBtn = Boolean(entry.row?.querySelector?.('.extension-market-grid-list-flex-container-v4-item-btn-text'));
-            if (!hasUseBtn) pushRow(entry.row);
-        }
-        return results;
-    }
-
     /**
-     * Launch (or close if already running) a plugin from the personal quick-launch dock.
+     * Launch (or close if already running) a pinned plugin from the "最近使用" list.
      * Never touches Feishu's native shared sidebar pin state.
      * Returns 'opened' | 'closed' | 'busy' | 'panel-closed' | 'missing'.
      */
@@ -1699,12 +1635,10 @@
         if (runningKey && runningKey === targetKey) {
             closeRunningPlugin();
             await waitUntil(() => !getRunningPluginName(), 1200, 80);
-            pluginDockHandles?.syncRunningState?.();
             return 'closed';
         }
 
         activeOpeningPluginKey = targetKey;
-        pluginDockHandles?.syncRunningState?.();
 
         let usedSearchInput = null;
         let openedByScript = false;
@@ -1762,40 +1696,221 @@
             return (launched || !isPluginPanelOpen()) ? 'opened' : 'missing';
         } finally {
             activeOpeningPluginKey = '';
-            pluginDockHandles?.syncRunningState?.();
         }
     }
 
-    async function importRecentPluginsToFavorites() {
-        if (pluginImportRunning) return { ok: false, reason: 'busy', addedCount: 0, updatedCount: 0, totalCount: 0 };
-        pluginImportRunning = true;
-        pluginUIHandles?.render?.();
-        let openedByScript = false;
-        try {
-            const ensureRes = await ensurePluginPanelOpen(650);
-            openedByScript = ensureRes.openedByScript;
-            if (!ensureRes.open) {
-                return { ok: false, reason: 'panel-closed', addedCount: 0, updatedCount: 0, totalCount: 0 };
-            }
-            const recentEntries = findRecentPluginEntries();
-            if (recentEntries.length === 0) {
-                return { ok: true, reason: 'empty', addedCount: 0, updatedCount: 0, totalCount: 0 };
-            }
-            const merged = mergePluginFavorites(pluginFavorites, recentEntries);
-            savePluginFavorites(merged.list);
-            return {
-                ok: true,
-                reason: 'ok',
-                addedCount: merged.addedCount,
-                updatedCount: merged.updatedCount,
-                totalCount: recentEntries.length,
+    // =========================================================================
+    // Pinned favorites at the top of Feishu's "Recently used" section
+    // =========================================================================
+
+    function findRecentSectionContext() {
+        const v4Titles = Array.from(document.querySelectorAll('.extension-market-grid-list-list-title-v4'))
+            .filter(el => isElementVisible(el) && RECENT_SECTION_HEADING_RE.test(cleanText(el.textContent)));
+        const recentHeading = v4Titles[0];
+        if (recentHeading) {
+            const collectFromContainer = (container, firstItem) => {
+                const items = Array.from(container.querySelectorAll('.extension-market-grid-list-flex-container-v4-item-v4'))
+                    .filter(item => !isFbeUiElement(item));
+                const rows = [];
+                for (const item of items) {
+                    const row = unwrapPluginInteractiveRow(item);
+                    const titleEl = row.querySelector?.('.extension-market-grid-list-flex-container-v4-item-content-title-recommend');
+                    const name = cleanText(titleEl?.textContent || '') || extractPluginNameFromCard(row, null);
+                    if (!name) continue;
+                    rows.push({ row, outer: item, name, iconUrl: extractPluginIconUrl(row) });
+                }
+                if (rows.length > 0 && firstItem?.parentElement) {
+                    return { listContainer: firstItem.parentElement, firstRow: firstItem, rows };
+                }
+                return null;
             };
-        } finally {
-            if (openedByScript && isPluginPanelOpen()) {
-                closePluginPanelIfOpen();
+
+            let sectionRoot = recentHeading.parentElement;
+            for (let depth = 0; sectionRoot && sectionRoot !== document.body && depth < 5; depth += 1) {
+                const titlesInside = sectionRoot.querySelectorAll('.extension-market-grid-list-list-title-v4');
+                if (titlesInside.length > 1) break;
+                const firstItem = sectionRoot.querySelector('.extension-market-grid-list-flex-container-v4-item-v4');
+                if (titlesInside.length === 1 && firstItem) {
+                    const ctx = collectFromContainer(sectionRoot, firstItem);
+                    if (ctx) return ctx;
+                }
+                sectionRoot = sectionRoot.parentElement;
             }
-            pluginImportRunning = false;
-            pluginUIHandles?.render?.();
+
+            let sib = recentHeading.nextElementSibling;
+            let steps = 0;
+            while (sib && steps < 8) {
+                steps += 1;
+                if (sib.matches?.('.extension-market-grid-list-list-title-v4') || sib.querySelector?.('.extension-market-grid-list-list-title-v4')) break;
+                const firstItem = sib.querySelector?.('.extension-market-grid-list-flex-container-v4-item-v4');
+                if (firstItem) {
+                    const ctx = collectFromContainer(sib, firstItem);
+                    if (ctx) return ctx;
+                }
+                sib = sib.nextElementSibling;
+            }
+        }
+
+        for (const sec of findPluginSections()) {
+            if (!RECENT_SECTION_HEADING_RE.test(sec.headingText)) continue;
+            const rows = [];
+            let firstRaw = null;
+            for (const rawRow of sec.items) {
+                const row = unwrapPluginInteractiveRow(rawRow);
+                const name = extractPluginNameFromCard(row, null);
+                if (!name) continue;
+                if (!firstRaw) firstRaw = rawRow;
+                rows.push({ row, outer: rawRow, name, iconUrl: extractPluginIconUrl(row) });
+            }
+            if (rows.length > 0 && firstRaw?.parentElement) {
+                return { listContainer: firstRaw.parentElement, firstRow: firstRaw, rows };
+            }
+        }
+        return null;
+    }
+
+    function findPinnedBlockFallbackContext() {
+        const v4Titles = Array.from(document.querySelectorAll('.extension-market-grid-list-list-title-v4'))
+            .filter(el => isElementVisible(el));
+        if (v4Titles.length > 0) {
+            const firstTitle = v4Titles[0];
+            const parent = firstTitle.parentElement;
+            if (parent) return { listContainer: parent, firstRow: firstTitle, rows: [] };
+        }
+        const sections = findPluginSections();
+        if (sections.length > 0) {
+            const anchor = sections[0].sectionAnchor || sections[0].sectionRoot;
+            if (anchor?.parentElement) return { listContainer: anchor.parentElement, firstRow: anchor, rows: [] };
+        }
+        return null;
+    }
+
+    function hidePinnedNativeRow(row, pluginName) {
+        if (!row || !row.dataset) return;
+        if (row.dataset.fbePinnedHidden === '1') {
+            row.dataset.fbePinnedName = pluginName;
+            return;
+        }
+        row.dataset.fbePinnedPrevDisplay = row.style.display || '';
+        row.dataset.fbePinnedHidden = '1';
+        row.dataset.fbePinnedName = pluginName;
+        row.style.setProperty('display', 'none', 'important');
+    }
+
+    function restorePinnedNativeRow(row) {
+        if (!row || !row.dataset) return;
+        if (row.dataset.fbePinnedHidden !== '1') return;
+        row.style.display = row.dataset.fbePinnedPrevDisplay || '';
+        delete row.dataset.fbePinnedHidden;
+        delete row.dataset.fbePinnedPrevDisplay;
+        delete row.dataset.fbePinnedName;
+    }
+
+    function restoreAllPinnedNativeRows(keepKeys = null) {
+        for (const row of document.querySelectorAll('[data-fbe-pinned-hidden="1"]')) {
+            if (keepKeys) {
+                const key = normalizePluginMatchKey(row.dataset.fbePinnedName || '');
+                if (key && keepKeys.has(key)) continue;
+            }
+            restorePinnedNativeRow(row);
+        }
+    }
+
+    function createPinnedRecentBlock() {
+        const block = document.createElement('div');
+        block.className = 'fbe-recent-pinned-block';
+        block.setAttribute('data-fbe-ui', '1');
+
+        for (const favorite of pluginFavorites) {
+            const row = document.createElement('div');
+            row.className = 'fbe-pinned-recent-row';
+            row.dataset.pluginName = favorite.name;
+
+            const main = document.createElement('button');
+            main.type = 'button';
+            main.className = 'fbe-pinned-recent-main';
+            main.title = `打开插件：${favorite.name}`;
+
+            const visual = createPluginIconVisual(favorite, 'fbe-pinned-recent');
+            const nameEl = document.createElement('span');
+            nameEl.className = 'fbe-pinned-recent-name';
+            nameEl.textContent = favorite.name;
+            const badge = document.createElement('span');
+            badge.className = 'fbe-pinned-recent-badge';
+            badge.textContent = '置顶';
+            main.append(visual, nameEl, badge);
+            main.addEventListener('click', async (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                pluginUIHandles?.setStatus?.(`正在打开「${favorite.name}」…`);
+                const res = await openFavoritePlugin(favorite);
+                if (res === 'opened') pluginUIHandles?.setStatus?.(`已打开插件「${favorite.name}」`);
+                else if (res === 'closed') pluginUIHandles?.setStatus?.(`已关闭插件「${favorite.name}」`);
+                else if (res === 'busy') pluginUIHandles?.setStatus?.('正在切换插件，请稍候…');
+                else if (res === 'panel-closed') pluginUIHandles?.setStatus?.('未能自动展开飞书插件面板，请手动点开右侧「插件」面板');
+                else pluginUIHandles?.setStatus?.(`未在插件面板中找到「${favorite.name}」`);
+            });
+
+            const unpinBtn = document.createElement('button');
+            unpinBtn.type = 'button';
+            unpinBtn.className = 'fbe-pinned-recent-unpin';
+            unpinBtn.textContent = '★ 已置顶';
+            unpinBtn.title = '取消置顶';
+            unpinBtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const result = togglePluginFavorite(pluginFavorites, favorite.name);
+                savePluginFavorites(result.list);
+                pluginUIHandles?.setStatus?.(`已取消置顶「${favorite.name}」`);
+            });
+
+            row.append(main, unpinBtn);
+            block.append(row);
+        }
+        return block;
+    }
+
+    function applyPinnedFavoritesInRecentSection() {
+        if (!settings.pluginFavorites || !document.body) return;
+        const existingBlock = document.querySelector('.fbe-recent-pinned-block');
+        if (pluginFavorites.length === 0) {
+            existingBlock?.remove();
+            restoreAllPinnedNativeRows();
+            return;
+        }
+
+        const ctx = findRecentSectionContext() || findPinnedBlockFallbackContext();
+        if (!ctx || !ctx.listContainer) return;
+        const favoriteKeys = new Set(pluginFavorites.map(item => normalizePluginMatchKey(item.name)));
+
+        restoreAllPinnedNativeRows(favoriteKeys);
+
+        for (const entry of ctx.rows) {
+            const key = normalizePluginMatchKey(entry.name);
+            if (!favoriteKeys.has(key)) {
+                restorePinnedNativeRow(entry.row);
+                if (entry.outer && entry.outer !== entry.row) restorePinnedNativeRow(entry.outer);
+                continue;
+            }
+            hidePinnedNativeRow(entry.row, entry.name);
+            if (entry.outer && entry.outer !== entry.row) hidePinnedNativeRow(entry.outer, entry.name);
+        }
+
+        const signature = JSON.stringify(pluginFavorites.map(item => [item.name, item.iconUrl || '']));
+        let block = existingBlock && existingBlock.isConnected ? existingBlock : null;
+        if (!block || block.parentElement !== ctx.listContainer || block.dataset.signature !== signature) {
+            if (block) block.remove();
+            block = createPinnedRecentBlock();
+            block.dataset.signature = signature;
+            const anchor = ctx.firstRow && ctx.firstRow.parentElement === ctx.listContainer
+                ? ctx.firstRow
+                : ctx.listContainer.firstChild;
+            ctx.listContainer.insertBefore(block, anchor || null);
+        } else {
+            const anchor = ctx.firstRow && ctx.firstRow.parentElement === ctx.listContainer ? ctx.firstRow : null;
+            if (anchor && block.nextElementSibling !== anchor) {
+                ctx.listContainer.insertBefore(block, anchor);
+            }
         }
     }
 
@@ -1989,25 +2104,6 @@
                 font-weight: 600;
                 color: #1f2329;
             }
-            #${UI_ROOT_ID} .fbe-plugin-import-btn {
-                width: 100%;
-                padding: 7px 10px;
-                border: 1px solid #3370ff;
-                border-radius: 6px;
-                background: #3370ff;
-                color: #ffffff;
-                font: 500 12px/1.4 inherit;
-                cursor: pointer;
-                white-space: nowrap;
-            }
-            #${UI_ROOT_ID} .fbe-plugin-import-btn:hover:not(:disabled) {
-                background: #245bdb;
-                border-color: #245bdb;
-            }
-            #${UI_ROOT_ID} .fbe-plugin-import-btn:disabled {
-                opacity: 0.6;
-                cursor: wait;
-            }
             #${UI_ROOT_ID} .fbe-plugin-list {
                 display: grid;
                 gap: 5px;
@@ -2111,145 +2207,6 @@
                 color: #245bdb;
             }
 
-            /* Personal floating plugin quick-launch dock */
-            #${DOCK_ROOT_ID} {
-                position: fixed;
-                left: 0;
-                top: 0;
-                z-index: 2147482990;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                gap: 4px;
-                padding: 5px 4px;
-                border: 1px solid #dee0e3;
-                border-radius: 12px;
-                background: rgba(255, 255, 255, 0.96);
-                box-shadow: 0 4px 16px rgba(31, 35, 41, 0.14);
-                backdrop-filter: blur(8px);
-                font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-                touch-action: none;
-                user-select: none;
-            }
-            #${DOCK_ROOT_ID}[hidden] {
-                display: none !important;
-            }
-            #${DOCK_ROOT_ID}.is-collapsed {
-                padding: 3px;
-                border-radius: 10px;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-handle {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                gap: 2px;
-                width: 34px;
-                height: 22px;
-                padding: 0;
-                border: 0;
-                border-radius: 7px;
-                background: transparent;
-                color: #8f959e;
-                font-size: 11px;
-                font-weight: 600;
-                cursor: grab;
-                transition: background-color 0.15s ease, color 0.15s ease;
-            }
-            #${DOCK_ROOT_ID}.is-collapsed .fbe-dock-handle {
-                width: 32px;
-                height: 32px;
-                font-size: 13px;
-                color: #1f2329;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-handle:hover {
-                background: #f2f3f5;
-                color: #1f2329;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-items {
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                gap: 4px;
-                max-height: calc(100vh - 180px);
-                overflow-y: auto;
-                scrollbar-width: none;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-items[hidden] {
-                display: none !important;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-items::-webkit-scrollbar {
-                display: none;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-item {
-                position: relative;
-                display: grid;
-                place-items: center;
-                width: 34px;
-                height: 34px;
-                padding: 0;
-                border: 1px solid transparent;
-                border-radius: 8px;
-                background: transparent;
-                cursor: pointer;
-                transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-item:hover {
-                background: #f2f3f5;
-                border-color: #dee0e3;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-item.is-running {
-                background: #eaf0ff;
-                border-color: #3370ff;
-                box-shadow: 0 0 0 1px rgba(51, 112, 255, 0.16);
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-item.is-loading {
-                opacity: 0.65;
-                cursor: wait;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-icon {
-                width: 22px;
-                height: 22px;
-                border-radius: 5px;
-                object-fit: cover;
-                pointer-events: none;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-mono {
-                display: grid;
-                place-items: center;
-                width: 22px;
-                height: 22px;
-                border-radius: 5px;
-                color: #ffffff;
-                font-size: 12px;
-                font-weight: 600;
-                pointer-events: none;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-tooltip {
-                position: absolute;
-                top: 0;
-                right: calc(100% + 8px);
-                transform: translateY(-50%);
-                padding: 4px 8px;
-                border-radius: 6px;
-                background: #1f2329;
-                color: #ffffff;
-                font-size: 11px;
-                line-height: 1.35;
-                white-space: nowrap;
-                box-shadow: 0 4px 12px rgba(31, 35, 41, 0.22);
-                opacity: 0;
-                pointer-events: none;
-                transition: opacity 0.12s ease;
-                z-index: 2;
-            }
-            #${DOCK_ROOT_ID} .fbe-dock-tooltip.is-visible {
-                opacity: 1;
-            }
-            #${DOCK_ROOT_ID}.is-left-edge .fbe-dock-tooltip {
-                right: auto;
-                left: calc(100% + 8px);
-            }
-
             /* Injected favorite star on Feishu plugin cards */
             .fbe-plugin-star-wrap {
                 display: inline-flex;
@@ -2279,6 +2236,104 @@
                 border-color: #f5a623;
                 color: #b37400;
                 background: #fff7e6;
+            }
+
+            /* Pinned favorites injected at the top of "最近使用" */
+            .fbe-recent-pinned-block {
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+                grid-column: 1 / -1;
+                width: 100%;
+                box-sizing: border-box;
+                margin: 0 0 6px;
+                padding: 0 0 6px;
+                border-bottom: 1px dashed #eff0f1;
+                font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                color: #1f2329;
+            }
+            .fbe-pinned-recent-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                padding: 6px 10px;
+                border-radius: 8px;
+                background: #fffdf7;
+                transition: background-color 0.15s ease;
+            }
+            .fbe-pinned-recent-row:hover {
+                background: #f5f6f7;
+            }
+            .fbe-pinned-recent-main {
+                flex: 1;
+                min-width: 0;
+                display: inline-flex;
+                align-items: center;
+                gap: 12px;
+                padding: 0;
+                border: 0;
+                background: transparent;
+                color: #1f2329;
+                font: 500 14px/1.4 inherit;
+                text-align: left;
+                cursor: pointer;
+            }
+            .fbe-pinned-recent-main:hover .fbe-pinned-recent-name {
+                color: #245bdb;
+            }
+            .fbe-pinned-recent-icon {
+                width: 36px;
+                height: 36px;
+                border-radius: 10px;
+                object-fit: cover;
+                flex-shrink: 0;
+            }
+            .fbe-pinned-recent-mono {
+                display: inline-grid;
+                place-items: center;
+                width: 36px;
+                height: 36px;
+                border-radius: 10px;
+                color: #ffffff;
+                font-size: 16px;
+                font-weight: 600;
+                flex-shrink: 0;
+            }
+            .fbe-pinned-recent-name {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                color: #1f2329;
+            }
+            .fbe-pinned-recent-badge {
+                flex-shrink: 0;
+                padding: 1px 6px;
+                border-radius: 4px;
+                background: #fff7e6;
+                color: #b37400;
+                font-size: 11px;
+                font-weight: 500;
+                line-height: 1.5;
+            }
+            .fbe-pinned-recent-unpin {
+                flex-shrink: 0;
+                padding: 3px 8px;
+                border: 1px solid #f5d9a8;
+                border-radius: 6px;
+                background: #fff7e6;
+                color: #b37400;
+                font: 500 11px/1.4 inherit;
+                white-space: nowrap;
+                cursor: pointer;
+                transition: all 0.15s ease;
+            }
+            .fbe-pinned-recent-unpin:hover {
+                border-color: #f54a45;
+                color: #d83931;
+                background: #fff5f5;
             }
             #${UI_ROOT_ID} .fbe-menu-footer {
                 display: flex;
@@ -2645,7 +2700,6 @@
         if (nextKey !== lastSeenViewKey) {
             lastSeenViewKey = nextKey;
             closeActiveModal();
-            pluginDockHandles?.syncRunningState?.();
         }
     }
 
@@ -2845,10 +2899,10 @@
     }
 
     // =========================================================================
-    // Feature 4: 个人插件快捷栏（本地常驻可拖动图标栏）
+    // Plugin icon helpers (shared by pinned recent rows and favorites manager)
     // =========================================================================
 
-    const DOCK_MONO_COLORS = ['#3370ff', '#00b42a', '#ff7d00', '#722ed1', '#0fc6c2', '#f53f3f', '#165dff', '#3491fa'];
+    const PLUGIN_MONO_COLORS = ['#3370ff', '#00b42a', '#ff7d00', '#722ed1', '#0fc6c2', '#f53f3f', '#165dff', '#3491fa'];
 
     function getPluginMonogram(name) {
         const cleaned = cleanText(name);
@@ -2862,10 +2916,10 @@
         for (let i = 0; i < text.length; i += 1) {
             hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
         }
-        return DOCK_MONO_COLORS[Math.abs(hash) % DOCK_MONO_COLORS.length];
+        return PLUGIN_MONO_COLORS[Math.abs(hash) % PLUGIN_MONO_COLORS.length];
     }
 
-    function createPluginIconVisual(favorite, classPrefix = 'fbe-dock') {
+    function createPluginIconVisual(favorite, classPrefix = 'fbe-pinned-recent') {
         const makeMono = () => {
             const mono = document.createElement('span');
             mono.className = `${classPrefix}-mono`;
@@ -2885,238 +2939,6 @@
             return img;
         }
         return makeMono();
-    }
-
-    function mountPluginDock() {
-        if (window.top !== window.self) return;
-        if (document.getElementById(DOCK_ROOT_ID)) return;
-        ensureStyles();
-
-        const dock = document.createElement('div');
-        dock.id = DOCK_ROOT_ID;
-        dock.setAttribute('data-fbe-ui', '1');
-        dock.setAttribute('role', 'toolbar');
-        dock.setAttribute('aria-label', '个人插件快捷栏');
-
-        const handle = document.createElement('button');
-        handle.type = 'button';
-        handle.className = 'fbe-dock-handle';
-
-        const itemsWrap = document.createElement('div');
-        itemsWrap.className = 'fbe-dock-items';
-
-        const tooltipEl = document.createElement('div');
-        tooltipEl.className = 'fbe-dock-tooltip';
-
-        dock.append(handle, itemsWrap, tooltipEl);
-        document.body.append(dock);
-
-        let dockDrag = null;
-        let suppressHandleClick = false;
-        let hoveredKey = '';
-        const itemButtons = new Map();
-
-        function hideDockTooltip() {
-            hoveredKey = '';
-            tooltipEl.classList.remove('is-visible');
-        }
-
-        function showDockTooltip(btn, key, name) {
-            hoveredKey = key;
-            const runningKey = normalizePluginMatchKey(getRunningPluginName());
-            const isRunning = Boolean(runningKey) && runningKey === key;
-            tooltipEl.textContent = isRunning ? `${name}（点击关闭）` : name;
-            const dockRect = dock.getBoundingClientRect();
-            const btnRect = btn.getBoundingClientRect();
-            tooltipEl.style.top = `${Math.round(btnRect.top - dockRect.top + btnRect.height / 2)}px`;
-            tooltipEl.classList.add('is-visible');
-        }
-
-        function dockBounds() {
-            return {
-                maxLeft: Math.max(0, document.documentElement.clientWidth - dock.offsetWidth),
-                maxTop: Math.max(0, document.documentElement.clientHeight - dock.offsetHeight),
-            };
-        }
-
-        function updateTooltipSide() {
-            const rect = dock.getBoundingClientRect();
-            const isLeftEdge = rect.left + rect.width / 2 < (window.innerWidth || 1280) / 2;
-            dock.classList.toggle('is-left-edge', isLeftEdge);
-        }
-
-        function moveDock(left, top, b = dockBounds()) {
-            dock.style.left = `${clamp(left, b.maxLeft)}px`;
-            dock.style.top = `${clamp(top, b.maxTop)}px`;
-            updateTooltipSide();
-        }
-
-        function restoreDockPosition() {
-            if (dockDrag || dock.hidden) return;
-            const b = dockBounds();
-            const hasSaved = dockPosition
-                && typeof dockPosition.x === 'number'
-                && typeof dockPosition.y === 'number';
-            let left;
-            let top;
-            if (hasSaved) {
-                left = b.maxLeft * dockPosition.x;
-                top = b.maxTop * dockPosition.y;
-            } else {
-                const nativeRail = document.querySelector('.extension-market-v4-sidebar');
-                const nativeRailVisible = nativeRail && isElementVisible(nativeRail) && nativeRail.getBoundingClientRect().width >= 20;
-                const rightOffset = nativeRailVisible ? 62 : 14;
-                left = Math.max(8, b.maxLeft - rightOffset);
-                top = clamp(180, b.maxTop);
-            }
-            moveDock(left, top, b);
-        }
-
-        handle.addEventListener('pointerdown', (event) => {
-            if (!event.isPrimary || event.button !== 0) return;
-            suppressHandleClick = false;
-            dockDrag = {
-                pointerId: event.pointerId,
-                x: event.clientX,
-                y: event.clientY,
-                left: dock.offsetLeft,
-                top: dock.offsetTop,
-                moved: false,
-            };
-            handle.setPointerCapture(event.pointerId);
-        });
-
-        handle.addEventListener('pointermove', (event) => {
-            if (dockDrag?.pointerId !== event.pointerId) return;
-            const dx = event.clientX - dockDrag.x;
-            const dy = event.clientY - dockDrag.y;
-            if (!dockDrag.moved && Math.hypot(dx, dy) < 5) return;
-            dockDrag.moved = true;
-            handle.style.cursor = 'grabbing';
-            moveDock(dockDrag.left + dx, dockDrag.top + dy);
-        });
-
-        function finishDockDrag(event) {
-            if (dockDrag?.pointerId !== event.pointerId) return;
-            const { moved } = dockDrag;
-            dockDrag = null;
-            handle.style.cursor = 'grab';
-            if (!moved) return;
-            suppressHandleClick = true;
-            if (event.type === 'pointerup') {
-                const b = dockBounds();
-                dockPosition = {
-                    x: b.maxLeft ? dock.offsetLeft / b.maxLeft : 1,
-                    y: b.maxTop ? dock.offsetTop / b.maxTop : 0.3,
-                };
-                writeStorage(DOCK_POSITION_KEY, dockPosition);
-            }
-            restoreDockPosition();
-        }
-
-        for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-            handle.addEventListener(eventName, finishDockDrag);
-        }
-
-        handle.addEventListener('click', () => {
-            if (suppressHandleClick) {
-                suppressHandleClick = false;
-                return;
-            }
-            dockCollapsed = !dockCollapsed;
-            writeStorage(DOCK_COLLAPSED_KEY, dockCollapsed);
-            renderDock();
-        });
-
-        function syncRunningState() {
-            if (dock.hidden) return;
-            const runningKey = normalizePluginMatchKey(getRunningPluginName());
-            for (const [key, entry] of itemButtons) {
-                const isRunning = Boolean(runningKey) && runningKey === key;
-                const isLoading = Boolean(activeOpeningPluginKey) && activeOpeningPluginKey === key;
-                entry.btn.classList.toggle('is-running', isRunning);
-                entry.btn.classList.toggle('is-loading', isLoading);
-                entry.btn.setAttribute('aria-pressed', String(isRunning));
-                if (hoveredKey === key && tooltipEl.classList.contains('is-visible')) {
-                    tooltipEl.textContent = isRunning ? `${entry.name}（点击关闭）` : entry.name;
-                }
-            }
-        }
-
-        function renderDock() {
-            const visible = settings.pluginFavorites === true && pluginFavorites.length > 0;
-            dock.hidden = !visible;
-            if (!visible) {
-                hideDockTooltip();
-                return;
-            }
-
-            dock.classList.toggle('is-collapsed', dockCollapsed);
-            itemsWrap.hidden = dockCollapsed;
-            if (dockCollapsed) {
-                hideDockTooltip();
-                handle.textContent = `🧩${pluginFavorites.length}`;
-                handle.title = `展开个人插件快捷栏（共 ${pluginFavorites.length} 个常用插件，可拖动）`;
-                handle.setAttribute('aria-expanded', 'false');
-            } else {
-                handle.textContent = '⋮⋮';
-                handle.title = '拖动可移动个人插件快捷栏，点击收起';
-                handle.setAttribute('aria-expanded', 'true');
-            }
-
-            itemsWrap.innerHTML = '';
-            itemButtons.clear();
-            const runningKey = normalizePluginMatchKey(getRunningPluginName());
-
-            for (const favorite of pluginFavorites) {
-                const key = normalizePluginMatchKey(favorite.name);
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'fbe-dock-item';
-                btn.dataset.pluginName = favorite.name;
-                btn.setAttribute('aria-label', favorite.name);
-
-                const visual = createPluginIconVisual(favorite, 'fbe-dock');
-                const isRunning = Boolean(runningKey) && runningKey === key;
-
-                btn.classList.toggle('is-running', isRunning);
-                btn.classList.toggle('is-loading', activeOpeningPluginKey === key);
-                btn.setAttribute('aria-pressed', String(isRunning));
-
-                btn.append(visual);
-                btn.addEventListener('pointerenter', () => showDockTooltip(btn, key, favorite.name));
-                btn.addEventListener('pointerleave', hideDockTooltip);
-                btn.addEventListener('focus', () => showDockTooltip(btn, key, favorite.name));
-                btn.addEventListener('blur', hideDockTooltip);
-                btn.addEventListener('click', async (event) => {
-                    event.stopPropagation();
-                    const res = await openFavoritePlugin(favorite);
-                    if (res === 'opened') {
-                        pluginUIHandles?.setStatus?.(`已打开插件「${favorite.name}」`);
-                    } else if (res === 'closed') {
-                        pluginUIHandles?.setStatus?.(`已关闭插件「${favorite.name}」`);
-                    } else if (res === 'panel-closed') {
-                        pluginUIHandles?.setStatus?.('未能自动展开飞书插件面板，请确认当前处于多维表格页面');
-                    } else if (res === 'missing') {
-                        pluginUIHandles?.setStatus?.(`未在飞书插件面板中找到「${favorite.name}」`);
-                    }
-                    syncRunningState();
-                });
-
-                itemsWrap.append(btn);
-                itemButtons.set(key, { btn, name: favorite.name });
-            }
-
-            restoreDockPosition();
-        }
-
-        window.addEventListener('resize', restoreDockPosition);
-        pluginDockHandles = {
-            render: renderDock,
-            restorePosition: restoreDockPosition,
-            syncRunningState,
-        };
-        renderDock();
     }
 
     // =========================================================================
@@ -3211,19 +3033,14 @@
 
             const cardTitle = document.createElement('div');
             cardTitle.className = 'fbe-plugin-card-title';
-            cardTitle.textContent = '🧩 个人插件快捷栏';
-
-            const importBtn = document.createElement('button');
-            importBtn.type = 'button';
-            importBtn.className = 'fbe-plugin-import-btn';
-            importBtn.textContent = '从「最近使用」一键导入';
+            cardTitle.textContent = '📌 插件收藏置顶';
 
             const listEl = document.createElement('div');
             listEl.className = 'fbe-plugin-list';
 
             const hintEl = document.createElement('div');
             hintEl.className = 'fbe-plugin-hint';
-            hintEl.textContent = '仅保存在本地浏览器，不修改文档共享侧边栏，任意多维表（含他人/只读表）均可 1 键直达；也可在飞书插件面板点「☆ 收藏」加入。';
+            hintEl.textContent = '在飞书插件面板点「☆ 置顶」即可把常用插件置顶到「最近使用」最上方；仅保存在本地浏览器，不会修改文档共享侧边栏。';
 
             const pluginStatusEl = document.createElement('div');
             pluginStatusEl.className = 'fbe-plugin-status';
@@ -3233,37 +3050,12 @@
                 pluginStatusEl.textContent = message || '';
             }
 
-            importBtn.addEventListener('click', async (event) => {
-                event.stopPropagation();
-                setPluginStatus('正在读取飞书「最近使用」插件列表…');
-                const res = await importRecentPluginsToFavorites();
-                if (!res.ok) {
-                    if (res.reason === 'panel-closed') {
-                        setPluginStatus('未能自动展开飞书插件面板，请先手动点开右侧「插件」面板后再重试');
-                    }
-                    return;
-                }
-                if (res.totalCount === 0) {
-                    setPluginStatus('当前「最近使用」列表为空，可在飞书插件面板点「☆ 收藏」添加');
-                    return;
-                }
-                if (res.addedCount > 0) {
-                    setPluginStatus(`已导入 ${res.addedCount} 个插件（共检测到 ${res.totalCount} 个），已在右侧快捷栏就绪`);
-                } else if (res.updatedCount > 0) {
-                    setPluginStatus(`已同步更新 ${res.updatedCount} 个插件图标，快捷栏已是最新`);
-                } else {
-                    setPluginStatus(`「最近使用」中的 ${res.totalCount} 个插件均已在快捷栏中`);
-                }
-            });
-
             function renderPluginFavorites() {
-                importBtn.disabled = pluginImportRunning;
-                importBtn.textContent = pluginImportRunning ? '正在读取最近使用…' : '从「最近使用」一键导入';
                 listEl.innerHTML = '';
                 if (pluginFavorites.length === 0) {
                     const empty = document.createElement('div');
                     empty.className = 'fbe-plugin-empty';
-                    empty.textContent = '还没有常用插件，点上方按钮一键导入';
+                    empty.textContent = '还没有置顶插件，在插件面板点「☆ 置顶」添加';
                     listEl.append(empty);
                     return;
                 }
@@ -3308,40 +3100,25 @@
                         if (res.moved) savePluginFavorites(res.list);
                     });
 
-                    const openActionBtn = document.createElement('button');
-                    openActionBtn.type = 'button';
-                    openActionBtn.className = 'fbe-plugin-mini-btn';
-                    openActionBtn.textContent = '打开';
-                    openActionBtn.title = '1 键打开或关闭该插件';
-                    openActionBtn.addEventListener('click', async (event) => {
-                        event.stopPropagation();
-                        setPluginStatus(`正在打开「${favorite.name}」…`);
-                        const res = await openFavoritePlugin(favorite);
-                        if (res === 'opened') setPluginStatus(`已打开插件「${favorite.name}」`);
-                        else if (res === 'closed') setPluginStatus(`已关闭插件「${favorite.name}」`);
-                        else if (res === 'panel-closed') setPluginStatus('未能自动展开飞书插件面板，请先手动点开右侧「插件」面板后再重试');
-                        else if (res === 'busy') setPluginStatus('正在切换插件，请稍候…');
-                        else setPluginStatus(`未在插件面板中找到「${favorite.name}」`);
-                    });
-
                     const removeBtn = document.createElement('button');
                     removeBtn.type = 'button';
                     removeBtn.className = 'fbe-plugin-mini-btn is-remove';
                     removeBtn.textContent = '移除';
+                    removeBtn.title = '取消置顶';
                     removeBtn.addEventListener('click', (event) => {
                         event.stopPropagation();
                         const result = togglePluginFavorite(pluginFavorites, favorite.name);
                         savePluginFavorites(result.list);
-                        setPluginStatus(`已移除插件「${favorite.name}」`);
+                        setPluginStatus(`已取消置顶「${favorite.name}」`);
                     });
 
-                    actions.append(upBtn, downBtn, openActionBtn, removeBtn);
+                    actions.append(upBtn, downBtn, removeBtn);
                     row.append(main, actions);
                     listEl.append(row);
                 });
             }
 
-            card.append(cardTitle, importBtn, listEl, hintEl, pluginStatusEl);
+            card.append(cardTitle, listEl, hintEl, pluginStatusEl);
             pluginUIHandles = { render: renderPluginFavorites, setStatus: setPluginStatus };
             renderPluginFavorites();
             return card;
@@ -3649,10 +3426,11 @@
         }
         if (settings.pluginFavorites) {
             schedulePluginStarScan();
-            pluginDockHandles?.render?.();
+            applyPinnedFavoritesInRecentSection();
         } else {
             document.querySelectorAll('.fbe-plugin-star-wrap, .fbe-plugin-star').forEach(el => el.remove());
-            pluginDockHandles?.render?.();
+            document.querySelectorAll('.fbe-recent-pinned-block').forEach(el => el.remove());
+            restoreAllPinnedNativeRows();
         }
     }
 
@@ -3676,7 +3454,6 @@
     function installObserversAndListeners() {
         ensureStyles();
         mountLauncherUI();
-        mountPluginDock();
 
         const bodyObserver = new MutationObserver((mutations) => {
             let needFieldScan = false;
@@ -3684,7 +3461,7 @@
                 if (mutation.type !== 'childList') continue;
                 for (const node of mutation.addedNodes) {
                     if (node.nodeType !== 1) continue;
-                    if (node.id === UI_ROOT_ID || node.id === DOCK_ROOT_ID || node.id === MODAL_OVERLAY_ID) continue;
+                    if (node.id === UI_ROOT_ID || node.id === MODAL_OVERLAY_ID) continue;
                     if (node.hasAttribute?.('data-fbe-ui')) continue;
 
                     if (settings.disableMentionNotify) {
@@ -3713,6 +3490,7 @@
         scanMentionWrappers(document.body);
         scanFieldConfigPanels();
         scanAndInjectPluginStars();
+        applyPinnedFavoritesInRecentSection();
 
         // Capture-phase click handler for view guard & "保存" secondary confirmation
         document.addEventListener('click', (event) => {
@@ -3747,10 +3525,7 @@
 
         window.addEventListener('popstate', checkViewChanged);
         window.addEventListener('hashchange', checkViewChanged);
-        setInterval(() => {
-            checkViewChanged();
-            pluginDockHandles?.syncRunningState?.();
-        }, 1500);
+        setInterval(checkViewChanged, 1500);
 
         if (typeof GM_addValueChangeListener === 'function') {
             GM_addValueChangeListener(SETTINGS_KEY, (_key, _oldVal, newVal, remote) => {
@@ -3763,22 +3538,12 @@
                 launcherPosition = newVal;
                 uiHandles?.restorePosition();
             });
-            GM_addValueChangeListener(DOCK_POSITION_KEY, (_key, _oldVal, newVal, remote) => {
-                if (!remote) return;
-                dockPosition = newVal;
-                pluginDockHandles?.restorePosition?.();
-            });
-            GM_addValueChangeListener(DOCK_COLLAPSED_KEY, (_key, _oldVal, newVal, remote) => {
-                if (!remote) return;
-                dockCollapsed = Boolean(newVal);
-                pluginDockHandles?.render?.();
-            });
             GM_addValueChangeListener(PLUGIN_FAVORITES_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;
                 pluginFavorites = normalizePluginFavorites(newVal);
                 pluginUIHandles?.render?.();
-                pluginDockHandles?.render?.();
                 updateInjectedPluginStars();
+                applyPinnedFavoritesInRecentSection();
             });
         }
     }

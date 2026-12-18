@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.6.1 personal plugin quick-launch dock and preserves hub update URLs', () => {
+test('metadata defines v0.7.0 pinned-recent plugin favorites and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.6.1');
+    assert.equal(meta.version, '0.7.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -168,10 +168,11 @@ test('metadata defines v0.6.1 personal plugin quick-launch dock and preserves hu
     }
     assert.match(source, /fbe-tabs/);
     assert.match(source, /fbe-plugin-card/);
-    assert.match(source, /fbe-plugin-dock/);
-    assert.match(source, /个人插件快捷栏/);
-    assert.match(source, /从「最近使用」一键导入/);
-    assert.doesNotMatch(source, /新表自动固定收藏插件到侧边栏|输入插件名称|pinFavoritePlugin|runPluginAutoLoad|maybeAutoLoadPlugins/);
+    assert.match(source, /fbe-recent-pinned-block/);
+    assert.match(source, /插件收藏置顶/);
+    assert.match(source, /最近使用/);
+    assert.doesNotMatch(source, /fbe-plugin-dock|个人插件快捷栏|从「最近使用」一键导入|fbe-plugin-import-btn|fbe-plugin-input|输入插件名称/);
+    assert.doesNotMatch(source, /新表自动固定收藏插件到侧边栏|pinFavoritePlugin|PinOutlined|PinFilled|runPluginAutoLoad|maybeAutoLoadPlugins/);
     assert.doesNotMatch(source, /fbe-sidebar-favorites|ensureSidebarFavoritesSection|renderSidebarFavoritesSection/);
     assert.doesNotMatch(source, /columnAutoFit|applyAutoFitColumns|一键美化视图|按照内容调整列宽|按照表头调整列宽|fbe-beauty-card/);
 });
