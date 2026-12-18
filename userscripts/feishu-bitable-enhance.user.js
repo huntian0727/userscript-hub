@@ -1,18 +1,19 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.3.1
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段，以及可拖动迷你开关面板与一键检查更新。
+// @version      0.4.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、一键美化视图（按内容/表头适配列宽），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
 // @icon         data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==
 // @license      MIT
-// @run-at       document-idle
+// @run-at       document-start
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      huntian0727.github.io
 // @updateURL   https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js
 // @downloadURL https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js
@@ -26,10 +27,11 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.3.1';
+        : '0.4.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
+    const WIDTH_SCOPE_KEY = 'fbe_width_scope_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const STYLE_ID = 'fbe-enhance-style';
@@ -38,6 +40,7 @@
         disableMentionNotify: true,
         viewGuard: true,
         fieldConfigOnlyVisible: true,
+        columnAutoFit: true,
     });
 
     const FEATURE_LIST = [
@@ -45,17 +48,31 @@
             key: 'disableMentionNotify',
             label: '人员默认不通知',
             hint: '自动取消人员字段下拉菜单的默认通知勾选',
+            category: 'field',
         },
         {
             key: 'viewGuard',
             label: '公共视图防乱改',
             hint: '仅在点击「保存」保存公共视图修改时弹窗提醒确认',
+            category: 'view',
         },
         {
             key: 'fieldConfigOnlyVisible',
             label: '字段配置只看显示',
             hint: '在字段配置弹窗中增加「只看显示」过滤按钮',
+            category: 'field',
         },
+        {
+            key: 'columnAutoFit',
+            label: '一键美化视图',
+            hint: '按照内容或表头一键适配列宽，支持单视图/全部视图',
+            category: 'view',
+        },
+    ];
+
+    const FEATURE_CATEGORIES = [
+        { key: 'view', label: '视图美化' },
+        { key: 'field', label: '字段效率' },
     ];
 
     // =========================================================================
@@ -565,6 +582,311 @@
         return null;
     }
 
+    // -------------------------------------------------------------------------
+    // Column auto-fit helpers (pure functions, directly unit-tested)
+    // -------------------------------------------------------------------------
+
+    const COLUMN_WIDTH_MIN = 80;
+    const COLUMN_WIDTH_MAX = 420;
+    const COLUMN_WIDTH_SAMPLE_LIMIT = 500;
+    const COLUMN_WIDTH_PADDING = 32;
+    const COLUMN_HEADER_EXTRA = 16; // room for type / sort / filter indicator icons
+
+    function estimateTextWidth(text) {
+        let width = 0;
+        for (const ch of String(text ?? '')) {
+            const code = ch.codePointAt(0);
+            if (code === 9) {
+                width += 28;
+            } else if (ch === ' ') {
+                width += 4.5;
+            } else if (
+                (code >= 0x1100 && code <= 0x115f)
+                || (code >= 0x2e80 && code <= 0xa4cf)
+                || (code >= 0xac00 && code <= 0xd7a3)
+                || (code >= 0xf900 && code <= 0xfaff)
+                || (code >= 0xfe30 && code <= 0xfe6f)
+                || (code >= 0xff00 && code <= 0xff60)
+                || (code >= 0xffe0 && code <= 0xffe6)
+                || (code >= 0x20000 && code <= 0x3fffd)
+            ) {
+                width += 14;
+            } else if (/[A-Z0-9]/.test(ch)) {
+                width += 8.4;
+            } else if (/[ilI.,:;!'|]/.test(ch)) {
+                width += 4;
+            } else {
+                width += 7.2;
+            }
+        }
+        return width;
+    }
+
+    function extractCellDisplayText(value, depth = 0) {
+        if (value == null) return '';
+        if (depth > 4) return '';
+        if (typeof value === 'string') return value;
+        if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+        if (Array.isArray(value)) {
+            return value
+                .map(item => extractCellDisplayText(item, depth + 1))
+                .filter(Boolean)
+                .join(' ');
+        }
+        if (typeof value === 'object') {
+            for (const key of ['text', 'name', 'en_name', 'value', 'link', 'title', 'label']) {
+                if (typeof value[key] === 'string' || typeof value[key] === 'number') {
+                    return String(value[key]);
+                }
+            }
+            const parts = [];
+            for (const key of ['text', 'name', 'en_name', 'value', 'link', 'title', 'label']) {
+                if (value[key] && typeof value[key] === 'object') {
+                    const nested = extractCellDisplayText(value[key], depth + 1);
+                    if (nested) parts.push(nested);
+                }
+            }
+            return parts.join(' ');
+        }
+        return '';
+    }
+
+    function computeColumnWidths(fields, cellTexts = {}, mode = 'content') {
+        return (fields || []).map((field) => {
+            const id = String(field?.id ?? field?.field_id ?? '').trim();
+            const name = cleanText(field?.name ?? field?.field_name ?? id);
+            let widest = estimateTextWidth(name);
+
+            if (mode !== 'header') {
+                const seen = new Set();
+                const sources = [];
+                if (id && cellTexts && Array.isArray(cellTexts[id])) sources.push(cellTexts[id]);
+                if (name && cellTexts && Array.isArray(cellTexts[name])) sources.push(cellTexts[name]);
+                if (id && cellTexts && Array.isArray(cellTexts[`id:${id}`])) sources.push(cellTexts[`id:${id}`]);
+                let count = 0;
+                for (const list of sources) {
+                    for (const raw of list) {
+                        if (count >= COLUMN_WIDTH_SAMPLE_LIMIT) break;
+                        const text = cleanText(raw);
+                        if (!text || seen.has(text)) continue;
+                        seen.add(text);
+                        count += 1;
+                        // For long multi-line text only the widest single line matters
+                        const lineMax = text.split(/\r?\n/).reduce(
+                            (max, line) => Math.max(max, estimateTextWidth(line)),
+                            0
+                        );
+                        if (lineMax > widest) widest = lineMax;
+                    }
+                }
+            }
+
+            const extra = mode === 'header' ? COLUMN_WIDTH_PADDING + COLUMN_HEADER_EXTRA : COLUMN_WIDTH_PADDING;
+            const width = Math.round(Math.min(
+                COLUMN_WIDTH_MAX,
+                Math.max(COLUMN_WIDTH_MIN, widest + extra)
+            ));
+            return { id, name, width };
+        });
+    }
+
+    function isColumnWidthKey(key) {
+        const k = String(key ?? '');
+        if (!/width/i.test(k)) return false;
+        return !/(min|max|font|line|border|stroke|icon|image|img|avatar|button|scroll|window|screen|device|panel|drawer|modal|sidebar|tab|card|container|wrapper|toolbar|header)/i.test(k);
+    }
+
+    function findWidthBindings(payload) {
+        const bindings = [];
+        const visited = new WeakSet();
+        const walk = (node, path, depth) => {
+            if (!node || typeof node !== 'object' || depth > 14) return;
+            if (visited.has(node)) return;
+            visited.add(node);
+            if (Array.isArray(node)) {
+                node.forEach((item, index) => walk(item, `${path}[${index}]`, depth + 1));
+                return;
+            }
+            const keys = Object.keys(node);
+            for (const key of keys) {
+                const val = node[key];
+                if (isColumnWidthKey(key) && val && typeof val === 'object' && !Array.isArray(val)) {
+                    const entries = Object.entries(val);
+                    if (entries.length > 0 && entries.every(([, v]) => typeof v === 'number' && Number.isFinite(v))) {
+                        for (const [entryKey, width] of entries) {
+                            bindings.push({
+                                kind: 'map-entry',
+                                parent: node,
+                                key,
+                                fieldId: entryKey,
+                                width,
+                                path: `${path}.${key}.${entryKey}`,
+                            });
+                        }
+                        continue;
+                    }
+                }
+                if (isColumnWidthKey(key) && typeof val === 'number' && Number.isFinite(val)) {
+                    let fieldId = '';
+                    let fieldKey = '';
+                    for (const [siblingKey, siblingVal] of Object.entries(node)) {
+                        if (siblingKey === key) continue;
+                        if (typeof siblingVal !== 'string' || !siblingVal) continue;
+                        if (/^(field_?id|fieldId|field|id|column_?id|columnId)$/i.test(siblingKey) || /^fld/i.test(siblingVal)) {
+                            fieldId = siblingVal;
+                            fieldKey = siblingKey;
+                            break;
+                        }
+                    }
+                    bindings.push({
+                        kind: 'leaf',
+                        parent: node,
+                        key,
+                        fieldId,
+                        fieldKey,
+                        width: val,
+                        path: `${path}.${key}`,
+                    });
+                } else if (val && typeof val === 'object') {
+                    walk(val, `${path}.${key}`, depth + 1);
+                }
+            }
+        };
+        walk(payload, '$', 0);
+        return bindings;
+    }
+
+    function replaceValueDeep(node, fromValue, toValue, visited = new WeakSet()) {
+        if (!node || typeof node !== 'object' || !fromValue || fromValue === toValue) return;
+        if (visited.has(node)) return;
+        visited.add(node);
+        if (Array.isArray(node)) {
+            for (let i = 0; i < node.length; i += 1) {
+                if (node[i] === fromValue) node[i] = toValue;
+                else if (node[i] && typeof node[i] === 'object') replaceValueDeep(node[i], fromValue, toValue, visited);
+            }
+            return;
+        }
+        for (const key of Object.keys(node)) {
+            if (node[key] === fromValue) {
+                node[key] = toValue;
+            } else if (node[key] && typeof node[key] === 'object') {
+                if (key === fromValue) {
+                    node[toValue] = node[key];
+                    delete node[key];
+                    replaceValueDeep(node[toValue], fromValue, toValue, visited);
+                } else {
+                    replaceValueDeep(node[key], fromValue, toValue, visited);
+                }
+            } else if (key === fromValue) {
+                node[toValue] = node[key];
+                delete node[key];
+            }
+        }
+    }
+
+    function resolveWidthTarget(targets, binding) {
+        if (!binding) return null;
+        const fid = String(binding.fieldId || '');
+        if (fid) {
+            const exact = targets.find(t => (t.fieldId && t.fieldId === fid) || (t.name && t.name === fid));
+            if (exact) return exact;
+        }
+        if (binding.fieldKey && typeof binding.parent?.[binding.fieldKey] === 'string') {
+            const name = binding.parent[binding.fieldKey];
+            const byName = targets.find(t => t.name === name || t.fieldId === name);
+            if (byName) return byName;
+        }
+        return null;
+    }
+
+    /**
+     * Rewrite a captured column-width update request payload so that it applies
+     * the computed column widths. Returns an array of payload clones (usually 1,
+     * or one per column when the captured API only updates a single column).
+     */
+    function rewriteWidthPayload(payload, targets) {
+        if (!payload || typeof payload !== 'object' || !Array.isArray(targets) || targets.length === 0) return [];
+        const bindings = findWidthBindings(payload);
+        if (bindings.length === 0) return [];
+
+        const hasMapEntries = bindings.some(b => b.kind === 'map-entry');
+
+        // Batch payload (multiple width fields, or a field-id -> width map)
+        if (bindings.length > 1 || hasMapEntries) {
+            const clone = JSON.parse(JSON.stringify(payload));
+            const clonedBindings = findWidthBindings(clone);
+            let changed = false;
+            const mapTargets = new Map();
+            for (const target of targets) {
+                if (target.fieldId) mapTargets.set(target.fieldId, target);
+                if (target.name) mapTargets.set(target.name, target);
+            }
+            let leafIndex = 0;
+            const leafBindings = clonedBindings.filter(b => b.kind === 'leaf');
+            for (const binding of clonedBindings) {
+                if (binding.kind === 'map-entry') {
+                    if (!binding.parent[binding.key] || typeof binding.parent[binding.key] !== 'object') continue;
+                    const mapObj = binding.parent[binding.key];
+                    // Map already has keys (field ids): update those known to us
+                    for (const key of Object.keys(mapObj)) {
+                        const target = mapTargets.get(key);
+                        if (target) {
+                            mapObj[key] = target.width;
+                            changed = true;
+                        }
+                    }
+                    // If map only carried a single placeholder entry, populate all targets
+                    const existingKeys = Object.keys(mapObj);
+                    if (existingKeys.length <= 1) {
+                        const sole = existingKeys[0];
+                        const matchedSole = sole && mapTargets.get(sole);
+                        if (matchedSole) {
+                            for (const target of targets) {
+                                if (target.fieldId) mapObj[target.fieldId] = target.width;
+                            }
+                            changed = true;
+                        }
+                    }
+                    continue;
+                }
+                let target = resolveWidthTarget(targets, binding);
+                if (!target && leafBindings.length === targets.length) {
+                    target = targets[leafIndex];
+                }
+                if (target) {
+                    binding.parent[binding.key] = target.width;
+                    changed = true;
+                }
+                leafIndex += 1;
+            }
+            return changed ? [clone] : [];
+        }
+
+        // Single-column update payload: clone once per target column
+        const baseBinding = bindings[0];
+        const results = [];
+        for (const target of targets) {
+            const clone = JSON.parse(JSON.stringify(payload));
+            const currentBindings = findWidthBindings(clone);
+            const binding = currentBindings[0];
+            if (!binding) continue;
+            if (binding.fieldId && target.fieldId && binding.fieldId !== target.fieldId) {
+                replaceValueDeep(clone, binding.fieldId, target.fieldId);
+            } else if (binding.fieldId && !target.fieldId && target.name && binding.fieldId !== target.name) {
+                replaceValueDeep(clone, binding.fieldId, target.name);
+            }
+            const applied = findWidthBindings(clone)[0];
+            if (applied) {
+                applied.parent[applied.key] = target.width;
+            } else if (baseBinding) {
+                binding.parent[binding.key] = target.width;
+            }
+            results.push(clone);
+        }
+        return results;
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -579,8 +901,16 @@
             matchFieldConfigToolbarClick,
             classifyViewSaveClick,
             getCurrentViewKey,
+            estimateTextWidth,
+            extractCellDisplayText,
+            computeColumnWidths,
+            isColumnWidthKey,
+            findWidthBindings,
+            rewriteWidthPayload,
+            replaceValueDeep,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
+            FEATURE_CATEGORIES,
         };
         return;
     }
@@ -613,13 +943,578 @@
         } catch { /* ignore quota errors */ }
     }
 
+    const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
     let settings = normalizeSettings(readStorage(SETTINGS_KEY, null));
     let launcherPosition = readStorage(POSITION_KEY, null);
+    let widthApplyScope = readStorage(WIDTH_SCOPE_KEY, 'current') === 'all' ? 'all' : 'current';
 
     function updateSettings(patch) {
         settings = normalizeSettings({ ...settings, ...patch });
         writeStorage(SETTINGS_KEY, settings);
         onSettingsChanged();
+    }
+
+    // =========================================================================
+    // Network observation for column auto-fit
+    // Captures field metadata / cell text / view ids from page responses, and
+    // learns the real column-width update request shape when the user manually
+    // drags a column border once. No credentials are persisted.
+    // =========================================================================
+
+    const netIntel = {
+        fieldList: [],
+        views: new Map(),
+        cellTexts: new Map(),
+        widthTemplate: null,
+        lastResponseAt: 0,
+    };
+    let replayingWidthUpdate = false;
+
+    function registerCapturedField(id, name) {
+        const fid = String(id ?? '').trim();
+        const fname = cleanText(name);
+        if (!fid && !fname) return null;
+        let field = netIntel.fieldList.find(f =>
+            (fid && f.id === fid) || (fname && f.name === fname)
+        );
+        if (!field) {
+            field = { id: fid, name: fname };
+            netIntel.fieldList.push(field);
+        } else {
+            if (fid && !field.id) field.id = fid;
+            if (fname && !field.name) field.name = fname;
+        }
+        return field;
+    }
+
+    function resolveCapturedField(key) {
+        const raw = String(key ?? '').trim();
+        if (!raw) return null;
+        return netIntel.fieldList.find(f => f.id === raw || f.name === raw) || null;
+    }
+
+    function pushCellText(fieldKey, text) {
+        const key = String(fieldKey ?? '').trim();
+        const value = cleanText(text);
+        if (!key || !value) return;
+        const clipped = value.length > 120 ? value.slice(0, 120) : value;
+        let list = netIntel.cellTexts.get(key);
+        if (!list) {
+            list = [];
+            netIntel.cellTexts.set(key, list);
+        }
+        if (list.length < 800 && !list.includes(clipped)) {
+            list.push(clipped);
+        }
+    }
+
+    function ingestRecordMap(mapObj) {
+        if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return;
+        for (const [key, value] of Object.entries(mapObj)) {
+            if (/^(record_id|recordId|id|fields|rev|version|row_id|rowId|index|parent_id|created_time|last_modified_time)$/i.test(key)) continue;
+            const text = extractCellDisplayText(value);
+            if (!text || !text.trim()) continue;
+            const field = resolveCapturedField(key);
+            pushCellText(field?.id || field?.name || key, text);
+        }
+    }
+
+    function collectFieldsFromPayload(payload) {
+        const stack = [{ node: payload, depth: 0 }];
+        const seen = new WeakSet();
+        let guard = 0;
+        while (stack.length && guard < 200000) {
+            guard += 1;
+            const { node, depth } = stack.pop();
+            if (!node || typeof node !== 'object' || depth > 16) continue;
+            if (seen.has(node)) continue;
+            seen.add(node);
+            if (Array.isArray(node)) {
+                for (const item of node) {
+                    if (item && typeof item === 'object') stack.push({ node: item, depth: depth + 1 });
+                }
+                continue;
+            }
+            const id = node.field_id ?? node.fieldId ?? (typeof node.id === 'string' && /^fld/i.test(node.id) ? node.id : '');
+            const name = node.field_name ?? node.fieldName ?? (id ? (node.name ?? node.title ?? node.field_title) : '');
+            if (id && typeof name === 'string' && name.trim()) {
+                registerCapturedField(id, name);
+            } else if (typeof node.field_name === 'string' && node.field_name.trim() && typeof node.field_id === 'string') {
+                registerCapturedField(node.field_id, node.field_name);
+            }
+            if (typeof id === 'string' && /^fld/i.test(id) && !name) {
+                const fallbackName = node.name ?? node.title ?? '';
+                if (typeof fallbackName === 'string' && fallbackName.trim()) registerCapturedField(id, fallbackName);
+            }
+            const viewId = node.view_id ?? (typeof node.id === 'string' && /^vew/i.test(node.id) ? node.id : '');
+            if (typeof viewId === 'string' && /^vew/i.test(viewId)) {
+                const viewName = node.view_name ?? node.viewName ?? node.name ?? node.title ?? '';
+                netIntel.views.set(viewId, typeof viewName === 'string' ? cleanText(viewName) : '');
+            }
+            for (const value of Object.values(node)) {
+                if (value && typeof value === 'object') stack.push({ node: value, depth: depth + 1 });
+            }
+        }
+    }
+
+    function collectRecordsFromPayload(payload) {
+        const stack = [{ node: payload, depth: 0 }];
+        const seen = new WeakSet();
+        let guard = 0;
+        while (stack.length && guard < 200000) {
+            guard += 1;
+            const { node, depth } = stack.pop();
+            if (!node || typeof node !== 'object' || depth > 16) continue;
+            if (seen.has(node)) continue;
+            seen.add(node);
+            if (Array.isArray(node)) {
+                for (const item of node) {
+                    if (item && typeof item === 'object') stack.push({ node: item, depth: depth + 1 });
+                }
+                continue;
+            }
+
+            // Matrix shape: { field_id_list/fields: [...], data/rows: [[...], ...] }
+            const fieldKeys = Array.isArray(node.field_id_list)
+                ? node.field_id_list
+                : (Array.isArray(node.field_ids) ? node.field_ids
+                    : (Array.isArray(node.fields) && node.fields.every(f => typeof f === 'string') ? node.fields : null));
+            const matrix = Array.isArray(node.data) ? node.data
+                : (Array.isArray(node.rows) ? node.rows
+                    : (Array.isArray(node.records) && node.records.every(r => Array.isArray(r)) ? node.records : null));
+            if (fieldKeys && matrix && fieldKeys.length > 0 && matrix.length > 0 && Array.isArray(matrix[0])) {
+                for (const row of matrix) {
+                    if (!Array.isArray(row)) continue;
+                    for (let i = 0; i < fieldKeys.length && i < row.length; i += 1) {
+                        const text = extractCellDisplayText(row[i]);
+                        if (!text) continue;
+                        const field = resolveCapturedField(fieldKeys[i]);
+                        pushCellText(field?.id || field?.name || fieldKeys[i], text);
+                    }
+                }
+            }
+
+            // Standard record object: { record_id, fields: { ... } }
+            if (node.fields && typeof node.fields === 'object' && !Array.isArray(node.fields)) {
+                const looksLikeRecord = typeof node.record_id === 'string'
+                    || typeof node.recordId === 'string'
+                    || /^rec/i.test(String(node.id ?? ''));
+                if (looksLikeRecord) {
+                    ingestRecordMap(node.fields);
+                } else {
+                    // Could still be a bare field map keyed by field name/id
+                    const keys = Object.keys(node.fields);
+                    const known = keys.filter(k => resolveCapturedField(k) || /^fld/i.test(k));
+                    if (known.length > 0 && known.length >= Math.min(1, keys.length)) ingestRecordMap(node.fields);
+                }
+            }
+
+            // Loose record object keyed directly by field ids/names
+            const idStr = String(node.record_id ?? node.recordId ?? node.id ?? '');
+            if (/^rec/i.test(idStr)) {
+                const flat = {};
+                for (const [key, value] of Object.entries(node)) {
+                    if (/^(record_id|recordId|id|rev|version|row_id|rowId|fields|created_time|last_modified_time)$/i.test(key)) continue;
+                    flat[key] = value;
+                }
+                if (Object.keys(flat).length > 0) ingestRecordMap(flat);
+            }
+
+            for (const value of Object.values(node)) {
+                if (value && typeof value === 'object') stack.push({ node: value, depth: depth + 1 });
+            }
+        }
+    }
+
+    function detectViewIdInData(url, payload) {
+        try {
+            const parsed = new URL(url, location.href);
+            const view = parsed.searchParams.get('view') || parsed.searchParams.get('view_id') || parsed.searchParams.get('viewId');
+            if (view && /^vew/i.test(view)) return view;
+        } catch { /* ignore */ }
+        if (payload && typeof payload === 'object') {
+            const stack = [payload];
+            const seen = new WeakSet();
+            let guard = 0;
+            while (stack.length && guard < 50000) {
+                guard += 1;
+                const node = stack.pop();
+                if (!node || typeof node !== 'object' || seen.has(node)) continue;
+                seen.add(node);
+                for (const value of Object.values(node)) {
+                    if (typeof value === 'string' && /^vew[A-Za-z0-9_-]{3,}$/.test(value)) return value;
+                    if (value && typeof value === 'object') stack.push(value);
+                }
+            }
+        }
+        return '';
+    }
+
+    function sanitizeRequestHeaders(headers) {
+        const safe = {};
+        if (!headers) return safe;
+        for (const [key, value] of Object.entries(headers)) {
+            if (!key) continue;
+            if (/^(content-length|host|cookie|connection|accept-encoding|origin|referer|user-agent)$/i.test(key)) continue;
+            if (/^(sec-|proxy-|:)/i.test(key)) continue;
+            if (value == null) continue;
+            safe[key] = String(value);
+        }
+        return safe;
+    }
+
+    function isJsonLikeBody(body) {
+        if (typeof body !== 'string') return false;
+        const trimmed = body.trim();
+        return trimmed.startsWith('{') || trimmed.startsWith('[');
+    }
+
+    function parseJsonBody(body) {
+        if (!isJsonLikeBody(body)) return null;
+        if (body.length > 2_000_000) return null;
+        try {
+            return JSON.parse(body);
+        } catch {
+            return null;
+        }
+    }
+
+    function captureWidthUpdateCandidate(method, url, headers, body) {
+        if (replayingWidthUpdate) return;
+        const upperMethod = String(method || 'GET').toUpperCase();
+        if (upperMethod === 'GET' || upperMethod === 'HEAD' || upperMethod === 'OPTIONS') return;
+        const parsed = parseJsonBody(typeof body === 'string' ? body : '');
+        if (!parsed) return;
+        const bindings = findWidthBindings(parsed);
+        if (bindings.length === 0) return;
+        netIntel.widthTemplate = {
+            method: upperMethod,
+            url: (() => {
+                try { return new URL(url, location.href).href; } catch { return String(url); }
+            })(),
+            headers: sanitizeRequestHeaders(headers),
+            jsonBody: parsed,
+            viewId: detectViewIdInData(url, parsed),
+            capturedAt: Date.now(),
+        };
+        if (pendingWidthFit && Date.now() < pendingWidthFit.expiresAt) {
+            const pending = pendingWidthFit;
+            pendingWidthFit = null;
+            setTimeout(() => {
+                applyAutoFitColumns(pending.mode, pending.ui);
+            }, 350);
+        }
+    }
+
+    function ingestNetworkResponse(url, text) {
+        if (!text || typeof text !== 'string' || text.length > 8_000_000) return;
+        const trimmed = text.trim();
+        if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return;
+        let json;
+        try { json = JSON.parse(trimmed); } catch { return; }
+        try {
+            collectFieldsFromPayload(json);
+            collectRecordsFromPayload(json);
+            netIntel.lastResponseAt = Date.now();
+        } catch { /* keep page unaffected */ }
+    }
+
+    function installNetworkHooks() {
+        if (!pageWindow || pageWindow.__fbeNetworkHooksInstalled) return;
+        try {
+            Object.defineProperty(pageWindow, '__fbeNetworkHooksInstalled', {
+                value: true,
+                configurable: true,
+                enumerable: false,
+            });
+        } catch {
+            pageWindow.__fbeNetworkHooksInstalled = true;
+        }
+
+        // Hook fetch
+        try {
+            const originalFetch = pageWindow.fetch;
+            if (typeof originalFetch === 'function') {
+                pageWindow.fetch = function patchedFetch(input, init) {
+                    let url = '';
+                    let method = 'GET';
+                    let body = null;
+                    let headers = {};
+                    try {
+                        if (typeof input === 'string' || input instanceof pageWindow.URL) {
+                            url = String(input);
+                        } else if (input && typeof input === 'object') {
+                            url = String(input.url || '');
+                            method = input.method || method;
+                            if (input.headers) {
+                                if (typeof input.headers.forEach === 'function') {
+                                    input.headers.forEach((v, k) => { headers[k] = v; });
+                                } else {
+                                    Object.assign(headers, input.headers);
+                                }
+                            }
+                        }
+                        if (init && typeof init === 'object') {
+                            if (init.method) method = init.method;
+                            if (init.body != null) body = typeof init.body === 'string' ? init.body : null;
+                            if (init.headers) {
+                                if (typeof init.headers.forEach === 'function') {
+                                    init.headers.forEach((v, k) => { headers[k] = v; });
+                                } else {
+                                    Object.assign(headers, init.headers);
+                                }
+                            }
+                        }
+                    } catch { /* ignore */ }
+
+                    const promise = originalFetch.apply(this, arguments);
+                    try {
+                        if (promise && typeof promise.then === 'function') {
+                            promise.then((response) => {
+                                try {
+                                    if (!response || !response.ok) return;
+                                    if (!replayingWidthUpdate) {
+                                        captureWidthUpdateCandidate(method, url, headers, body);
+                                    }
+                                    const contentType = response.headers?.get?.('content-type') || '';
+                                    const contentLength = Number(response.headers?.get?.('content-length') || 0);
+                                    if (contentLength && contentLength > 8_000_000) return;
+                                    if (contentType && !/json|text\/plain/i.test(contentType)) return;
+                                    response.clone().text().then((text) => {
+                                        ingestNetworkResponse(url, text);
+                                    }).catch(() => {});
+                                } catch { /* ignore */ }
+                            }).catch(() => {});
+                        }
+                    } catch { /* ignore */ }
+                    return promise;
+                };
+            }
+        } catch { /* ignore */ }
+
+        // Hook XMLHttpRequest
+        try {
+            const XHR = pageWindow.XMLHttpRequest;
+            if (XHR && XHR.prototype && !XHR.prototype.__fbePatched) {
+                const metaMap = new WeakMap();
+                const originalOpen = XHR.prototype.open;
+                const originalSend = XHR.prototype.send;
+                const originalSetHeader = XHR.prototype.setRequestHeader;
+                XHR.prototype.open = function patchedOpen(method, url) {
+                    metaMap.set(this, {
+                        method: String(method || 'GET'),
+                        url: String(url || ''),
+                        headers: {},
+                        body: null,
+                    });
+                    return originalOpen.apply(this, arguments);
+                };
+                XHR.prototype.setRequestHeader = function patchedSetHeader(name, value) {
+                    const meta = metaMap.get(this);
+                    if (meta && name) meta.headers[name] = value;
+                    return originalSetHeader.apply(this, arguments);
+                };
+                XHR.prototype.send = function patchedSend(body) {
+                    const meta = metaMap.get(this);
+                    if (meta) meta.body = typeof body === 'string' ? body : null;
+                    try {
+                        this.addEventListener('load', () => {
+                            try {
+                                if (replayingWidthUpdate) return;
+                                const status = Number(this.status || 0);
+                                if (status >= 200 && status < 400) {
+                                    if (meta) captureWidthUpdateCandidate(meta.method, meta.url, meta.headers, meta.body);
+                                    let text = '';
+                                    if (this.responseType === '' || this.responseType === 'text') {
+                                        text = this.responseText || '';
+                                    } else if (this.responseType === 'json') {
+                                        try { text = JSON.stringify(this.response); } catch { text = ''; }
+                                    }
+                                    if (text && meta) ingestNetworkResponse(meta.url, text);
+                                }
+                            } catch { /* ignore */ }
+                        });
+                    } catch { /* ignore */ }
+                    return originalSend.apply(this, arguments);
+                };
+                try { XHR.prototype.__fbePatched = true; } catch { /* ignore */ }
+            }
+        } catch { /* ignore */ }
+    }
+
+    function getCurrentViewIdFromUrl() {
+        try {
+            const url = new URL(location.href);
+            const view = url.searchParams.get('view') || url.searchParams.get('view_id') || '';
+            return /^vew/i.test(view) ? view : '';
+        } catch {
+            return '';
+        }
+    }
+
+    function collectFieldsFromConfigPanels() {
+        const fields = [];
+        try {
+            for (const panel of findFieldConfigPanels(document)) {
+                for (const row of findFieldConfigRows(panel)) {
+                    const labelHost = row.querySelector?.('[class*="name"], [class*="title"], [class*="label"], [class*="text"]') || row;
+                    let text = cleanText(labelHost.textContent || '');
+                    if (!text) continue;
+                    text = text
+                        .replace(/(显示|隐藏|冻结|取消冻结|删除|复制|编辑|更多|字段|列)+$/g, '')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                    if (!text) continue;
+                    fields.push({ id: '', name: text.slice(0, 80) });
+                }
+            }
+        } catch { /* ignore */ }
+        return fields;
+    }
+
+    function getFieldsForAutoFit() {
+        const captured = netIntel.fieldList.filter(f => f.name || f.id);
+        if (captured.length > 0) return captured;
+        const fromPanels = collectFieldsFromConfigPanels();
+        for (const field of fromPanels) {
+            registerCapturedField(field.id, field.name);
+        }
+        return netIntel.fieldList.filter(f => f.name || f.id);
+    }
+
+    function buildWidthUpdateRequests(template, computedWidths, viewIds) {
+        if (!template || !template.jsonBody) return [];
+        const targets = computedWidths.map(item => ({
+            fieldId: item.id || '',
+            name: item.name || '',
+            width: item.width,
+        }));
+        const requests = [];
+        for (const viewId of viewIds) {
+            const payload = JSON.parse(JSON.stringify(template.jsonBody));
+            if (template.viewId && viewId && template.viewId !== viewId) {
+                replaceValueDeep(payload, template.viewId, viewId);
+            }
+            const payloads = rewriteWidthPayload(payload, targets);
+            for (const bodyPayload of payloads) {
+                let url = template.url;
+                if (template.viewId && viewId && template.viewId !== viewId) {
+                    url = url.split(template.viewId).join(viewId);
+                }
+                requests.push({
+                    method: template.method,
+                    url,
+                    headers: template.headers,
+                    body: JSON.stringify(bodyPayload),
+                });
+            }
+        }
+        return requests;
+    }
+
+    async function replayWidthRequest(request) {
+        const fetchFn = pageWindow.fetch || window.fetch;
+        if (typeof fetchFn !== 'function') throw new Error('页面不支持 fetch');
+        let url = request.url;
+        try { url = new URL(request.url, location.href).href; } catch { /* keep relative */ }
+        const init = {
+            method: request.method || 'POST',
+            headers: { ...(request.headers || {}) },
+            credentials: 'include',
+            body: request.body,
+        };
+        const response = await fetchFn.call(pageWindow, url, init);
+        if (response && response.ok === false) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        return response;
+    }
+
+    let widthFitRunning = false;
+    let pendingWidthFit = null;
+    async function applyAutoFitColumns(mode, ui = {}) {
+        if (widthFitRunning) return;
+        const setCardStatus = typeof ui.setStatus === 'function' ? ui.setStatus : () => {};
+        const setBusy = typeof ui.setBusy === 'function' ? ui.setBusy : () => {};
+
+        const fields = getFieldsForAutoFit();
+        if (fields.length === 0) {
+            setCardStatus('未获取到字段信息');
+            showModalDialog({
+                title: '未获取到字段信息',
+                body: '请确认当前位于表格视图并已加载数据后重试；也可以先打开一次「字段配置」面板，脚本会从面板中读取字段列表。',
+                buttons: [{ label: '知道了', variant: 'primary', autoFocus: true }],
+            });
+            return;
+        }
+
+        if (!netIntel.widthTemplate) {
+            pendingWidthFit = {
+                mode,
+                ui,
+                expiresAt: Date.now() + 120000,
+            };
+            setCardStatus('等待学习列宽接口：请手动拖动任意一列宽度一次，随后会自动继续');
+            showModalDialog({
+                title: '首次使用需要学习一次列宽接口',
+                body: '飞书多维表格的列宽没有公开接口，脚本需要先记录一次当前版本的列宽更新请求。请关闭此提示后，在表格中手动拖动任意一列的分隔线调整宽度一次（只需一次），脚本会在 2 分钟内自动继续完成本次「' + (mode === 'header' ? '按照表头调整列宽' : '按照内容调整列宽') + '」。学习结果仅在当前页面会话内有效。',
+                buttons: [{ label: '知道了', variant: 'primary', autoFocus: true }],
+            });
+            return;
+        }
+
+        const cellTexts = {};
+        for (const [key, list] of netIntel.cellTexts.entries()) {
+            cellTexts[key] = list;
+        }
+        const computed = computeColumnWidths(fields, cellTexts, mode);
+        const currentViewId = getCurrentViewIdFromUrl() || netIntel.widthTemplate.viewId || '';
+        let viewIds = [currentViewId];
+        if (widthApplyScope === 'all') {
+            const ids = new Set(Array.from(netIntel.views.keys()));
+            if (currentViewId) ids.add(currentViewId);
+            if (ids.size > 0) viewIds = Array.from(ids);
+        }
+
+        const requests = buildWidthUpdateRequests(netIntel.widthTemplate, computed, viewIds);
+        if (requests.length === 0) {
+            setCardStatus('未能解析列宽更新请求，请手动拖动一次列宽后重试');
+            return;
+        }
+
+        widthFitRunning = true;
+        setBusy(true);
+        setCardStatus(`正在适配 ${computed.length} 列列宽…`);
+        let successCount = 0;
+        let lastError = '';
+        try {
+            for (const request of requests) {
+                try {
+                    replayingWidthUpdate = true;
+                    await replayWidthRequest(request);
+                    successCount += 1;
+                } catch (error) {
+                    lastError = error?.message || String(error);
+                } finally {
+                    replayingWidthUpdate = false;
+                }
+                await new Promise(resolve => setTimeout(resolve, 40));
+            }
+        } finally {
+            widthFitRunning = false;
+            setBusy(false);
+        }
+
+        const modeLabel = mode === 'header' ? '按表头' : '按内容';
+        const scopeLabel = widthApplyScope === 'all' ? `${viewIds.length} 个视图` : '当前视图';
+        if (successCount > 0 && successCount === requests.length) {
+            setCardStatus(`已完成${modeLabel}适配 ${computed.length} 列（${scopeLabel}）`);
+        } else if (successCount > 0) {
+            setCardStatus(`部分完成：成功 ${successCount}/${requests.length} 次请求${lastError ? `（${lastError}）` : ''}`);
+        } else {
+            setCardStatus(`适配失败${lastError ? `：${lastError}` : ''}`);
+        }
     }
 
     // =========================================================================
@@ -669,7 +1564,7 @@
             #${UI_ROOT_ID} .fbe-menu {
                 position: absolute;
                 box-sizing: border-box;
-                width: min(272px, calc(100vw - 16px));
+                width: min(320px, calc(100vw - 16px));
                 max-height: calc(100vh - 16px);
                 overflow: auto;
                 padding: 10px;
@@ -704,6 +1599,41 @@
                 color: #646a73;
                 font-size: 11px;
                 font-weight: 500;
+            }
+            #${UI_ROOT_ID} .fbe-tabs {
+                display: flex;
+                gap: 4px;
+                margin-bottom: 9px;
+                padding: 3px;
+                border-radius: 8px;
+                background: #f2f3f5;
+            }
+            #${UI_ROOT_ID} .fbe-tab {
+                flex: 1;
+                padding: 6px 8px;
+                border: 0;
+                border-radius: 6px;
+                background: transparent;
+                color: #646a73;
+                font: 500 12px/1.4 inherit;
+                cursor: pointer;
+                transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-tab:hover {
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-tab.is-active {
+                background: #ffffff;
+                color: #245bdb;
+                font-weight: 600;
+                box-shadow: 0 1px 3px rgba(31, 35, 41, 0.12);
+            }
+            #${UI_ROOT_ID} .fbe-tab-panel {
+                display: grid;
+                gap: 6px;
+            }
+            #${UI_ROOT_ID} .fbe-tab-panel[hidden] {
+                display: none !important;
             }
             #${UI_ROOT_ID} .fbe-feature-list {
                 display: grid;
@@ -760,6 +1690,82 @@
             #${UI_ROOT_ID} .fbe-feature-btn.is-on .fbe-feature-pill {
                 background: #3370ff;
                 color: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-card {
+                display: grid;
+                gap: 9px;
+                padding: 11px 12px;
+                border: 1px solid #dee0e3;
+                border-radius: 9px;
+                background: #fafbfc;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-card[hidden] {
+                display: none !important;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-title {
+                font-size: 14px;
+                font-weight: 600;
+                color: #1f2329;
+                letter-spacing: 0.2px;
+            }
+            #${UI_ROOT_ID} .fbe-radio-row {
+                display: flex;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 10px 14px;
+                font-size: 12px;
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-radio {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                cursor: pointer;
+            }
+            #${UI_ROOT_ID} .fbe-radio input[type="radio"] {
+                width: 14px;
+                height: 14px;
+                margin: 0;
+                accent-color: #3370ff;
+                cursor: pointer;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-actions {
+                display: grid;
+                gap: 7px;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-btn {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 6px;
+                width: 100%;
+                padding: 8px 12px;
+                border: 1px solid #3370ff;
+                border-radius: 6px;
+                background: #3370ff;
+                color: #ffffff;
+                font: 500 13px/1.4 inherit;
+                cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-btn:hover:not(:disabled) {
+                background: #245bdb;
+                border-color: #245bdb;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-btn:disabled {
+                opacity: 0.6;
+                cursor: wait;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-icon {
+                font-size: 14px;
+                line-height: 1;
+            }
+            #${UI_ROOT_ID} .fbe-beauty-status {
+                min-height: 0;
+                color: #646a73;
+                font-size: 11px;
+                line-height: 1.4;
+                overflow-wrap: anywhere;
             }
             #${UI_ROOT_ID} .fbe-menu-footer {
                 display: flex;
@@ -1363,11 +2369,20 @@
 
         header.append(title, versionTag);
 
-        const featureListEl = document.createElement('div');
-        featureListEl.className = 'fbe-feature-list';
+        const tabBar = document.createElement('div');
+        tabBar.className = 'fbe-tabs';
+        tabBar.setAttribute('role', 'tablist');
+        tabBar.setAttribute('aria-label', '功能分类');
 
         const featureButtons = new Map();
-        for (const item of FEATURE_LIST) {
+        const tabButtons = new Map();
+        const tabPanels = new Map();
+        let beautyCard = null;
+        let beautyButtons = [];
+        let beautyStatusEl = null;
+        let activeTabKey = FEATURE_CATEGORIES[0]?.key || 'view';
+
+        function createFeatureButton(item) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'fbe-feature-btn';
@@ -1394,9 +2409,134 @@
                 updateSettings({ [item.key]: !settings[item.key] });
             });
 
-            featureListEl.append(btn);
             featureButtons.set(item.key, { btn, pill });
+            return btn;
         }
+
+        function setBeautyStatus(message) {
+            if (!beautyStatusEl) return;
+            beautyStatusEl.textContent = message || '';
+        }
+
+        function setBeautyBusy(busy) {
+            for (const button of beautyButtons) {
+                button.disabled = Boolean(busy);
+            }
+        }
+
+        function createBeautyCard() {
+            const card = document.createElement('div');
+            card.className = 'fbe-beauty-card';
+
+            const cardTitle = document.createElement('div');
+            cardTitle.className = 'fbe-beauty-title';
+            cardTitle.textContent = '✨ 一键美化视图';
+
+            const radioRow = document.createElement('div');
+            radioRow.className = 'fbe-radio-row';
+
+            const scopeOptions = [
+                { value: 'current', label: '仅当前视图生效' },
+                { value: 'all', label: '对所有视图生效' },
+            ];
+            for (const option of scopeOptions) {
+                const label = document.createElement('label');
+                label.className = 'fbe-radio';
+                const input = document.createElement('input');
+                input.type = 'radio';
+                input.name = 'fbe-width-scope';
+                input.value = option.value;
+                input.checked = widthApplyScope === option.value;
+                input.addEventListener('change', () => {
+                    if (!input.checked) return;
+                    widthApplyScope = option.value === 'all' ? 'all' : 'current';
+                    writeStorage(WIDTH_SCOPE_KEY, widthApplyScope);
+                });
+                const textSpan = document.createElement('span');
+                textSpan.textContent = option.label;
+                label.append(input, textSpan);
+                radioRow.append(label);
+            }
+
+            const actions = document.createElement('div');
+            actions.className = 'fbe-beauty-actions';
+            const modes = [
+                { mode: 'content', icon: '⇿', label: '按照内容调整列宽' },
+                { mode: 'header', icon: '☰', label: '按照表头调整列宽' },
+            ];
+            for (const modeCfg of modes) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'fbe-beauty-btn';
+                button.dataset.fitMode = modeCfg.mode;
+                const iconSpan = document.createElement('span');
+                iconSpan.className = 'fbe-beauty-icon';
+                iconSpan.textContent = modeCfg.icon;
+                const labelSpan = document.createElement('span');
+                labelSpan.textContent = modeCfg.label;
+                button.append(iconSpan, labelSpan);
+                button.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    applyAutoFitColumns(modeCfg.mode, {
+                        setStatus: setBeautyStatus,
+                        setBusy: setBeautyBusy,
+                    });
+                });
+                actions.append(button);
+                beautyButtons.push(button);
+            }
+
+            beautyStatusEl = document.createElement('div');
+            beautyStatusEl.className = 'fbe-beauty-status';
+            beautyStatusEl.setAttribute('role', 'status');
+
+            card.append(cardTitle, radioRow, actions, beautyStatusEl);
+            return card;
+        }
+
+        for (const category of FEATURE_CATEGORIES) {
+            const tabBtn = document.createElement('button');
+            tabBtn.type = 'button';
+            tabBtn.className = 'fbe-tab';
+            tabBtn.dataset.tabKey = category.key;
+            tabBtn.setAttribute('role', 'tab');
+            tabBtn.textContent = category.label;
+            tabBtn.addEventListener('click', () => setActiveTab(category.key));
+            tabBar.append(tabBtn);
+            tabButtons.set(category.key, tabBtn);
+
+            const panel = document.createElement('div');
+            panel.className = 'fbe-tab-panel';
+            panel.dataset.tabKey = category.key;
+            panel.setAttribute('role', 'tabpanel');
+            const list = document.createElement('div');
+            list.className = 'fbe-feature-list';
+
+            for (const item of FEATURE_LIST.filter(f => f.category === category.key)) {
+                list.append(createFeatureButton(item));
+                if (item.key === 'columnAutoFit') {
+                    beautyCard = createBeautyCard();
+                    list.append(beautyCard);
+                }
+            }
+            panel.append(list);
+            tabPanels.set(category.key, panel);
+        }
+
+        function setActiveTab(key) {
+            if (!tabPanels.has(key)) key = FEATURE_CATEGORIES[0]?.key || 'view';
+            activeTabKey = key;
+            for (const [tabKey, tabBtn] of tabButtons) {
+                const active = tabKey === key;
+                tabBtn.classList.toggle('is-active', active);
+                tabBtn.setAttribute('aria-selected', String(active));
+                tabBtn.tabIndex = active ? 0 : -1;
+            }
+            for (const [tabKey, panel] of tabPanels) {
+                panel.hidden = tabKey !== key;
+            }
+        }
+        setActiveTab(activeTabKey);
 
         const footer = document.createElement('div');
         footer.className = 'fbe-menu-footer';
@@ -1420,7 +2560,7 @@
         statusEl.setAttribute('role', 'status');
         statusEl.hidden = true;
 
-        menu.append(header, featureListEl, footer, statusEl);
+        menu.append(header, tabBar, ...tabPanels.values(), footer, statusEl);
         root.append(launcher, menu);
         document.body.append(root);
 
@@ -1622,6 +2762,9 @@
                 entry.btn.setAttribute('aria-pressed', String(active));
                 entry.pill.textContent = active ? '开' : '关';
             }
+            if (beautyCard) {
+                beautyCard.hidden = settings.columnAutoFit !== true;
+            }
             launcher.classList.toggle('is-active', enabledCount > 0);
             launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${FEATURE_LIST.length} 项，可拖动）`;
         }
@@ -1750,6 +2893,8 @@
             });
         }
     }
+
+    installNetworkHooks();
 
     if (document.body) {
         installObserversAndListeners();
