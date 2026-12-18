@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.9.0 integrated filter snapshot save choices and preserves hub update URLs', () => {
+test('metadata defines v0.9.1 filter snapshot overwrite and persistent filter cache', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.9.0');
+    assert.equal(meta.version, '0.9.1');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -178,6 +178,10 @@ test('metadata defines v0.9.0 integrated filter snapshot save choices and preser
     assert.doesNotMatch(source, /fbe-filter-card|createFilterSnapshotsCard|filterSnapshotCard/);
     assert.match(source, /SetFilterInfo/);
     assert.match(source, /getInternalBitableSnapshot/);
+    assert.match(source, /areFilterInfosEquivalent/);
+    assert.match(source, /maybeRestoreFilterCache/);
+    assert.match(source, /syncFilterCacheFromCurrentView/);
+    assert.match(source, /FILTER_CACHE_KEY/);
     for (const item of helpers.FEATURE_LIST) {
         assert.ok(helpers.FEATURE_CATEGORIES.some(c => c.key === item.category), `${item.key} should belong to a tab`);
     }
@@ -320,6 +324,33 @@ test('hover preview, recent people and filter snapshot helpers are deterministic
     assert.equal(normalizedSnapshots[0].id, 'a');
     assert.equal(normalizedSnapshots[1].id, 'a_2');
     assert.equal(normalizedSnapshots[0].filterInfo.conditions[0].conditionId, undefined);
+});
+
+test('filter info equivalence and persistent filter cache helpers work deterministically', () => {
+    const a = { conjunction: 'and', conditions: [
+        { conditionId: 'c1', fieldId: 'fld1', fieldType: 1, operator: 'contains', value: ['abc'] },
+        { conditionId: 'c2', fieldId: 'fld2', fieldType: 3, operator: 'is', value: ['x'] },
+    ] };
+    const b = { conjunction: 'and', conditions: [
+        { fieldId: 'fld2', fieldType: 3, operator: 'is', value: ['x'], conditionId: 'c9' },
+        { fieldId: 'fld1', fieldType: 1, operator: 'contains', value: ['abc'] },
+    ] };
+    const c = { conjunction: 'or', conditions: a.conditions };
+    assert.equal(helpers.areFilterInfosEquivalent(a, b), true);
+    assert.equal(helpers.areFilterInfosEquivalent(a, c), false);
+    assert.equal(helpers.areFilterInfosEquivalent({ conjunction: 'and', conditions: [] }, { conjunction: 'and', conditions: [] }), true);
+
+    let cache = {};
+    cache = helpers.setFilterCacheEntry(cache, 'base|tbl|vew', a, 'snap1', 1000);
+    assert.deepEqual(Object.keys(cache), ['base|tbl|vew']);
+    assert.equal(cache['base|tbl|vew'].snapshotId, 'snap1');
+    assert.equal(helpers.areFilterInfosEquivalent(cache['base|tbl|vew'].filterInfo, a), true);
+    const cleared = helpers.clearFilterCacheEntry(cache, 'base|tbl|vew');
+    assert.deepEqual(cleared, {});
+    const clearedBySnap = helpers.clearFilterCacheBySnapshotId(cache, 'snap1');
+    assert.deepEqual(clearedBySnap, {});
+    const normalizedCache = helpers.normalizeFilterCache({ empty: { filterInfo: { conditions: [] } }, keep: cache['base|tbl|vew'] });
+    assert.deepEqual(Object.keys(normalizedCache), ['keep']);
 });
 
 test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {

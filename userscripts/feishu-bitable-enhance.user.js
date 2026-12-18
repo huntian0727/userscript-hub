@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.9.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照，以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.9.1
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,12 +26,13 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.9.0';
+        : '0.9.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
     const PLUGIN_FAVORITES_KEY = 'fbe_plugin_favorites_v1';
     const FILTER_SNAPSHOTS_KEY = 'fbe_filter_snapshots_v1';
+    const FILTER_CACHE_KEY = 'fbe_filter_cache_v1';
     const PEOPLE_USAGE_KEY = 'fbe_recent_people_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
@@ -942,6 +943,79 @@
         return result;
     }
 
+    function canonicalJsonValue(value) {
+        if (value == null || typeof value !== 'object') return JSON.stringify(value ?? null);
+        if (Array.isArray(value)) return `[${value.map(canonicalJsonValue).join(',')}]`;
+        return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJsonValue(value[key])}`).join(',')}}`;
+    }
+
+    function canonicalFilterCondition(condition) {
+        if (!condition || typeof condition !== 'object') return '';
+        const copy = { ...condition };
+        delete copy.conditionId;
+        return canonicalJsonValue(copy);
+    }
+
+    function areFilterInfosEquivalent(a, b) {
+        const left = sanitizeFilterInfoSnapshot(a);
+        const right = sanitizeFilterInfoSnapshot(b);
+        if (left.conjunction !== right.conjunction) return false;
+        if (left.conditions.length !== right.conditions.length) return false;
+        if (left.conditions.length === 0) return true;
+        const leftKeys = left.conditions.map(canonicalFilterCondition).sort();
+        const rightKeys = right.conditions.map(canonicalFilterCondition).sort();
+        return leftKeys.every((key, index) => key === rightKeys[index]);
+    }
+
+    function normalizeFilterCache(raw) {
+        const result = {};
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+        for (const [key, entry] of Object.entries(raw)) {
+            if (!key || !entry || typeof entry !== 'object') continue;
+            const filterInfo = sanitizeFilterInfoSnapshot(entry.filterInfo);
+            if (filterInfo.conditions.length === 0) continue;
+            result[key] = {
+                filterInfo,
+                snapshotId: cleanText(entry.snapshotId || '').slice(0, 120),
+                updatedAt: Number.isFinite(Number(entry.updatedAt)) ? Number(entry.updatedAt) : 0,
+            };
+        }
+        return result;
+    }
+
+    function setFilterCacheEntry(raw, viewKey, filterInfo, snapshotId = '', now = Date.now()) {
+        const cache = normalizeFilterCache(raw);
+        const key = cleanText(viewKey);
+        const sanitized = sanitizeFilterInfoSnapshot(filterInfo);
+        if (!key || sanitized.conditions.length === 0) {
+            if (key) delete cache[key];
+            return cache;
+        }
+        cache[key] = {
+            filterInfo: sanitized,
+            snapshotId: cleanText(snapshotId || '').slice(0, 120),
+            updatedAt: now,
+        };
+        return cache;
+    }
+
+    function clearFilterCacheEntry(raw, viewKey) {
+        const cache = normalizeFilterCache(raw);
+        const key = cleanText(viewKey);
+        if (key) delete cache[key];
+        return cache;
+    }
+
+    function clearFilterCacheBySnapshotId(raw, snapshotId) {
+        const cache = normalizeFilterCache(raw);
+        const target = cleanText(snapshotId || '');
+        if (!target) return cache;
+        for (const [key, entry] of Object.entries(cache)) {
+            if (entry.snapshotId === target) delete cache[key];
+        }
+        return cache;
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -971,6 +1045,12 @@
             sanitizeFilterInfoSnapshot,
             summarizeFilterSnapshot,
             normalizeFilterSnapshots,
+            canonicalFilterCondition,
+            areFilterInfosEquivalent,
+            normalizeFilterCache,
+            setFilterCacheEntry,
+            clearFilterCacheEntry,
+            clearFilterCacheBySnapshotId,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -2623,6 +2703,8 @@
     // =========================================================================
 
     let filterSnapshots = normalizeFilterSnapshots(readStorage(FILTER_SNAPSHOTS_KEY, []));
+    let filterCache = normalizeFilterCache(readStorage(FILTER_CACHE_KEY, {}));
+    let lastFilterCacheRestoreKey = '';
     let filterSnapshotPanelStatus = '';
     let filterSnapshotPanelScanScheduled = false;
     let fbeToastTimer = 0;
@@ -2659,6 +2741,38 @@
         renderFilterSnapshotPanelBlock();
     }
 
+    function saveFilterCache(nextCache) {
+        filterCache = normalizeFilterCache(nextCache);
+        writeStorage(FILTER_CACHE_KEY, filterCache);
+    }
+
+    function getFilterCacheViewKey(snap = null) {
+        const current = snap || getInternalBitableSnapshot();
+        if (!current) return '';
+        const baseKey = deriveBitableBaseKey(location.href);
+        const tableId = current.ams.activeTableId || current.activeTable?.id || '';
+        const viewId = current.ams.activeViewId || current.activeView?.id || '';
+        if (!baseKey || !tableId || !viewId) return '';
+        return `${baseKey}|${tableId}|${viewId}`;
+    }
+
+    function cacheFilterForCurrentView(filterInfo, snapshotId = '') {
+        const key = getFilterCacheViewKey();
+        if (!key) return;
+        const sanitized = sanitizeFilterInfoSnapshot(filterInfo);
+        if (sanitized.conditions.length === 0) {
+            saveFilterCache(clearFilterCacheEntry(filterCache, key));
+            return;
+        }
+        saveFilterCache(setFilterCacheEntry(filterCache, key, sanitized, snapshotId));
+    }
+
+    function clearFilterCacheForCurrentView() {
+        const key = getFilterCacheViewKey();
+        if (!key) return;
+        saveFilterCache(clearFilterCacheEntry(filterCache, key));
+    }
+
     function captureCurrentFilterSnapshot() {
         const snap = getInternalBitableSnapshot();
         if (!snap) return { ok: false, message: '未检测到当前多维表格视图，请刷新页面后重试' };
@@ -2668,6 +2782,29 @@
         }
         const fieldNames = getFieldNameMap(snap.fields);
         let name = summarizeFilterSnapshot(filterInfo.conditions, fieldNames);
+
+        const existingIndex = filterSnapshots.findIndex(item => areFilterInfosEquivalent(item.filterInfo, filterInfo));
+        if (existingIndex >= 0) {
+            const existing = filterSnapshots[existingIndex];
+            const updated = {
+                ...existing,
+                name: existing.name || name,
+                createdAt: Date.now(),
+                filterInfo,
+            };
+            const nextList = filterSnapshots
+                .map((item, index) => index === existingIndex ? updated : item)
+                .filter((item, index) => index === existingIndex || !areFilterInfosEquivalent(item.filterInfo, filterInfo));
+            saveFilterSnapshots(nextList);
+            cacheFilterForCurrentView(filterInfo, updated.id);
+            return {
+                ok: true,
+                snapshot: updated,
+                overwritten: true,
+                message: `已覆盖个人快照「${updated.name}」`,
+            };
+        }
+
         const existingNames = new Set(filterSnapshots.map(item => item.name));
         if (existingNames.has(name)) {
             let idx = 2;
@@ -2681,6 +2818,7 @@
             filterInfo,
         };
         saveFilterSnapshots([snapshot, ...filterSnapshots]);
+        cacheFilterForCurrentView(filterInfo, snapshot.id);
         return { ok: true, snapshot, message: `已保存筛选快照「${name}」` };
     }
 
@@ -2706,10 +2844,64 @@
         } catch (error) {
             return { ok: false, message: `套用失败：${error?.message || error}` };
         }
+        cacheFilterForCurrentView(filterInfo, snapshot.id);
         return {
             ok: true,
-            message: `已套用筛选快照「${snapshot.name}」，未保存到公共视图（如需保留请点「保存」，否则可点「清除」）`,
+            message: `已套用筛选快照「${snapshot.name}」，已缓存个人筛选状态（刷新或切回本视图仍会保留）`,
         };
+    }
+
+    function maybeRestoreFilterCache() {
+        if (!settings.filterSnapshots) return;
+        const snap = getInternalBitableSnapshot();
+        if (!snap?.commandManager) return;
+        const key = getFilterCacheViewKey(snap);
+        if (!key || key === lastFilterCacheRestoreKey) return;
+        lastFilterCacheRestoreKey = key;
+        const entry = filterCache[key];
+        if (!entry) return;
+        const target = sanitizeFilterInfoSnapshot(entry.filterInfo);
+        if (target.conditions.length === 0) return;
+        const current = sanitizeFilterInfoSnapshot(snap.activeView.property?.filterInfo);
+        if (areFilterInfosEquivalent(current, target)) return;
+        const tableId = snap.ams.activeTableId || snap.activeTable?.id;
+        const viewId = snap.ams.activeViewId || snap.activeView?.id;
+        if (!tableId || !viewId) return;
+        try {
+            snap.commandManager.execute({
+                cmd: 'SetFilterInfo',
+                tableId,
+                viewId,
+                filterInfo: JSON.parse(JSON.stringify(target)),
+            });
+            showFbeToast('已恢复个人筛选缓存（未保存到公共视图）', 2200);
+        } catch { /* ignore */ }
+    }
+
+    function syncFilterCacheFromCurrentView() {
+        if (!settings.filterSnapshots) return;
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return;
+        const key = getFilterCacheViewKey(snap);
+        if (!key) return;
+        const localFilterBar = Array.from(document.querySelectorAll('.local-operation-notice-tag-content'))
+            .find(el => isElementVisible(el) && /筛选|\bFilter\b/i.test(el.textContent || '') && /(?:Clear|Save|清除|保存)/i.test(el.textContent || ''));
+        if (!localFilterBar) return;
+        const current = sanitizeFilterInfoSnapshot(snap.activeView.property?.filterInfo);
+        const entry = filterCache[key];
+        if (current.conditions.length === 0) {
+            if (entry) saveFilterCache(clearFilterCacheEntry(filterCache, key));
+            return;
+        }
+        if (!entry || !areFilterInfosEquivalent(entry.filterInfo, current)) {
+            saveFilterCache(setFilterCacheEntry(filterCache, key, current, entry?.snapshotId || ''));
+        }
+    }
+
+    function runFilterCacheTick() {
+        if (!settings.filterSnapshots) return;
+        maybeRestoreFilterCache();
+        syncFilterCacheFromCurrentView();
     }
 
     function renderFilterSnapshotPanelBlock(targetBlock = null) {
@@ -2778,6 +2970,10 @@
                         event.preventDefault();
                         event.stopPropagation();
                         saveFilterSnapshots(filterSnapshots.filter(item => item.id !== snapshot.id));
+                        const nextCache = clearFilterCacheBySnapshotId(filterCache, snapshot.id);
+                        if (Object.keys(nextCache).length !== Object.keys(filterCache).length) {
+                            saveFilterCache(nextCache);
+                        }
                         setFilterSnapshotPanelStatus(`已删除快照「${snapshot.name}」`);
                     });
                     row.append(nameEl, applyBtn, delBtn);
@@ -3858,6 +4054,7 @@
                     label: '全局保存',
                     variant: 'danger',
                     onClick: () => {
+                        clearFilterCacheForCurrentView();
                         performViewSaveClick(info);
                         showFbeToast('已保存到公共视图');
                     },
@@ -4613,7 +4810,9 @@
             document.querySelectorAll('.fbe-recent-people-block').forEach(el => el.remove());
         }
         if (settings.filterSnapshots) {
+            lastFilterCacheRestoreKey = '';
             scheduleFilterSnapshotPanelScan();
+            runFilterCacheTick();
         } else {
             document.querySelectorAll('.fbe-filter-snapshot-panel').forEach(el => el.remove());
         }
@@ -4690,6 +4889,7 @@
         applyPinnedFavoritesInRecentSection();
         scanAndInjectRecentPeople();
         scanAndInjectFilterSnapshotPanel();
+        setTimeout(runFilterCacheTick, 800);
 
         document.addEventListener('mousemove', (event) => {
             if (!settings.textHoverPreview) return;
@@ -4718,6 +4918,14 @@
                     if (info) {
                         savePeopleUsage(recordPersonUsage(peopleUsage, { name: info.name, avatar: info.avatar }));
                     }
+                }
+            }
+
+            if (settings.filterSnapshots && target.closest?.('.local-operation-notice-tag-content')) {
+                const actionBtn = target.closest('button, [role="button"]');
+                const actionText = cleanText(actionBtn?.textContent || '');
+                if (/^(Clear|Discard|Reset|清除|重置|恢复默认|取消修改)$/i.test(actionText)) {
+                    clearFilterCacheForCurrentView();
                 }
             }
 
@@ -4752,7 +4960,10 @@
 
         window.addEventListener('popstate', checkViewChanged);
         window.addEventListener('hashchange', checkViewChanged);
-        setInterval(checkViewChanged, 1500);
+        setInterval(() => {
+            checkViewChanged();
+            runFilterCacheTick();
+        }, 1000);
 
         if (typeof GM_addValueChangeListener === 'function') {
             GM_addValueChangeListener(SETTINGS_KEY, (_key, _oldVal, newVal, remote) => {
@@ -4782,6 +4993,11 @@
                 filterSnapshots = normalizeFilterSnapshots(newVal);
                 scheduleFilterSnapshotPanelScan();
                 renderFilterSnapshotPanelBlock();
+            });
+            GM_addValueChangeListener(FILTER_CACHE_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                filterCache = normalizeFilterCache(newVal);
+                lastFilterCacheRestoreKey = '';
             });
         }
     }
