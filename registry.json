@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本：去掉人员字段下拉菜单的默认通知勾选，后续持续扩展多维表格效率增强功能。",
+      "description": "飞书多维表格增强脚本：支持人员字段默认不通知（独立开关与多入口覆盖）、未锁定公共视图修改筛选/排序/分组提醒、删除表/视图/字段/记录及清空高危二次确认、字段配置弹窗「只看显示」过滤隐藏字段，以及可拖动迷你开关面板与一键检查更新。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.1.0",
+      "channel": "正式发布 · v0.2.0",
       "enabled": true
     }
   ]
