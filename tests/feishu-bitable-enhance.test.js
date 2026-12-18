@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.5.1, removes column auto-fit and dangerConfirm, and preserves hub update URLs', () => {
+test('metadata defines v0.5.2, removes top sticky sidebar box, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.5.1');
+    assert.equal(meta.version, '0.5.2');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -168,10 +168,9 @@ test('metadata defines v0.5.1, removes column auto-fit and dangerConfirm, and pr
     assert.match(source, /fbe-tabs/);
     assert.match(source, /fbe-plugin-card/);
     assert.match(source, /插件收藏夹/);
-    assert.match(source, /新表自动加载收藏插件/);
-    assert.match(source, /fbe-sidebar-favorites/);
+    assert.match(source, /新表自动固定收藏插件到侧边栏/);
     assert.match(source, /最近使用/);
-    assert.match(source, /我的收藏/);
+    assert.doesNotMatch(source, /fbe-sidebar-favorites|ensureSidebarFavoritesSection|renderSidebarFavoritesSection/);
     assert.doesNotMatch(source, /columnAutoFit|applyAutoFitColumns|一键美化视图|按照内容调整列宽|按照表头调整列宽|fbe-beauty-card/);
 });
 
@@ -204,6 +203,54 @@ test('plugin favorites normalize, toggle, and derive table context keys determin
         helpers.deriveBitableContextKey('https://x.feishu.cn/wiki/wikCNxyz?table=tbl999&view=vew2'),
         'wikCNxyz|tbl999'
     );
+    assert.equal(
+        helpers.deriveBitableBaseKey('https://x.feishu.cn/base/bascnABC?table=tbl123&view=vew1'),
+        'bascnABC'
+    );
+    assert.equal(
+        helpers.deriveBitableBaseKey('https://x.feishu.cn/base/bascnABC?table=tbl999&view=vew2'),
+        'bascnABC'
+    );
+});
+
+test('findPluginPinButton and isPluginPinButtonPinned accurately identify native sidebar pin controls', () => {
+    // Row mirroring Feishu "最近使用" row: [icon] [开发工具] [★ 已收藏] [...] [📌]
+    const row = new MockElement('div', { class: 'plugin-row' });
+    row.append(new MockElement('span', { class: 'plugin-title' }, '开发工具'));
+
+    const starWrap = new MockElement('span', { class: 'fbe-plugin-star-wrap', 'data-fbe-ui': '1' });
+    starWrap.append(new MockElement('button', { class: 'fbe-plugin-star', 'data-fbe-ui': '1' }, '★ 已收藏'));
+    row.append(starWrap);
+
+    const moreBtn = new MockElement('button', { class: 'more-btn', 'aria-label': '更多', _rect: { width: 28, height: 28, right: 320 } });
+    moreBtn.append(new MockElement('svg', { 'data-icon': 'MoreOutlined' }));
+    row.append(moreBtn);
+
+    const pinBtn = new MockElement('button', { class: 'pin-btn', 'aria-label': '将插件固定至侧边栏，方便协作者快速使用', _rect: { width: 28, height: 28, right: 356 } });
+    pinBtn.append(new MockElement('svg', { 'data-icon': 'PinOutlined' }));
+    row.append(pinBtn);
+
+    assert.equal(helpers.findPluginPinButton(row), pinBtn);
+    assert.equal(helpers.isPluginPinButtonPinned(pinBtn), false);
+
+    // Pinned state via label or PinFilled icon
+    const pinnedByLabel = new MockElement('button', { 'aria-label': '取消固定' });
+    assert.equal(helpers.isPluginPinButtonPinned(pinnedByLabel), true);
+
+    const pinnedByIcon = new MockElement('button', { class: 'action-btn' });
+    pinnedByIcon.append(new MockElement('svg', { 'data-icon': 'PinFilled' }));
+    assert.equal(helpers.isPluginPinButtonPinned(pinnedByIcon), true);
+
+    // Obfuscated classes fallback: rightmost small icon button next to "..."
+    const obfRow = new MockElement('div', { class: 'r_abc' });
+    obfRow.append(new MockElement('span', {}, '开发工具'));
+    const obfMore = new MockElement('button', { class: 'btn_1', _rect: { width: 24, height: 24, right: 290 } }, '···');
+    obfMore.append(new MockElement('svg'));
+    const obfPin = new MockElement('button', { class: 'btn_2', _rect: { width: 24, height: 24, right: 324 } });
+    obfPin.append(new MockElement('svg'));
+    obfRow.append(obfMore, obfPin);
+
+    assert.equal(helpers.findPluginPinButton(obfRow), obfPin);
 });
 
 test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {
