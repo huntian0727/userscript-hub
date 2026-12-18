@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.5.3, removes top sticky sidebar box, and preserves hub update URLs', () => {
+test('metadata defines v0.5.4, removes top sticky sidebar box, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.5.3');
+    assert.equal(meta.version, '0.5.4');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -248,6 +248,21 @@ test('findPluginPinButton and isPluginPinButtonPinned accurately identify native
     const pinnedByIcon = new MockElement('button', { class: 'action-btn' });
     pinnedByIcon.append(new MockElement('svg', { 'data-icon': 'PinFilled' }));
     assert.equal(helpers.isPluginPinButtonPinned(pinnedByIcon), true);
+
+    // Feishu live DOM pinned state: PinOutlined with teal inline color rgb(45, 190, 171)
+    const pinnedByFeishuTeal = new MockElement('button', { class: 'ud__button' });
+    const tealSpan = new MockElement('span', { class: 'universe-icon' });
+    tealSpan.style.color = 'rgb(45, 190, 171)';
+    tealSpan.append(new MockElement('svg', { 'data-icon': 'PinOutlined' }));
+    pinnedByFeishuTeal.append(tealSpan);
+    assert.equal(helpers.isPluginPinButtonPinned(pinnedByFeishuTeal), true);
+
+    const unpinnedByNeutralGray = new MockElement('button', { class: 'ud__button' });
+    const graySpan = new MockElement('span', { class: 'universe-icon' });
+    graySpan.style.color = 'rgb(100, 106, 115)';
+    graySpan.append(new MockElement('svg', { 'data-icon': 'PinOutlined' }));
+    unpinnedByNeutralGray.append(graySpan);
+    assert.equal(helpers.isPluginPinButtonPinned(unpinnedByNeutralGray), false);
 
     // Obfuscated span/div SVG wrappers (not <button>) with left plugin logo ignored
     const obfRow = new MockElement('div', { class: 'r_abc', _rect: { left: 0, width: 340, height: 44, right: 340 } });
