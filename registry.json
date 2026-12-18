@@ -98,6 +98,14 @@
       "source": "userscripts/feishu-admin-favorites.user.js",
       "channel": "正式发布 · v0.19.2",
       "enabled": true
+    },
+    {
+      "id": "feishu-bitable-enhance",
+      "displayName": "飞书多维表格增强助手",
+      "description": "飞书多维表格增强脚本：去掉人员字段下拉菜单的默认通知勾选，后续持续扩展多维表格效率增强功能。",
+      "source": "userscripts/feishu-bitable-enhance.user.js",
+      "channel": "正式发布 · v0.1.0",
+      "enabled": true
     }
   ]
 }
