@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.5.7, removes top sticky sidebar box, and preserves hub update URLs', () => {
+test('metadata defines v0.6.0 personal plugin quick-launch dock and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.5.7');
+    assert.equal(meta.version, '0.6.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -155,6 +155,7 @@ test('metadata defines v0.5.7, removes top sticky sidebar box, and preserves hub
     assert.doesNotMatch(source, /\bview\s*:\s*window\b/, 'Never pass sandboxed GM window as MouseEvent view');
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'dangerConfirm'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'columnAutoFit'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'pluginAutoLoad'), false);
     assert.deepEqual(helpers.FEATURE_LIST.map(f => f.key), [
         'disableMentionNotify',
         'viewGuard',
@@ -165,12 +166,12 @@ test('metadata defines v0.5.7, removes top sticky sidebar box, and preserves hub
     for (const item of helpers.FEATURE_LIST) {
         assert.ok(helpers.FEATURE_CATEGORIES.some(c => c.key === item.category), `${item.key} should belong to a tab`);
     }
-    assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'pluginAutoLoad'), true);
     assert.match(source, /fbe-tabs/);
     assert.match(source, /fbe-plugin-card/);
-    assert.match(source, /插件收藏夹/);
-    assert.match(source, /新表自动固定收藏插件到侧边栏/);
-    assert.match(source, /最近使用/);
+    assert.match(source, /fbe-plugin-dock/);
+    assert.match(source, /个人插件快捷栏/);
+    assert.match(source, /从「最近使用」一键导入/);
+    assert.doesNotMatch(source, /新表自动固定收藏插件到侧边栏|输入插件名称|pinFavoritePlugin|runPluginAutoLoad|maybeAutoLoadPlugins/);
     assert.doesNotMatch(source, /fbe-sidebar-favorites|ensureSidebarFavoritesSection|renderSidebarFavoritesSection/);
     assert.doesNotMatch(source, /columnAutoFit|applyAutoFitColumns|一键美化视图|按照内容调整列宽|按照表头调整列宽|fbe-beauty-card/);
 });
@@ -222,73 +223,44 @@ test('plugin favorites normalize, toggle, and derive table context keys determin
     );
 });
 
-test('findPluginPinButton and isPluginPinButtonPinned accurately identify native sidebar pin controls', () => {
-    // Row mirroring Feishu "最近使用" row: [icon] [开发工具] [★ 已收藏] [...] [📌]
-    const row = new MockElement('div', { class: 'plugin-row', _rect: { left: 100, width: 300, height: 44, right: 400 } });
-    row.append(new MockElement('span', { class: 'plugin-title' }, '开发工具'));
+test('movePluginFavorite and mergePluginFavorites reorder and deduplicate while updating icon URLs', () => {
+    const initial = [
+        { id: '开发工具', name: '开发工具' },
+        { id: '视图管理器', name: '视图管理器', iconUrl: 'https://cdn.example.com/view.png' },
+        { id: '数据表管理器', name: '数据表管理器' },
+    ];
 
-    const starWrap = new MockElement('span', { class: 'fbe-plugin-star-wrap', 'data-fbe-ui': '1' });
-    starWrap.append(new MockElement('button', { class: 'fbe-plugin-star', 'data-fbe-ui': '1' }, '★ 已收藏'));
-    row.append(starWrap);
+    // Move up / down and clamp at boundaries
+    const up = helpers.movePluginFavorite(initial, '视图管理器', -1);
+    assert.equal(up.moved, true);
+    assert.deepEqual(up.list.map(i => i.name), ['视图管理器', '开发工具', '数据表管理器']);
 
-    const moreBtn = new MockElement('button', { class: 'more-btn', 'aria-label': '更多', _rect: { left: 320, width: 28, height: 28, right: 348 } });
-    moreBtn.append(new MockElement('svg', { 'data-icon': 'MoreOutlined' }));
-    row.append(moreBtn);
+    const upAtTop = helpers.movePluginFavorite(up.list, '视图管理器', -1);
+    assert.equal(upAtTop.moved, false);
+    assert.deepEqual(upAtTop.list.map(i => i.name), ['视图管理器', '开发工具', '数据表管理器']);
 
-    const pinBtn = new MockElement('button', { class: 'pin-btn', 'aria-label': '将插件固定至侧边栏，方便协作者快速使用', _rect: { left: 356, width: 28, height: 28, right: 384 } });
-    pinBtn.append(new MockElement('svg', { 'data-icon': 'PinOutlined' }));
-    row.append(pinBtn);
+    const down = helpers.movePluginFavorite(up.list, '开发工具', 1);
+    assert.equal(down.moved, true);
+    assert.deepEqual(down.list.map(i => i.name), ['视图管理器', '数据表管理器', '开发工具']);
 
-    assert.equal(helpers.findPluginPinButton(row), pinBtn);
-    assert.equal(helpers.isPluginPinButtonPinned(pinBtn), false);
+    const downAtBottom = helpers.movePluginFavorite(down.list, '开发工具', 1);
+    assert.equal(downAtBottom.moved, false);
 
-    // Pinned state via label or PinFilled icon
-    const pinnedByLabel = new MockElement('button', { 'aria-label': '取消固定' });
-    assert.equal(helpers.isPluginPinButtonPinned(pinnedByLabel), true);
-
-    const pinnedByIcon = new MockElement('button', { class: 'action-btn' });
-    pinnedByIcon.append(new MockElement('svg', { 'data-icon': 'PinFilled' }));
-    assert.equal(helpers.isPluginPinButtonPinned(pinnedByIcon), true);
-
-    // Feishu live DOM pinned state: PinOutlined with teal inline color rgb(45, 190, 171)
-    const pinnedByFeishuTeal = new MockElement('button', { class: 'ud__button' });
-    const tealSpan = new MockElement('span', { class: 'universe-icon' });
-    tealSpan.style.color = 'rgb(45, 190, 171)';
-    tealSpan.append(new MockElement('svg', { 'data-icon': 'PinOutlined' }));
-    pinnedByFeishuTeal.append(tealSpan);
-    assert.equal(helpers.isPluginPinButtonPinned(pinnedByFeishuTeal), true);
-
-    const unpinnedByNeutralGray = new MockElement('button', { class: 'ud__button' });
-    const graySpan = new MockElement('span', { class: 'universe-icon' });
-    graySpan.style.color = 'rgb(100, 106, 115)';
-    graySpan.append(new MockElement('svg', { 'data-icon': 'PinOutlined' }));
-    unpinnedByNeutralGray.append(graySpan);
-    assert.equal(helpers.isPluginPinButtonPinned(unpinnedByNeutralGray), false);
-
-    // Obfuscated span/div SVG wrappers (not <button>) with left plugin logo ignored
-    const obfRow = new MockElement('div', { class: 'r_abc', _rect: { left: 0, width: 340, height: 44, right: 340 } });
-    const leftLogo = new MockElement('span', { class: 'logo_0', _rect: { left: 12, width: 28, height: 28, right: 40 } });
-    leftLogo.append(new MockElement('svg'));
-    obfRow.append(leftLogo, new MockElement('span', {}, '开发工具'));
-    const obfMore = new MockElement('span', { class: 'icon_1', _rect: { left: 266, width: 24, height: 24, right: 290 } }, '···');
-    obfMore.append(new MockElement('svg'));
-    const obfPin = new MockElement('span', { class: 'icon_2', _rect: { left: 300, width: 24, height: 24, right: 324 } });
-    obfPin.append(new MockElement('svg'));
-    obfRow.append(obfMore, obfPin);
-
-    assert.equal(helpers.findPluginPinButton(obfRow), obfPin);
-
-    // Regression: row before hover only has Feishu MoreOutlined ("···") — MUST return null, never click "···"
-    const preHoverRow = new MockElement('div', { class: 'extension-market-grid-list-flex-container-v4-item-v4', _rect: { left: 0, width: 345, height: 52, right: 345 } });
-    preHoverRow.append(new MockElement('div', { class: 'extension-market-grid-list-flex-container-v4-item-content-title-recommend' }, '视图管理器'));
-    const preMoreBtn = new MockElement('button', { class: 'ud__button ud__button--icon', _rect: { left: 300, width: 28, height: 28, right: 328 } });
-    const preMoreSpan = new MockElement('span', { class: 'universe-icon' });
-    preMoreSpan.append(new MockElement('svg', { 'data-icon': 'MoreOutlined' }));
-    preMoreBtn.append(preMoreSpan);
-    preHoverRow.append(preMoreBtn);
-
-    assert.equal(helpers.findPluginPinButton(preHoverRow), null);
-    assert.equal(helpers.findPluginPinButton(preHoverRow, { explicitOnly: true }), null);
+    // Merge incoming recent plugins: updates missing iconUrl, skips duplicates regardless of pipe spacing, appends new
+    const merged = helpers.mergePluginFavorites(initial, [
+        { name: '开发工具', iconUrl: 'https://cdn.example.com/dev.png' },
+        { name: '视图管理器', iconUrl: 'https://cdn.example.com/view.png' },
+        { name: '字段管理器 | 一键适配列宽', iconUrl: 'https://cdn.example.com/field.png' },
+        { name: '字段管理器｜一键适配列宽', iconUrl: 'https://cdn.example.com/field2.png' },
+    ]);
+    assert.equal(merged.addedCount, 1);
+    assert.equal(merged.updatedCount, 1);
+    assert.deepEqual(merged.list, [
+        { id: '开发工具', name: '开发工具', iconUrl: 'https://cdn.example.com/dev.png' },
+        { id: '视图管理器', name: '视图管理器', iconUrl: 'https://cdn.example.com/view.png' },
+        { id: '数据表管理器', name: '数据表管理器' },
+        { id: '字段管理器 | 一键适配列宽', name: '字段管理器 | 一键适配列宽', iconUrl: 'https://cdn.example.com/field.png' },
+    ]);
 });
 
 test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {
