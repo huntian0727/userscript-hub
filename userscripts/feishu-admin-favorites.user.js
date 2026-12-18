@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.19.0
+// @version      0.19.1
 // @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
+// @match        https://admin.doubao.com/*
 // @match        https://open.feishu.cn/app*
-// @updateURL    https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
-// @downloadURL  https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.user.js
 // @run-at       document-idle
 // @sandbox      DOM
 // @noframes
@@ -17,6 +16,8 @@
 // @grant        unsafeWindow
 // @connect      api.github.com
 // @connect      huntian0727.github.io
+// @updateURL   https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.meta.js
+// @downloadURL https://huntian0727.github.io/userscript-hub/userscripts/feishu-admin-favorites.user.js
 // ==/UserScript==
 
 (() => {
@@ -53,8 +54,12 @@
         try {
             const url = new URL(value, location.origin);
             if (url.origin !== location.origin) return null;
-            if (url.pathname !== '/admin' && !url.pathname.startsWith('/admin/')) return null;
-            return url.pathname + url.search + url.hash;
+            if (url.username || url.password) return null;
+            if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+                return url.pathname + url.search + url.hash;
+            }
+            // 两个后台共享收藏，豆包独有的路径需要保留域名。
+            return url.origin === 'https://admin.doubao.com' ? url.href : null;
         } catch {
             return null;
         }
