@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.9.1 filter snapshot overwrite and persistent filter cache', () => {
+test('metadata defines v0.9.2 collapsed personal filter chip and persistent cache', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.9.1');
+    assert.equal(meta.version, '0.9.2');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -182,6 +182,11 @@ test('metadata defines v0.9.1 filter snapshot overwrite and persistent filter ca
     assert.match(source, /maybeRestoreFilterCache/);
     assert.match(source, /syncFilterCacheFromCurrentView/);
     assert.match(source, /FILTER_CACHE_KEY/);
+    assert.match(source, /fbe-personal-filter-chip/);
+    assert.match(source, /applyPersonalFilterCollapse/);
+    assert.match(source, /保存到公共视图/);
+    assert.match(source, /清除筛选/);
+    assert.match(source, /打开筛选快照/);
     for (const item of helpers.FEATURE_LIST) {
         assert.ok(helpers.FEATURE_CATEGORIES.some(c => c.key === item.category), `${item.key} should belong to a tab`);
     }

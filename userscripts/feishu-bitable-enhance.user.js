@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.9.1
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存），以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.9.2
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存，并折叠原生未保存提示条为小徽标），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.9.1';
+        : '0.9.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -2705,6 +2705,7 @@
     let filterSnapshots = normalizeFilterSnapshots(readStorage(FILTER_SNAPSHOTS_KEY, []));
     let filterCache = normalizeFilterCache(readStorage(FILTER_CACHE_KEY, {}));
     let lastFilterCacheRestoreKey = '';
+    let suppressFilterCacheSyncUntil = 0;
     let filterSnapshotPanelStatus = '';
     let filterSnapshotPanelScanScheduled = false;
     let fbeToastTimer = 0;
@@ -2878,15 +2879,270 @@
         } catch { /* ignore */ }
     }
 
+    function findLocalFilterBarInfo() {
+        const contents = Array.from(document.querySelectorAll('.local-operation-notice-tag-content'))
+            .filter(el => {
+                if (isFbeUiElement(el)) return false;
+                const text = cleanText(el.textContent || '');
+                if (!/筛选|Filter/i.test(text)) return false;
+                if (!/(?:Clear|Save|清除|保存)/i.test(text)) return false;
+                return isElementVisible(el) || el.dataset.fbeCollapsed === '1' || el.closest?.('[data-fbe-collapsed="1"]');
+            });
+        const content = contents[0];
+        if (!content) return null;
+        const parentTag = content.closest?.('.local-operation-notice-tag');
+        const hideTargets = [content];
+        if (parentTag && parentTag !== content) hideTargets.push(parentTag);
+        const buttons = Array.from(content.querySelectorAll('button, [role="button"]')).filter(el => !isFbeUiElement(el));
+        const findButton = (re) => buttons.find(btn => re.test(cleanText(btn.textContent || '')) || re.test(btn.getAttribute?.('aria-label') || ''));
+        return {
+            content,
+            hideTargets,
+            clearBtn: findButton(/^(Clear|Discard|Reset|清除|重置|恢复默认|取消修改)$/i),
+            saveBtn: findButton(/^(Save|Save View|Save Changes|保存|保存视图|保存更改)$/i),
+        };
+    }
+
+    function restoreCollapsedFilterBars() {
+        for (const el of document.querySelectorAll('[data-fbe-collapsed="1"]')) {
+            if (!el || !el.dataset) continue;
+            el.style.display = el.dataset.fbePrevDisplay || '';
+            delete el.dataset.fbeCollapsed;
+            delete el.dataset.fbePrevDisplay;
+        }
+    }
+
+    function collapseFilterBar(barInfo) {
+        if (!barInfo) return;
+        for (const el of barInfo.hideTargets) {
+            if (!el || !el.dataset) continue;
+            if (el.dataset.fbeCollapsed !== '1') {
+                el.dataset.fbePrevDisplay = el.style.display || '';
+                el.dataset.fbeCollapsed = '1';
+            }
+            el.style.setProperty('display', 'none', 'important');
+        }
+    }
+
+    function removePersonalFilterChip() {
+        const chip = document.getElementById('fbe-personal-filter-chip');
+        if (chip) chip.remove();
+    }
+
+    function ensurePersonalFilterChip(statusText) {
+        let wrap = document.getElementById('fbe-personal-filter-chip');
+        if (!wrap || !wrap.isConnected) {
+            wrap = document.createElement('div');
+            wrap.id = 'fbe-personal-filter-chip';
+            wrap.className = 'fbe-personal-filter-chip-wrap';
+            wrap.setAttribute('data-fbe-ui', '1');
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'fbe-personal-filter-chip';
+            btn.title = '个人筛选已生效（仅本地），点击展开操作';
+            const dot = document.createElement('span');
+            dot.className = 'fbe-personal-filter-dot';
+            const label = document.createElement('span');
+            label.className = 'fbe-personal-filter-label';
+            label.textContent = '个人筛选';
+            btn.append(dot, label);
+
+            const menu = document.createElement('div');
+            menu.className = 'fbe-personal-filter-menu';
+
+            const status = document.createElement('div');
+            status.className = 'fbe-personal-filter-status';
+            const saveGlobalBtn = document.createElement('button');
+            saveGlobalBtn.type = 'button';
+            saveGlobalBtn.className = 'fbe-personal-filter-action';
+            saveGlobalBtn.textContent = '保存到公共视图';
+            saveGlobalBtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                wrap.classList.remove('is-open');
+                savePersonalFilterGlobally();
+            });
+            const clearBtn = document.createElement('button');
+            clearBtn.type = 'button';
+            clearBtn.className = 'fbe-personal-filter-action is-remove';
+            clearBtn.textContent = '清除筛选';
+            clearBtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                wrap.classList.remove('is-open');
+                clearPersonalFilterState();
+            });
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'fbe-personal-filter-action';
+            openBtn.textContent = '打开筛选快照';
+            openBtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                wrap.classList.remove('is-open');
+                openFilterPanelFromChip();
+            });
+            menu.append(status, saveGlobalBtn, clearBtn, openBtn);
+
+            btn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                wrap.classList.toggle('is-open');
+            });
+            wrap.addEventListener('mouseenter', () => wrap.classList.add('is-hover'));
+            wrap.addEventListener('mouseleave', () => wrap.classList.remove('is-hover', 'is-open'));
+
+            wrap.append(btn, menu);
+            const anchor = document.querySelector('.bitable-view-tab-bar')
+                || document.querySelector('.bitable-view-head-wrapper')
+                || document.querySelector('.bitable-table-container');
+            if (anchor) anchor.append(wrap);
+            else document.body.append(wrap);
+        }
+        const statusEl = wrap.querySelector('.fbe-personal-filter-status');
+        if (statusEl) statusEl.textContent = statusText || '个人筛选已生效（仅本地）';
+        wrap.dataset.statusText = statusText || '';
+    }
+
+    function executeGlobalFilterSave(info = null, barInfo = null) {
+        const resolvedBar = barInfo || findLocalFilterBarInfo();
+        const saveTarget = info?.clickable || resolvedBar?.saveBtn || null;
+        if (!saveTarget) {
+            showFbeToast('未找到保存入口，请打开筛选面板后重试');
+            return false;
+        }
+        clearFilterCacheForCurrentView();
+        suppressFilterCacheSyncUntil = Date.now() + 5000;
+        // Restore any collapsed bar first so Feishu's own click handler receives a visible click
+        restoreCollapsedFilterBars();
+        if (info) {
+            performViewSaveClick(info);
+        } else {
+            const derivedInfo = classifyViewSaveClick(saveTarget);
+            if (derivedInfo) {
+                performViewSaveClick(derivedInfo);
+            } else {
+                saveGraceUntil = Date.now() + 3000;
+                bypassSaveTarget = saveTarget;
+                try { saveTarget.click(); } finally {
+                    setTimeout(() => {
+                        if (bypassSaveTarget === saveTarget) bypassSaveTarget = null;
+                    }, 50);
+                }
+            }
+        }
+        showFbeToast('已保存到公共视图');
+        const started = Date.now();
+        const finalize = () => {
+            const stillLocal = findLocalFilterBarInfo();
+            if (stillLocal && Date.now() - started < 4500) {
+                setTimeout(finalize, 150);
+                return;
+            }
+            clearFilterCacheForCurrentView();
+            suppressFilterCacheSyncUntil = 0;
+            applyPersonalFilterCollapse();
+        };
+        setTimeout(finalize, 300);
+        return true;
+    }
+
+    function savePersonalFilterGlobally() {
+        const barInfo = findLocalFilterBarInfo();
+        if (!barInfo || !barInfo.saveBtn) {
+            showFbeToast('未找到保存入口，请打开筛选面板后重试');
+            return;
+        }
+        executeGlobalFilterSave(null, barInfo);
+    }
+
+    function clearPersonalFilterState() {
+        const barInfo = findLocalFilterBarInfo();
+        clearFilterCacheForCurrentView();
+        if (barInfo?.clearBtn) {
+            barInfo.clearBtn.click();
+        } else {
+            const snap = getInternalBitableSnapshot();
+            const tableId = snap?.ams?.activeTableId || snap?.activeTable?.id;
+            const viewId = snap?.ams?.activeViewId || snap?.activeView?.id;
+            if (snap?.commandManager && tableId && viewId) {
+                try {
+                    snap.commandManager.execute({
+                        cmd: 'SetFilterInfo',
+                        tableId,
+                        viewId,
+                        filterInfo: { conjunction: 'and', conditions: [] },
+                    });
+                } catch { /* ignore */ }
+            }
+        }
+        showFbeToast('已清除个人筛选');
+        setTimeout(applyPersonalFilterCollapse, 350);
+    }
+
+    function openFilterPanelFromChip() {
+        const existing = Array.from(document.querySelectorAll('.bitable-intelligent-filter')).find(isElementVisible);
+        if (!existing) {
+            const svg = document.querySelector('.bitable-toolbar svg[data-icon="JiraFilterOutlined"], .bitable-toolbar svg[data-icon*="Filter" i]');
+            const trigger = svg?.closest?.('button, [role="button"], .toolbar-btn');
+            if (trigger) {
+                try { trigger.click(); } catch { /* ignore */ }
+            }
+        }
+        setTimeout(() => {
+            scanAndInjectFilterSnapshotPanel();
+            const block = document.querySelector('.fbe-filter-snapshot-panel');
+            block?.scrollIntoView?.({ block: 'nearest' });
+        }, 350);
+    }
+
+    function applyPersonalFilterCollapse() {
+        if (Date.now() < suppressFilterCacheSyncUntil) return;
+        if (!settings.filterSnapshots) {
+            restoreCollapsedFilterBars();
+            removePersonalFilterChip();
+            return;
+        }
+        const barInfo = findLocalFilterBarInfo();
+        const snap = getInternalBitableSnapshot();
+        if (!barInfo || !snap) {
+            restoreCollapsedFilterBars();
+            removePersonalFilterChip();
+            return;
+        }
+        const current = sanitizeFilterInfoSnapshot(snap.activeView.property?.filterInfo);
+        if (current.conditions.length === 0) {
+            restoreCollapsedFilterBars();
+            removePersonalFilterChip();
+            return;
+        }
+        const key = getFilterCacheViewKey(snap);
+        const cacheEntry = key ? filterCache[key] : null;
+        const matchingSnapshot = filterSnapshots.find(item => areFilterInfosEquivalent(item.filterInfo, current));
+        const matchesCache = Boolean(cacheEntry && areFilterInfosEquivalent(cacheEntry.filterInfo, current));
+        if (!matchingSnapshot && !matchesCache) {
+            restoreCollapsedFilterBars();
+            removePersonalFilterChip();
+            return;
+        }
+        collapseFilterBar(barInfo);
+        ensurePersonalFilterChip(
+            matchingSnapshot
+                ? `当前：个人快照「${matchingSnapshot.name}」`
+                : '当前：个人筛选缓存（仅本地）'
+        );
+    }
+
     function syncFilterCacheFromCurrentView() {
         if (!settings.filterSnapshots) return;
+        if (Date.now() < suppressFilterCacheSyncUntil) return;
         const snap = getInternalBitableSnapshot();
         if (!snap) return;
         const key = getFilterCacheViewKey(snap);
         if (!key) return;
-        const localFilterBar = Array.from(document.querySelectorAll('.local-operation-notice-tag-content'))
-            .find(el => isElementVisible(el) && /筛选|\bFilter\b/i.test(el.textContent || '') && /(?:Clear|Save|清除|保存)/i.test(el.textContent || ''));
-        if (!localFilterBar) return;
+        const barInfo = findLocalFilterBarInfo();
+        if (!barInfo) return;
         const current = sanitizeFilterInfoSnapshot(snap.activeView.property?.filterInfo);
         const entry = filterCache[key];
         if (current.conditions.length === 0) {
@@ -2902,6 +3158,7 @@
         if (!settings.filterSnapshots) return;
         maybeRestoreFilterCache();
         syncFilterCacheFromCurrentView();
+        applyPersonalFilterCollapse();
     }
 
     function renderFilterSnapshotPanelBlock(targetBlock = null) {
@@ -3007,6 +3264,7 @@
             }
             renderFilterSnapshotPanelBlock(block);
         }
+        applyPersonalFilterCollapse();
     }
 
     function scheduleFilterSnapshotPanelScan() {
@@ -3310,6 +3568,96 @@
             #${UI_ROOT_ID} .fbe-plugin-status {
                 color: #245bdb;
             }
+            /* Compact personal-filter chip replacing the native long notice bar */
+            .fbe-personal-filter-chip-wrap {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                align-self: center;
+                margin-left: 8px;
+                vertical-align: middle;
+                flex-shrink: 0;
+                font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                z-index: 30;
+            }
+            .fbe-personal-filter-chip {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                height: 24px;
+                box-sizing: border-box;
+                padding: 0 8px;
+                border: 1px solid #bacefd;
+                border-radius: 12px;
+                background: #eef3ff;
+                color: #245bdb;
+                font: 500 11px/1 inherit;
+                white-space: nowrap;
+                cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease;
+            }
+            .fbe-personal-filter-chip:hover {
+                background: #e0e9ff;
+                border-color: #3370ff;
+            }
+            .fbe-personal-filter-dot {
+                width: 6px;
+                height: 6px;
+                border-radius: 50%;
+                background: #3370ff;
+                flex-shrink: 0;
+            }
+            .fbe-personal-filter-menu {
+                position: absolute;
+                top: calc(100% + 4px);
+                left: 0;
+                z-index: 2147483000;
+                display: none;
+                min-width: 176px;
+                box-sizing: border-box;
+                padding: 4px;
+                border: 1px solid #dee0e3;
+                border-radius: 8px;
+                background: #ffffff;
+                box-shadow: 0 8px 24px rgba(31, 35, 41, 0.16);
+                text-align: left;
+            }
+            .fbe-personal-filter-chip-wrap:hover .fbe-personal-filter-menu,
+            .fbe-personal-filter-chip-wrap.is-open .fbe-personal-filter-menu {
+                display: block;
+            }
+            .fbe-personal-filter-status {
+                max-width: 220px;
+                margin-bottom: 3px;
+                padding: 5px 8px;
+                border-bottom: 1px solid #eff0f1;
+                color: #646a73;
+                font-size: 11px;
+                line-height: 1.4;
+                white-space: normal;
+                overflow-wrap: anywhere;
+            }
+            .fbe-personal-filter-action {
+                display: block;
+                width: 100%;
+                box-sizing: border-box;
+                padding: 6px 8px;
+                border: 0;
+                border-radius: 5px;
+                background: transparent;
+                color: #1f2329;
+                font: 400 12px/1.4 inherit;
+                text-align: left;
+                cursor: pointer;
+            }
+            .fbe-personal-filter-action:hover {
+                background: #f2f3f5;
+            }
+            .fbe-personal-filter-action.is-remove:hover {
+                background: #fff5f5;
+                color: #d83931;
+            }
+
             /* Personal filter snapshots block inside Feishu filter panel */
             .fbe-filter-snapshot-panel {
                 box-sizing: border-box;
@@ -4045,6 +4393,7 @@
                         if (res.ok) {
                             setFilterSnapshotPanelStatus(`已个人保存为快照「${res.snapshot.name}」`);
                             showFbeToast(`已个人保存为快照「${res.snapshot.name}」，未修改公共视图`);
+                            applyPersonalFilterCollapse();
                         } else {
                             showFbeToast(res.message);
                         }
@@ -4054,9 +4403,7 @@
                     label: '全局保存',
                     variant: 'danger',
                     onClick: () => {
-                        clearFilterCacheForCurrentView();
-                        performViewSaveClick(info);
-                        showFbeToast('已保存到公共视图');
+                        executeGlobalFilterSave(info);
                     },
                 },
             ],
@@ -4815,6 +5162,8 @@
             runFilterCacheTick();
         } else {
             document.querySelectorAll('.fbe-filter-snapshot-panel').forEach(el => el.remove());
+            restoreCollapsedFilterBars();
+            removePersonalFilterChip();
         }
     }
 
