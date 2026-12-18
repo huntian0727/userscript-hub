@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.8.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、个人筛选快照，以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.9.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照，以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.8.0';
+        : '0.9.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -599,11 +599,15 @@
                     barText
                         .replace(/清除/g, '')
                         .replace(/保存视图|保存更改|保存修改|保存/g, '')
+                        .replace(/(?:Clear|Discard|Reset)/gi, '')
+                        .replace(/(?:Save View|Save Changes|Save)/gi, '')
+                        .replace(/^(?:Configured|Adjusted|Changed)\s*[:：]\s*/i, '')
                 ) || '视图配置调整';
                 return {
                     summary,
                     clickable,
                     bar,
+                    isFilter: /筛选|Filter/i.test(barText),
                 };
             }
             bar = bar.parentElement;
@@ -2619,12 +2623,40 @@
     // =========================================================================
 
     let filterSnapshots = normalizeFilterSnapshots(readStorage(FILTER_SNAPSHOTS_KEY, []));
-    let filterSnapshotUIHandles = null;
+    let filterSnapshotPanelStatus = '';
+    let filterSnapshotPanelScanScheduled = false;
+    let fbeToastTimer = 0;
+
+    function showFbeToast(message, duration = 2800) {
+        if (!document.body) return;
+        let toast = document.getElementById('fbe-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'fbe-toast';
+            toast.setAttribute('data-fbe-ui', '1');
+            toast.setAttribute('role', 'status');
+            document.body.append(toast);
+        }
+        toast.textContent = message || '';
+        toast.classList.add('is-visible');
+        if (fbeToastTimer) clearTimeout(fbeToastTimer);
+        fbeToastTimer = setTimeout(() => {
+            fbeToastTimer = 0;
+            const current = document.getElementById('fbe-toast');
+            if (current) current.classList.remove('is-visible');
+        }, duration);
+    }
+
+    function setFilterSnapshotPanelStatus(message) {
+        filterSnapshotPanelStatus = message || '';
+        renderFilterSnapshotPanelBlock();
+    }
 
     function saveFilterSnapshots(nextList) {
         filterSnapshots = normalizeFilterSnapshots(nextList);
         writeStorage(FILTER_SNAPSHOTS_KEY, filterSnapshots);
-        filterSnapshotUIHandles?.render?.();
+        scheduleFilterSnapshotPanelScan();
+        renderFilterSnapshotPanelBlock();
     }
 
     function captureCurrentFilterSnapshot() {
@@ -2678,6 +2710,116 @@
             ok: true,
             message: `已套用筛选快照「${snapshot.name}」，未保存到公共视图（如需保留请点「保存」，否则可点「清除」）`,
         };
+    }
+
+    function renderFilterSnapshotPanelBlock(targetBlock = null) {
+        if (!settings.filterSnapshots) return;
+        const blocks = targetBlock ? [targetBlock] : Array.from(document.querySelectorAll('.fbe-filter-snapshot-panel'));
+        for (const block of blocks) {
+            if (!block || !block.isConnected) continue;
+            const signature = JSON.stringify([
+                filterSnapshots.map(item => [item.id, item.name]),
+                filterSnapshotPanelStatus,
+            ]);
+            if (block.dataset.signature === signature) continue;
+            block.dataset.signature = signature;
+            block.innerHTML = '';
+
+            const header = document.createElement('div');
+            header.className = 'fbe-filter-snapshot-header';
+            const title = document.createElement('span');
+            title.className = 'fbe-filter-snapshot-title';
+            title.textContent = `个人筛选快照（${filterSnapshots.length}）`;
+            const saveBtn = document.createElement('button');
+            saveBtn.type = 'button';
+            saveBtn.className = 'fbe-filter-snapshot-save';
+            saveBtn.textContent = '＋ 保存当前筛选';
+            saveBtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const res = captureCurrentFilterSnapshot();
+                setFilterSnapshotPanelStatus(res.message);
+                showFbeToast(res.message);
+            });
+            header.append(title, saveBtn);
+
+            const list = document.createElement('div');
+            list.className = 'fbe-filter-snapshot-list';
+            if (filterSnapshots.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'fbe-filter-snapshot-empty';
+                empty.textContent = '还没有个人快照，设置好筛选条件后点右上角「保存当前筛选」';
+                list.append(empty);
+            } else {
+                for (const snapshot of filterSnapshots) {
+                    const row = document.createElement('div');
+                    row.className = 'fbe-filter-snapshot-row';
+                    row.dataset.snapshotId = snapshot.id;
+                    const nameEl = document.createElement('span');
+                    nameEl.className = 'fbe-filter-snapshot-name';
+                    nameEl.textContent = snapshot.name;
+                    nameEl.title = snapshot.name;
+                    const applyBtn = document.createElement('button');
+                    applyBtn.type = 'button';
+                    applyBtn.className = 'fbe-filter-snapshot-btn';
+                    applyBtn.textContent = '套用';
+                    applyBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const res = applyFilterSnapshotById(snapshot.id);
+                        setFilterSnapshotPanelStatus(res.message);
+                        showFbeToast(res.message);
+                    });
+                    const delBtn = document.createElement('button');
+                    delBtn.type = 'button';
+                    delBtn.className = 'fbe-filter-snapshot-btn is-remove';
+                    delBtn.textContent = '删除';
+                    delBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        saveFilterSnapshots(filterSnapshots.filter(item => item.id !== snapshot.id));
+                        setFilterSnapshotPanelStatus(`已删除快照「${snapshot.name}」`);
+                    });
+                    row.append(nameEl, applyBtn, delBtn);
+                    list.append(row);
+                }
+            }
+
+            const statusEl = document.createElement('div');
+            statusEl.className = 'fbe-filter-snapshot-status';
+            statusEl.textContent = filterSnapshotPanelStatus;
+            statusEl.hidden = !filterSnapshotPanelStatus;
+
+            block.append(header, list, statusEl);
+        }
+    }
+
+    function scanAndInjectFilterSnapshotPanel() {
+        if (!settings.filterSnapshots || !document.body) return;
+        const panels = Array.from(document.querySelectorAll('.bitable-intelligent-filter')).filter(isElementVisible);
+        for (const panel of panels) {
+            const content = panel.querySelector('.bitable-intelligent-filter__content');
+            if (!content || isFbeUiElement(content)) continue;
+            let block = content.querySelector(':scope > .fbe-filter-snapshot-panel');
+            if (!block) {
+                block = document.createElement('div');
+                block.className = 'fbe-filter-snapshot-panel';
+                block.setAttribute('data-fbe-ui', '1');
+            }
+            if (content.lastElementChild !== block) {
+                content.append(block);
+            }
+            renderFilterSnapshotPanelBlock(block);
+        }
+    }
+
+    function scheduleFilterSnapshotPanelScan() {
+        if (!settings.filterSnapshots || filterSnapshotPanelScanScheduled) return;
+        filterSnapshotPanelScanScheduled = true;
+        requestAnimationFrame(() => {
+            filterSnapshotPanelScanScheduled = false;
+            scanAndInjectFilterSnapshotPanel();
+        });
     }
 
     // =========================================================================
@@ -2972,20 +3114,126 @@
             #${UI_ROOT_ID} .fbe-plugin-status {
                 color: #245bdb;
             }
-            #${UI_ROOT_ID} .fbe-filter-save-btn {
-                width: 100%;
-                padding: 7px 10px;
+            /* Personal filter snapshots block inside Feishu filter panel */
+            .fbe-filter-snapshot-panel {
+                box-sizing: border-box;
+                margin-top: 10px;
+                padding: 8px 12px 6px;
+                border-top: 1px solid #eff0f1;
+                background: #fafbfc;
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                color: #1f2329;
+            }
+            .fbe-filter-snapshot-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                margin-bottom: 6px;
+            }
+            .fbe-filter-snapshot-title {
+                font-size: 12px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            .fbe-filter-snapshot-save {
+                padding: 2px 8px;
                 border: 1px solid #3370ff;
-                border-radius: 6px;
-                background: #3370ff;
-                color: #ffffff;
-                font: 500 12px/1.4 inherit;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #3370ff;
+                font: 500 11px/1.6 inherit;
                 cursor: pointer;
                 white-space: nowrap;
             }
-            #${UI_ROOT_ID} .fbe-filter-save-btn:hover {
-                background: #245bdb;
-                border-color: #245bdb;
+            .fbe-filter-snapshot-save:hover {
+                background: #3370ff;
+                color: #ffffff;
+            }
+            .fbe-filter-snapshot-list {
+                display: grid;
+                gap: 4px;
+                max-height: 150px;
+                overflow-y: auto;
+            }
+            .fbe-filter-snapshot-empty {
+                padding: 4px 2px;
+                color: #8f959e;
+                font-size: 11px;
+            }
+            .fbe-filter-snapshot-row {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+                padding: 4px 6px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            .fbe-filter-snapshot-name {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                color: #1f2329;
+                font-size: 12px;
+            }
+            .fbe-filter-snapshot-btn {
+                flex-shrink: 0;
+                padding: 1px 6px;
+                border: 1px solid #dee0e3;
+                border-radius: 4px;
+                background: #ffffff;
+                color: #3370ff;
+                font: 500 11px/1.5 inherit;
+                cursor: pointer;
+            }
+            .fbe-filter-snapshot-btn:hover {
+                border-color: #3370ff;
+                background: #f5f8ff;
+            }
+            .fbe-filter-snapshot-btn.is-remove {
+                color: #646a73;
+            }
+            .fbe-filter-snapshot-btn.is-remove:hover {
+                border-color: #f54a45;
+                color: #d83931;
+                background: #fff5f5;
+            }
+            .fbe-filter-snapshot-status {
+                margin-top: 5px;
+                color: #245bdb;
+                font-size: 11px;
+                line-height: 1.4;
+                overflow-wrap: anywhere;
+            }
+            .fbe-filter-snapshot-status[hidden] {
+                display: none !important;
+            }
+
+            /* Lightweight toast feedback */
+            #fbe-toast {
+                position: fixed;
+                left: 50%;
+                bottom: 28px;
+                z-index: 2147483003;
+                transform: translate(-50%, 8px);
+                max-width: min(560px, calc(100vw - 32px));
+                box-sizing: border-box;
+                padding: 8px 14px;
+                border-radius: 8px;
+                background: rgba(31, 35, 41, 0.92);
+                color: #ffffff;
+                font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                box-shadow: 0 6px 20px rgba(31, 35, 41, 0.24);
+                opacity: 0;
+                pointer-events: none;
+                transition: opacity 0.18s ease, transform 0.18s ease;
+            }
+            #fbe-toast.is-visible {
+                opacity: 1;
+                transform: translate(-50%, 0);
             }
 
             /* Long-text hover preview tooltip */
@@ -3548,6 +3796,20 @@
         (focusTarget || actions.firstElementChild)?.focus?.({ preventScroll: true });
     }
 
+    function performViewSaveClick(info) {
+        saveGraceUntil = Date.now() + 3000;
+        if (info.clickable && info.clickable.isConnected) {
+            bypassSaveTarget = info.clickable;
+            try {
+                info.clickable.click();
+            } finally {
+                setTimeout(() => {
+                    if (bypassSaveTarget === info.clickable) bypassSaveTarget = null;
+                }, 50);
+            }
+        }
+    }
+
     function showViewSaveConfirmModal(info) {
         showModalDialog({
             title: '⚠️ 公共视图防乱改提醒',
@@ -3562,18 +3824,42 @@
                 {
                     label: '确认保存',
                     variant: 'danger',
+                    onClick: () => performViewSaveClick(info),
+                },
+            ],
+        });
+    }
+
+    function showFilterSaveChoiceModal(info) {
+        showModalDialog({
+            title: '保存筛选条件',
+            body: '请选择保存方式：「个人保存」只会把当前筛选条件保存为本地快照，不影响其他协作者；「全局保存」会覆盖当前公共视图并同步给所有协作者。',
+            danger: false,
+            buttons: [
+                {
+                    label: '取消',
+                    variant: 'secondary',
+                },
+                {
+                    label: '个人保存',
+                    variant: 'primary',
+                    autoFocus: true,
                     onClick: () => {
-                        saveGraceUntil = Date.now() + 3000;
-                        if (info.clickable && info.clickable.isConnected) {
-                            bypassSaveTarget = info.clickable;
-                            try {
-                                info.clickable.click();
-                            } finally {
-                                setTimeout(() => {
-                                    if (bypassSaveTarget === info.clickable) bypassSaveTarget = null;
-                                }, 50);
-                            }
+                        const res = captureCurrentFilterSnapshot();
+                        if (res.ok) {
+                            setFilterSnapshotPanelStatus(`已个人保存为快照「${res.snapshot.name}」`);
+                            showFbeToast(`已个人保存为快照「${res.snapshot.name}」，未修改公共视图`);
+                        } else {
+                            showFbeToast(res.message);
                         }
+                    },
+                },
+                {
+                    label: '全局保存',
+                    variant: 'danger',
+                    onClick: () => {
+                        performViewSaveClick(info);
+                        showFbeToast('已保存到公共视图');
                     },
                 },
             ],
@@ -3880,7 +4166,6 @@
         const tabButtons = new Map();
         const tabPanels = new Map();
         let pluginCard = null;
-        let filterSnapshotCard = null;
         let activeTabKey = FEATURE_CATEGORIES[0]?.key || 'view';
 
         function createFeatureButton(item) {
@@ -4011,97 +4296,6 @@
             return card;
         }
 
-        function createFilterSnapshotsCard() {
-            const card = document.createElement('div');
-            card.className = 'fbe-plugin-card fbe-filter-card';
-
-            const cardTitle = document.createElement('div');
-            cardTitle.className = 'fbe-plugin-card-title';
-            cardTitle.textContent = '🧪 个人筛选快照';
-
-            const saveBtn = document.createElement('button');
-            saveBtn.type = 'button';
-            saveBtn.className = 'fbe-filter-save-btn';
-            saveBtn.textContent = '＋ 保存当前筛选';
-
-            const listEl = document.createElement('div');
-            listEl.className = 'fbe-plugin-list';
-
-            const hintEl = document.createElement('div');
-            hintEl.className = 'fbe-plugin-hint';
-            hintEl.textContent = '把常用筛选条件保存在本地，一键套用；套用后不会自动保存公共视图，如需保留请点「保存」，否则可点「清除」。';
-
-            const statusEl = document.createElement('div');
-            statusEl.className = 'fbe-plugin-status';
-            statusEl.setAttribute('role', 'status');
-
-            function setStatus(message) {
-                statusEl.textContent = message || '';
-            }
-
-            saveBtn.addEventListener('click', (event) => {
-                event.stopPropagation();
-                const res = captureCurrentFilterSnapshot();
-                setStatus(res.message);
-            });
-
-            function renderFilterSnapshots() {
-                listEl.innerHTML = '';
-                if (filterSnapshots.length === 0) {
-                    const empty = document.createElement('div');
-                    empty.className = 'fbe-plugin-empty';
-                    empty.textContent = '还没有筛选快照，设置好筛选条件后点上方按钮保存';
-                    listEl.append(empty);
-                    return;
-                }
-                for (const snapshot of filterSnapshots) {
-                    const row = document.createElement('div');
-                    row.className = 'fbe-plugin-item';
-                    row.dataset.snapshotId = snapshot.id;
-
-                    const main = document.createElement('span');
-                    main.className = 'fbe-plugin-item-main';
-                    const nameEl = document.createElement('span');
-                    nameEl.className = 'fbe-plugin-name';
-                    nameEl.textContent = snapshot.name;
-                    nameEl.title = snapshot.name;
-                    main.append(nameEl);
-
-                    const actions = document.createElement('span');
-                    actions.className = 'fbe-plugin-item-actions';
-
-                    const applyBtn = document.createElement('button');
-                    applyBtn.type = 'button';
-                    applyBtn.className = 'fbe-plugin-mini-btn';
-                    applyBtn.textContent = '套用';
-                    applyBtn.addEventListener('click', (event) => {
-                        event.stopPropagation();
-                        const res = applyFilterSnapshotById(snapshot.id);
-                        setStatus(res.message);
-                    });
-
-                    const removeBtn = document.createElement('button');
-                    removeBtn.type = 'button';
-                    removeBtn.className = 'fbe-plugin-mini-btn is-remove';
-                    removeBtn.textContent = '删除';
-                    removeBtn.addEventListener('click', (event) => {
-                        event.stopPropagation();
-                        saveFilterSnapshots(filterSnapshots.filter(item => item.id !== snapshot.id));
-                        setStatus(`已删除筛选快照「${snapshot.name}」`);
-                    });
-
-                    actions.append(applyBtn, removeBtn);
-                    row.append(main, actions);
-                    listEl.append(row);
-                }
-            }
-
-            card.append(cardTitle, saveBtn, listEl, hintEl, statusEl);
-            filterSnapshotUIHandles = { render: renderFilterSnapshots, setStatus };
-            renderFilterSnapshots();
-            return card;
-        }
-
         for (const category of FEATURE_CATEGORIES) {
             const tabBtn = document.createElement('button');
             tabBtn.type = 'button';
@@ -4125,10 +4319,6 @@
                 if (item.key === 'pluginFavorites') {
                     pluginCard = createPluginFavoritesCard();
                     list.append(pluginCard);
-                }
-                if (item.key === 'filterSnapshots') {
-                    filterSnapshotCard = createFilterSnapshotsCard();
-                    list.append(filterSnapshotCard);
                 }
             }
             panel.append(list);
@@ -4377,11 +4567,7 @@
             if (pluginCard) {
                 pluginCard.hidden = settings.pluginFavorites !== true;
             }
-            if (filterSnapshotCard) {
-                filterSnapshotCard.hidden = settings.filterSnapshots !== true;
-            }
             pluginUIHandles?.render?.();
-            filterSnapshotUIHandles?.render?.();
             launcher.classList.toggle('is-active', enabledCount > 0);
             launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${FEATURE_LIST.length} 项，可拖动）`;
         }
@@ -4426,6 +4612,11 @@
         } else {
             document.querySelectorAll('.fbe-recent-people-block').forEach(el => el.remove());
         }
+        if (settings.filterSnapshots) {
+            scheduleFilterSnapshotPanelScan();
+        } else {
+            document.querySelectorAll('.fbe-filter-snapshot-panel').forEach(el => el.remove());
+        }
     }
 
     let fieldScanScheduled = false;
@@ -4467,6 +4658,9 @@
                     if (settings.recentPeopleFirst) {
                         schedulePeopleScan();
                     }
+                    if (settings.filterSnapshots) {
+                        scheduleFilterSnapshotPanelScan();
+                    }
                     needFieldScan = true;
                 }
                 if (mutation.removedNodes.length > 0 && enhancedPanels.size > 0) {
@@ -4477,6 +4671,9 @@
                 }
                 if (mutation.removedNodes.length > 0 && settings.recentPeopleFirst) {
                     schedulePeopleScan();
+                }
+                if (mutation.removedNodes.length > 0 && settings.filterSnapshots) {
+                    scheduleFilterSnapshotPanelScan();
                 }
             }
             if (needFieldScan) scheduleFieldConfigScan();
@@ -4492,6 +4689,7 @@
         scanAndInjectPluginStars();
         applyPinnedFavoritesInRecentSection();
         scanAndInjectRecentPeople();
+        scanAndInjectFilterSnapshotPanel();
 
         document.addEventListener('mousemove', (event) => {
             if (!settings.textHoverPreview) return;
@@ -4523,18 +4721,22 @@
                 }
             }
 
-            if (settings.viewGuard) {
+            if (settings.viewGuard || settings.filterSnapshots) {
                 // Only intercept "保存" on the "你调整了xxx 清除 保存" bar; never pop up at any other time
                 if (bypassSaveTarget && (target === bypassSaveTarget || bypassSaveTarget.contains(target))) {
                     return;
                 }
                 const saveClick = classifyViewSaveClick(target);
                 if (saveClick && Date.now() > saveGraceUntil) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    event.stopImmediatePropagation();
-                    showViewSaveConfirmModal(saveClick);
-                    return;
+                    const useFilterChoice = settings.filterSnapshots && saveClick.isFilter;
+                    if (useFilterChoice || settings.viewGuard) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        event.stopImmediatePropagation();
+                        if (useFilterChoice) showFilterSaveChoiceModal(saveClick);
+                        else showViewSaveConfirmModal(saveClick);
+                        return;
+                    }
                 }
             }
 
@@ -4578,7 +4780,8 @@
             GM_addValueChangeListener(FILTER_SNAPSHOTS_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;
                 filterSnapshots = normalizeFilterSnapshots(newVal);
-                filterSnapshotUIHandles?.render?.();
+                scheduleFilterSnapshotPanelScan();
+                renderFilterSnapshotPanelBlock();
             });
         }
     }

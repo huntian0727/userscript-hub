@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.8.0 hover preview, recent people and filter snapshots, and preserves hub update URLs', () => {
+test('metadata defines v0.9.0 integrated filter snapshot save choices and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.8.0');
+    assert.equal(meta.version, '0.9.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -171,7 +171,11 @@ test('metadata defines v0.8.0 hover preview, recent people and filter snapshots,
     assert.equal(helpers.DEFAULT_SETTINGS.filterSnapshots, true);
     assert.match(source, /fbe-text-hover-tooltip/);
     assert.match(source, /fbe-recent-people-block/);
-    assert.match(source, /fbe-filter-card/);
+    assert.match(source, /fbe-filter-snapshot-panel/);
+    assert.match(source, /showFilterSaveChoiceModal/);
+    assert.match(source, /个人保存/);
+    assert.match(source, /全局保存/);
+    assert.doesNotMatch(source, /fbe-filter-card|createFilterSnapshotsCard|filterSnapshotCard/);
     assert.match(source, /SetFilterInfo/);
     assert.match(source, /getInternalBitableSnapshot/);
     for (const item of helpers.FEATURE_LIST) {
@@ -396,7 +400,31 @@ test('classifyViewSaveClick intercepts "保存" on "你调整了排序 清除 �
     const hit = helpers.classifyViewSaveClick(saveSpan);
     assert.ok(hit);
     assert.equal(hit.summary, '你调整了排序');
+    assert.equal(hit.isFilter, false);
     assert.equal(helpers.classifyViewSaveClick(clearBtn), null);
+
+    // Filter adjustment bar (Chinese + English) should be flagged as filter save
+    const filterBar = new MockElement('div', { class: 'local-operation-notice-tag-content' });
+    filterBar.append(
+        new MockElement('span', {}, '你调整了筛选'),
+        new MockElement('button', {}, '清除'),
+        new MockElement('button', {}, '保存')
+    );
+    const filterHit = helpers.classifyViewSaveClick(filterBar.children[2]);
+    assert.ok(filterHit);
+    assert.equal(filterHit.summary, '你调整了筛选');
+    assert.equal(filterHit.isFilter, true);
+
+    const enBar = new MockElement('div', { class: 'local-operation-notice-tag-content' });
+    enBar.append(
+        new MockElement('span', {}, 'Configured: Filter'),
+        new MockElement('button', {}, 'Clear'),
+        new MockElement('button', {}, 'Save')
+    );
+    const enHit = helpers.classifyViewSaveClick(enBar.children[2]);
+    assert.ok(enHit);
+    assert.equal(enHit.summary, 'Filter');
+    assert.equal(enHit.isFilter, true);
 
     // Unrelated modal Save button (no 清除 / view-change context)
     const otherModal = new MockElement('div', { class: 'formula-modal' });
