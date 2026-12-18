@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.6.0
+// @version      0.6.1
 // @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、个人插件快捷栏（本地常驻图标栏 1 键直达常用插件、从「最近使用」一键导入、不改动文档共享设置），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.6.0';
+        : '0.6.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -1704,7 +1704,7 @@
         }
 
         activeOpeningPluginKey = targetKey;
-        pluginDockHandles?.render?.();
+        pluginDockHandles?.syncRunningState?.();
 
         let usedSearchInput = null;
         let openedByScript = false;
@@ -1762,7 +1762,7 @@
             return (launched || !isPluginPanelOpen()) ? 'opened' : 'missing';
         } finally {
             activeOpeningPluginKey = '';
-            pluginDockHandles?.render?.();
+            pluginDockHandles?.syncRunningState?.();
         }
     }
 
