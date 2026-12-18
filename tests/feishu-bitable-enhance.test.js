@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.3.0, removes dangerConfirm, and preserves hub update URLs', () => {
+test('metadata defines v0.3.1, removes dangerConfirm, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.3.0');
+    assert.equal(meta.version, '0.3.1');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -246,20 +246,17 @@ test('classifyViewSaveClick intercepts "保存" on "你调整了排序 清除 �
     const otherSave = new MockElement('button', {}, '保存');
     otherModal.append(otherTitle, otherSave);
     assert.equal(helpers.classifyViewSaveClick(otherSave), null);
-
-    // Summary detector on newly added node
-    assert.equal(helpers.findViewChangeSummaryInNode(bar), '你调整了排序');
 });
 
-test('matchViewConfigTrigger detects toolbar buttons including 视图配置/筛选/排序/分组', () => {
+test('view guard only exists on Save click and has no non-save popup triggers', () => {
     const toolbar = new MockElement('div', { class: 'bitable-toolbar' });
     const viewCfgBtn = new MockElement('button', {}, '视图配置');
     const filterBtn = new MockElement('button', {}, '筛选 2');
     const fieldCfgBtn = new MockElement('button', {}, '字段配置');
     toolbar.append(viewCfgBtn, filterBtn, fieldCfgBtn);
 
-    assert.equal(helpers.matchViewConfigTrigger(viewCfgBtn), '视图配置');
-    assert.equal(helpers.matchViewConfigTrigger(filterBtn), '筛选');
-    assert.equal(helpers.matchViewConfigTrigger(fieldCfgBtn), null);
+    assert.equal(helpers.matchViewConfigTrigger, undefined);
+    assert.equal(helpers.findViewChangeSummaryInNode, undefined);
     assert.equal(helpers.matchFieldConfigToolbarClick(fieldCfgBtn), true);
+    assert.doesNotMatch(source, /showViewGuardModal|matchViewConfigTrigger|findViewChangeSummaryInNode/);
 });

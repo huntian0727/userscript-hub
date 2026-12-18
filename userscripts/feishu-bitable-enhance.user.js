@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.3.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（修改弹窗提醒 + 保存二次确认弹窗）、字段配置「只看显示」过滤隐藏字段，以及可拖动迷你开关面板与一键检查更新。
+// @version      0.3.1
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段，以及可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.3.0';
+        : '0.3.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -49,7 +49,7 @@
         {
             key: 'viewGuard',
             label: '公共视图防乱改',
-            hint: '改视图时弹窗提醒，点击「保存」时二次弹窗确认',
+            hint: '仅在点击「保存」保存公共视图修改时弹窗提醒确认',
         },
         {
             key: 'fieldConfigOnlyVisible',
@@ -497,42 +497,8 @@
     }
 
     // -------------------------------------------------------------------------
-    // Public View Guard: modify warning + "清除 / 保存" bar Save intercept
+    // Public View Guard: only intercept/save-confirm the "清除 / 保存" bar
     // -------------------------------------------------------------------------
-
-    function matchViewConfigTrigger(target) {
-        if (!target || target.nodeType !== 1) return null;
-        if (target.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) return null;
-
-        const control = target.closest?.('button, [role="button"], [class*="toolbar-item"], [class*="tool-item"], [class*="action-item"], [class*="toolbar"]') || target;
-        const label = cleanText(
-            control.textContent
-            || control.getAttribute?.('aria-label')
-            || control.getAttribute?.('title')
-            || ''
-        );
-
-        const toolbarMatch = label.match(/^(筛选|排序|分组|视图配置|Filter|Sort|Group)(?:\s*\d+)?$/i);
-        if (toolbarMatch) {
-            const inToolbar = Boolean(control.closest?.(
-                '[class*="toolbar"], [class*="tool-bar"], [class*="view-bar"], [class*="header"], #bitable-container, #bitable'
-            ));
-            if (inToolbar) return toolbarMatch[1];
-        }
-
-        const popover = target.closest?.(
-            '[class*="filter-panel"], [class*="filterPanel"], [class*="sort-panel"], [class*="sortPanel"], [class*="group-panel"], [class*="groupPanel"], .ud__popover, [role="dialog"]'
-        );
-        if (popover) {
-            const popCls = getClassString(popover);
-            const popText = cleanText(popover.textContent);
-            if (/filter/i.test(popCls) || /(添加条件|符合以下|筛选条件|Add condition)/i.test(popText)) return '筛选';
-            if (/sort/i.test(popCls) || /(添加排序|自动排序|按.*排序|Sort by)/i.test(popText)) return '排序';
-            if (/group/i.test(popCls) || /(添加分组|分组依据|Group by)/i.test(popText)) return '分组';
-        }
-
-        return null;
-    }
 
     function matchFieldConfigToolbarClick(target) {
         if (!target || target.nodeType !== 1) return false;
@@ -599,43 +565,6 @@
         return null;
     }
 
-    /**
-     * Detect if a newly rendered DOM node contains Feishu's "你调整了xxx 清除 保存" bar.
-     */
-    function findViewChangeSummaryInNode(root) {
-        if (!root || root.nodeType !== 1) return null;
-        if (root.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}`)) return null;
-        const text = cleanText(root.textContent);
-        if (!text || text.length > 180) return null;
-        const m = text.match(/(你(?:调整|修改|更改|改变)了[^\s清除保存]{1,16})/);
-        if (m && /清除/.test(text) && /保存/.test(text)) {
-            return m[1];
-        }
-        return null;
-    }
-
-    function isCurrentViewLocked(doc = document) {
-        if (!doc) return false;
-        const lockSelectors = [
-            '[data-testid*="unlock-view"]',
-            '[aria-label*="视图已锁定"]',
-            '[aria-label*="解锁视图"]',
-            '[title*="视图已锁定"]',
-            '[title*="解锁视图"]',
-        ];
-        for (const selector of lockSelectors) {
-            const nodes = doc.querySelectorAll?.(selector) || [];
-            for (const node of nodes) {
-                if (!isElementVisible(node)) continue;
-                const meta = `${node.getAttribute?.('aria-label') || ''} ${node.getAttribute?.('title') || ''} ${cleanText(node.textContent)}`;
-                if (/(视图已锁定|解锁视图|unlock[-_]?view)/i.test(meta) && !/未锁定/i.test(meta)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -647,11 +576,8 @@
             findFieldConfigRows,
             isFieldConfigPanel,
             findFieldConfigPanels,
-            matchViewConfigTrigger,
             matchFieldConfigToolbarClick,
             classifyViewSaveClick,
-            findViewChangeSummaryInNode,
-            isCurrentViewLocked,
             getCurrentViewKey,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -1082,11 +1008,9 @@
     }
 
     // =========================================================================
-    // Feature 2: 公共视图防乱改（弹窗提醒 + 点击「保存」二次弹窗确认）
+    // Feature 2: 公共视图防乱改（仅在点击「保存」时弹窗提醒确认）
     // =========================================================================
 
-    const mutedViewKeys = new Set();
-    let dismissedViewKey = '';
     let activeModalCleanup = null;
     let bypassSaveTarget = null;
     let saveGraceUntil = 0;
@@ -1164,43 +1088,10 @@
         (focusTarget || actions.firstElementChild)?.focus?.({ preventScroll: true });
     }
 
-    function showViewGuardModal(actionName) {
-        if (!settings.viewGuard) return;
-        if (window.top !== window.self) return;
-        if (document.getElementById(MODAL_OVERLAY_ID)) return;
-
-        const viewKey = getCurrentViewKey(location.href);
-        if (mutedViewKeys.has(viewKey) || dismissedViewKey === viewKey) return;
-        if (isCurrentViewLocked(document)) return;
-
-        showModalDialog({
-            title: '⚠️ 公共视图防乱改提醒',
-            body: `当前视图未锁定，您正在操作「${actionName}」。如果只是个人临时查看，修改后请勿点击「保存」（用完可点「清除」），避免覆盖团队公共视图。`,
-            danger: false,
-            buttons: [
-                {
-                    label: '本视图不再提醒',
-                    variant: 'secondary',
-                    onClick: () => {
-                        mutedViewKeys.add(getCurrentViewKey(location.href));
-                    },
-                },
-                {
-                    label: '我知道了',
-                    variant: 'primary',
-                    autoFocus: true,
-                    onClick: () => {
-                        dismissedViewKey = getCurrentViewKey(location.href);
-                    },
-                },
-            ],
-        });
-    }
-
     function showViewSaveConfirmModal(info) {
         showModalDialog({
-            title: '⚠️ 二次确认：保存到公共视图？',
-            body: `检测到视图变更「${info.summary}」。点击「确认保存」后，本次修改将覆盖当前公共视图并同步给所有协作者，确定要保存吗？`,
+            title: '⚠️ 公共视图防乱改提醒',
+            body: `检测到您正在保存视图变更「${info.summary}」。点击「确认保存」后，本次修改将覆盖当前公共视图并同步给所有协作者；如只是个人临时查看，请点击「取消，不保存」。`,
             danger: true,
             buttons: [
                 {
@@ -1234,7 +1125,6 @@
         const nextKey = getCurrentViewKey(location.href);
         if (nextKey !== lastSeenViewKey) {
             lastSeenViewKey = nextKey;
-            dismissedViewKey = '';
             closeActiveModal();
         }
     }
@@ -1795,12 +1685,6 @@
                     if (settings.disableMentionNotify) {
                         scanMentionWrappers(node);
                     }
-                    if (settings.viewGuard) {
-                        const summary = findViewChangeSummaryInNode(node);
-                        if (summary) {
-                            showViewGuardModal(summary);
-                        }
-                    }
                     needFieldScan = true;
                 }
                 if (mutation.removedNodes.length > 0 && enhancedPanels.size > 0) {
@@ -1825,7 +1709,7 @@
             if (!target || target.nodeType !== 1) return;
 
             if (settings.viewGuard) {
-                // 1. Intercept "保存" on the "你调整了xxx 清除 保存" bar
+                // Only intercept "保存" on the "你调整了xxx 清除 保存" bar; never pop up at any other time
                 if (bypassSaveTarget && (target === bypassSaveTarget || bypassSaveTarget.contains(target))) {
                     return;
                 }
@@ -1836,12 +1720,6 @@
                     event.stopImmediatePropagation();
                     showViewSaveConfirmModal(saveClick);
                     return;
-                }
-
-                // 2. Pop up reminder when opening/modifying filter/sort/group/view-config
-                const trigger = matchViewConfigTrigger(target);
-                if (trigger) {
-                    showViewGuardModal(trigger);
                 }
             }
 
