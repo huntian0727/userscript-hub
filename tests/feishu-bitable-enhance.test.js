@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.5.0, removes column auto-fit and dangerConfirm, and preserves hub update URLs', () => {
+test('metadata defines v0.5.1, removes column auto-fit and dangerConfirm, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.5.0');
+    assert.equal(meta.version, '0.5.1');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -169,6 +169,9 @@ test('metadata defines v0.5.0, removes column auto-fit and dangerConfirm, and pr
     assert.match(source, /fbe-plugin-card/);
     assert.match(source, /插件收藏夹/);
     assert.match(source, /新表自动加载收藏插件/);
+    assert.match(source, /fbe-sidebar-favorites/);
+    assert.match(source, /最近使用/);
+    assert.match(source, /我的收藏/);
     assert.doesNotMatch(source, /columnAutoFit|applyAutoFitColumns|一键美化视图|按照内容调整列宽|按照表头调整列宽|fbe-beauty-card/);
 });
 

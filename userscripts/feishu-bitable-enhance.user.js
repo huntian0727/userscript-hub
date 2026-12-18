@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.5.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏夹（常用多维表插件收藏与新表默认自动加载），以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.5.1
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏夹（常用多维表插件收藏、固定在插件侧边栏顶部、新表默认自动加载），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.5.0';
+        : '0.5.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -705,16 +705,19 @@
     // Feature: 插件收藏夹（收藏常用多维表插件，新表默认自动加载）
     // =========================================================================
 
+    const PLUGIN_SECTION_HEADING_RE = /^(最近使用|为你推荐|已安装|已添加|插件市场|探索插件市场|推荐插件|全部插件)$/;
     let pluginFavorites = normalizePluginFavorites(readStorage(PLUGIN_FAVORITES_KEY, []));
     let pluginUIHandles = null;
     let pluginAutoLoadRunning = false;
     let lastPluginAutoLoadKey = '';
+    let sidebarFavoritesStatus = '';
 
     function savePluginFavorites(nextList) {
         pluginFavorites = normalizePluginFavorites(nextList);
         writeStorage(PLUGIN_FAVORITES_KEY, pluginFavorites);
         pluginUIHandles?.render?.();
         updateInjectedPluginStars();
+        renderSidebarFavoritesSection();
     }
 
     function waitMs(ms) {
@@ -784,9 +787,33 @@
         return '';
     }
 
-    function extractPluginNameFromCard(card, actionEl) {
+    function getOwnText(el) {
+        if (!el) return '';
+        return cleanText(
+            Array.from(el.childNodes || [])
+                .filter(node => node.nodeType === 3)
+                .map(node => node.textContent)
+                .join(' ')
+        );
+    }
+
+    function looksLikePluginDescription(text) {
+        const value = cleanText(text);
+        if (value.length > 28) return true;
+        if (/[,，。;；、…]|\.\.|可批量|支持|提供|用于|帮助|轻松|快速|一键/.test(value)) {
+            // Do not filter real plugin names containing "一键" unless they also read like a sentence
+            if (/[,，。;；、…]|\.\.|可批量|提供|用于|帮助|轻松|快速/.test(value)) return true;
+        }
+        return false;
+    }
+
+    function extractPluginNameFromCard(card, actionEl = null) {
         if (!card) return '';
-        const isAction = (el) => el === actionEl || actionEl?.contains?.(el) || Boolean(findPluginActionLabel(el));
+        const isAction = (el) => el === actionEl
+            || actionEl?.contains?.(el)
+            || Boolean(findPluginActionLabel(el))
+            || Boolean(el.closest?.('.fbe-plugin-star-wrap'))
+            || el.classList?.contains('fbe-plugin-star');
         const titleSelectors = [
             '[class*="name"]', '[class*="Name"]', '[class*="title"]', '[class*="Title"]',
             '[class*="label"]', '[class*="Label"]', 'h3', 'h4', 'h5', 'strong',
@@ -794,8 +821,10 @@
         for (const selector of titleSelectors) {
             for (const el of card.querySelectorAll(selector)) {
                 if (isAction(el) || isFbeUiElement(el) || el.querySelector?.('button, [role="button"]')) continue;
+                if (el.querySelector?.('.fbe-plugin-star, .fbe-plugin-star-wrap')) continue;
                 let text = cleanText(el.textContent);
                 if (text.length < 2 || text.length > 40) continue;
+                if (looksLikePluginDescription(text)) continue;
                 text = text.replace(/\s*(使用|立即使用|添加|打开|安装|已添加|已安装|Use|Add|Open)$/i, '').trim();
                 if (text.length >= 2) return text.slice(0, 80);
             }
@@ -807,11 +836,154 @@
             if (Array.from(el.children || []).some(child => cleanText(child.textContent))) continue;
             let text = cleanText(el.textContent);
             if (text.length < 2 || text.length > 28) continue;
-            if (/^(官方|免费|推荐|热门|新品|已添加|已安装|使用|添加|打开|查看详情|插件市场|探索插件市场)$/i.test(text)) continue;
+            if (/^(官方|免费|推荐|热门|新品|已添加|已安装|使用|添加|打开|查看详情|插件市场|探索插件市场|最近使用|为你推荐)$/i.test(text)) continue;
+            if (looksLikePluginDescription(text)) continue;
             text = text.replace(/\s*(使用|立即使用|添加|打开|安装|已添加|已安装)$/i, '').trim();
             if (text.length >= 2) return text.slice(0, 80);
         }
         return '';
+    }
+
+    function findPluginSectionHeadings() {
+        if (!document.body) return [];
+        const headings = [];
+        const candidates = document.querySelectorAll('div, span, p, h1, h2, h3, h4, h5, h6, dt, li');
+        let scanned = 0;
+        for (const el of candidates) {
+            scanned += 1;
+            if (scanned > 12000 || headings.length > 20) break;
+            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+            const own = getOwnText(el);
+            const full = cleanText(el.textContent);
+            const text = own || full;
+            if (!text || text.length > 12 || !PLUGIN_SECTION_HEADING_RE.test(text)) continue;
+            if (own && Array.from(el.children || []).some(child => cleanText(child.textContent) === text)) continue;
+            headings.push({ el, text });
+        }
+        return headings;
+    }
+
+    function extractRepeatedPluginItems(container) {
+        if (!container) return [];
+        let best = null;
+        const nodes = [container, ...Array.from(container.querySelectorAll('div, ul, ol, section'))];
+        let scanned = 0;
+        for (const node of nodes) {
+            scanned += 1;
+            if (scanned > 2500) break;
+            if (isFbeUiElement(node) || !isElementVisible(node)) continue;
+            const kids = Array.from(node.children || []).filter((kid) => {
+                if (!kid || kid.nodeType !== 1 || isFbeUiElement(kid) || !isElementVisible(kid)) return false;
+                if (kid.classList?.contains('fbe-plugin-star-wrap') || kid.classList?.contains('fbe-plugin-star')) return false;
+                const text = cleanText(kid.textContent);
+                return text.length >= 2 && text.length <= 220;
+            });
+            if (kids.length === 0) continue;
+            const itemKids = kids.filter((kid) => {
+                const cls = getClassString(kid);
+                const hasIcon = Boolean(kid.querySelector?.('img, svg, [class*="icon"], [class*="Icon"]'));
+                const hasAction = Boolean(kid.querySelector?.('button, [role="button"], a'));
+                return hasIcon || hasAction || /item|card|row|plugin|extension|entry/i.test(cls);
+            });
+            if (itemKids.length === 0) continue;
+            // Rows must have a title-like text, not just a single long paragraph
+            const usable = itemKids.every(kid => {
+                const t = cleanText(kid.textContent);
+                return t.length >= 2 && t.length <= 220;
+            });
+            if (!usable) continue;
+            const multiBonus = itemKids.length >= 2 ? 100 : 0;
+            const score = multiBonus + itemKids.length * 12 + (itemKids.length === kids.length ? 4 : 0);
+            if (!best || score > best.score || (score === best.score && node.contains(best.listNode))) {
+                best = { score, listNode: node, items: itemKids };
+            }
+        }
+        return best?.items || [];
+    }
+
+    function findPluginSections() {
+        const headings = findPluginSectionHeadings();
+        if (headings.length === 0) return [];
+        const sections = [];
+        const seenRoots = new Set();
+        const headingEls = new Set(headings.map(h => h.el));
+
+        for (const heading of headings) {
+            let cur = heading.el.parentElement;
+            let found = null;
+            for (let depth = 0; cur && cur !== document.body && depth < 6; depth += 1) {
+                if (isFbeUiElement(cur)) break;
+                // Stop if this ancestor already covers another section heading
+                const containsOtherHeading = headings.some(other => other.el !== heading.el && other.el !== cur && cur.contains(other.el));
+                if (containsOtherHeading) break;
+                const items = extractRepeatedPluginItems(cur);
+                if (items.length > 0) {
+                    found = { sectionRoot: cur, sectionAnchor: cur, headingEl: heading.el, headingText: heading.text, items };
+                    break;
+                }
+                cur = cur.parentElement;
+            }
+
+            // Flat layout fallback: heading and list are siblings under the same scroll container
+            if (!found) {
+                let block = heading.el;
+                for (let depth = 0; depth < 3 && block.parentElement && block.parentElement !== document.body; depth += 1) {
+                    const parent = block.parentElement;
+                    const parentText = cleanText(parent.textContent);
+                    if (!parentText || parentText.length > 40) break;
+                    if (Array.from(parent.children || []).some(child => child !== block && cleanText(child.textContent).length > 30)) break;
+                    if (isFbeUiElement(parent)) break;
+                    block = parent;
+                }
+                const collected = [];
+                let sibling = block.nextElementSibling;
+                let steps = 0;
+                while (sibling && steps < 10) {
+                    steps += 1;
+                    if (sibling.nodeType === 1) {
+                        if (headingEls.has(sibling) || Array.from(headingEls).some(h => sibling.contains(h))) break;
+                        const items = extractRepeatedPluginItems(sibling);
+                        if (items.length > 0) {
+                            collected.push(...items);
+                            break;
+                        }
+                    }
+                    sibling = sibling.nextElementSibling;
+                }
+                if (collected.length > 0) {
+                    found = {
+                        sectionRoot: sibling || block,
+                        sectionAnchor: block,
+                        headingEl: heading.el,
+                        headingText: heading.text,
+                        items: collected,
+                    };
+                }
+            }
+
+            if (found && !seenRoots.has(found.sectionAnchor)) {
+                seenRoots.add(found.sectionAnchor);
+                sections.push(found);
+            }
+        }
+        sections.sort((a, b) => {
+            const pos = a.sectionAnchor.compareDocumentPosition?.(b.sectionAnchor);
+            if (pos & 4) return -1;
+            if (pos & 2) return 1;
+            return 0;
+        });
+        return sections;
+    }
+
+    function findPluginRowClickable(row, nameEl = null) {
+        if (!row) return null;
+        for (const el of row.querySelectorAll('button, [role="button"], a, span, div')) {
+            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+            if (el.closest?.('.fbe-plugin-star-wrap')) continue;
+            if (el.querySelector?.('button, [role="button"]')) continue;
+            if (findPluginActionLabel(el)) return el;
+        }
+        return nameEl?.closest?.('button, [role="button"], a') || nameEl || row;
     }
 
     function countPluginActionsIn(container) {
@@ -880,8 +1052,187 @@
         }
     }
 
+    function insertStarIntoPluginRow(row, pluginName, actionEl = null) {
+        if (!row || !pluginName) return;
+        if (row.querySelector?.('.fbe-plugin-star')) return;
+        const star = createPluginStarButton(pluginName);
+        const wrapper = document.createElement('span');
+        wrapper.className = 'fbe-plugin-star-wrap';
+        wrapper.setAttribute('data-fbe-ui', '1');
+        wrapper.append(star);
+
+        let anchor = actionEl;
+        if (!anchor) {
+            const actionButtons = Array.from(row.querySelectorAll('button, [role="button"], a')).filter(el =>
+                !isFbeUiElement(el)
+                && !el.closest?.('.fbe-plugin-star-wrap')
+                && isElementVisible(el)
+                && !findPluginActionLabel(el)
+            );
+            // Native right-side icon button (e.g. pin button in "最近使用")
+            anchor = actionButtons.length > 0 ? actionButtons[actionButtons.length - 1] : null;
+        }
+        if (anchor && anchor.parentElement) {
+            anchor.parentElement.insertBefore(wrapper, anchor);
+        } else {
+            wrapper.style.marginLeft = 'auto';
+            row.append(wrapper);
+        }
+    }
+
+    function findPluginEntryRows() {
+        const sections = findPluginSections();
+        const entries = [];
+        const seenRows = new Set();
+        for (const section of sections) {
+            for (const row of section.items) {
+                if (!row || seenRows.has(row) || isFbeUiElement(row)) continue;
+                seenRows.add(row);
+                const name = extractPluginNameFromCard(row, null);
+                if (!name) continue;
+                entries.push({
+                    name,
+                    row,
+                    section: section.headingText,
+                });
+            }
+        }
+        return entries;
+    }
+
+    function setSidebarFavoritesStatus(message) {
+        sidebarFavoritesStatus = message || '';
+        renderSidebarFavoritesSection();
+    }
+
+    function createSidebarFavoritesSection() {
+        const section = document.createElement('div');
+        section.className = 'fbe-sidebar-favorites';
+        section.setAttribute('data-fbe-ui', '1');
+        return section;
+    }
+
+    function renderSidebarFavoritesSection() {
+        const section = document.querySelector('.fbe-sidebar-favorites');
+        if (!section || !section.isConnected) return;
+        section.innerHTML = '';
+
+        const header = document.createElement('div');
+        header.className = 'fbe-sidebar-fav-header';
+        const title = document.createElement('span');
+        title.className = 'fbe-sidebar-fav-title';
+        title.textContent = '★ 我的收藏';
+        const count = document.createElement('span');
+        count.className = 'fbe-sidebar-fav-count';
+        count.textContent = `${pluginFavorites.length} 个`;
+        header.append(title, count);
+
+        const list = document.createElement('div');
+        list.className = 'fbe-sidebar-fav-list';
+        if (pluginFavorites.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'fbe-sidebar-fav-empty';
+            empty.textContent = '点击下方插件右侧「☆ 收藏」，常用插件会固定在这里';
+            list.append(empty);
+        } else {
+            for (const favorite of pluginFavorites) {
+                const row = document.createElement('div');
+                row.className = 'fbe-sidebar-fav-row';
+                row.dataset.pluginName = favorite.name;
+
+                const openBtn = document.createElement('button');
+                openBtn.type = 'button';
+                openBtn.className = 'fbe-sidebar-fav-open';
+                openBtn.title = `打开插件：${favorite.name}`;
+                const starEl = document.createElement('span');
+                starEl.className = 'fbe-sidebar-fav-star';
+                starEl.textContent = '★';
+                const nameEl = document.createElement('span');
+                nameEl.className = 'fbe-sidebar-fav-name';
+                nameEl.textContent = favorite.name;
+                openBtn.append(starEl, nameEl);
+                openBtn.addEventListener('click', async (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSidebarFavoritesStatus(`正在打开「${favorite.name}」…`);
+                    const ok = await loadFavoritePlugin(favorite, { openDelay: 500, clickDelay: 420 });
+                    setSidebarFavoritesStatus(ok ? '' : `未找到插件「${favorite.name}」`);
+                });
+
+                const removeBtn = document.createElement('button');
+                removeBtn.type = 'button';
+                removeBtn.className = 'fbe-sidebar-fav-remove';
+                removeBtn.textContent = '移除';
+                removeBtn.title = '从收藏夹移除';
+                removeBtn.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const result = togglePluginFavorite(pluginFavorites, favorite.name);
+                    savePluginFavorites(result.list);
+                    setSidebarFavoritesStatus(`已移除「${favorite.name}」`);
+                });
+
+                row.append(openBtn, removeBtn);
+                list.append(row);
+            }
+        }
+
+        const status = document.createElement('div');
+        status.className = 'fbe-sidebar-fav-status';
+        status.textContent = sidebarFavoritesStatus;
+        status.hidden = !sidebarFavoritesStatus;
+
+        section.append(header, list, status);
+    }
+
+    function ensureSidebarFavoritesSection(sections) {
+        if (!settings.pluginFavorites) return;
+        const firstSection = sections[0];
+        if (!firstSection) return;
+        let existing = document.querySelector('.fbe-sidebar-favorites');
+        const anchor = firstSection.sectionAnchor || firstSection.sectionRoot;
+        const anchorParent = anchor?.parentElement;
+        if (!anchorParent || isFbeUiElement(anchorParent)) return;
+
+        if (existing && existing.parentElement !== anchorParent) {
+            existing.remove();
+            existing = null;
+        }
+        if (!existing) {
+            existing = createSidebarFavoritesSection();
+            anchorParent.insertBefore(existing, anchor);
+        } else if (existing.parentElement !== anchorParent || existing.nextElementSibling !== anchor) {
+            // Keep the favorites block immediately before the first plugin section
+            anchorParent.insertBefore(existing, anchor);
+        }
+        renderSidebarFavoritesSection();
+    }
+
     function scanAndInjectPluginStars() {
         if (!settings.pluginFavorites || !document.body) return;
+        const sections = findPluginSections();
+        const processedRows = new Set();
+
+        // 1. Section-based scan: handles both "最近使用" rows and "为你推荐" cards
+        for (const section of sections) {
+            for (const row of section.items) {
+                if (!row || processedRows.has(row) || isFbeUiElement(row)) continue;
+                processedRows.add(row);
+                if (row.querySelector?.('.fbe-plugin-star')) continue;
+                const pluginName = extractPluginNameFromCard(row, null);
+                if (!pluginName) continue;
+                const nameEl = Array.from(row.querySelectorAll('span, div, p, strong, [class*="name"], [class*="title"]'))
+                    .find(el => cleanText(el.textContent) === pluginName && !isFbeUiElement(el));
+                insertStarIntoPluginRow(row, pluginName, null);
+                if (nameEl) row.dataset.fbePluginName = pluginName;
+            }
+        }
+        if (sections.length > 0) {
+            ensureSidebarFavoritesSection(sections);
+        }
+
+        // 2. Fallback scan for market/search panels that do not have section headings
+        if (sections.length > 0) return;
         const roots = findPluginPanelRoots();
         if (roots.length === 0) return;
         const processedCards = new Set();
@@ -901,19 +1252,7 @@
                 if (card.querySelector?.('.fbe-plugin-star')) continue;
                 const pluginName = extractPluginNameFromCard(card, el);
                 if (!pluginName) continue;
-                const star = createPluginStarButton(pluginName);
-                const parent = el.parentElement;
-                if (parent && parent !== card) {
-                    const wrapper = document.createElement('span');
-                    wrapper.className = 'fbe-plugin-star-wrap';
-                    wrapper.setAttribute('data-fbe-ui', '1');
-                    wrapper.append(star);
-                    parent.insertBefore(wrapper, el);
-                } else if (parent) {
-                    parent.insertBefore(star, el);
-                } else {
-                    card.append(star);
-                }
+                insertStarIntoPluginRow(card, pluginName, el);
             }
         }
     }
@@ -955,6 +1294,34 @@
     function findPluginEntryByName(pluginName) {
         const target = cleanText(pluginName).toLowerCase();
         if (!target) return null;
+
+        // Prefer section rows: covers both "最近使用" rows (no 使用 button) and recommended cards
+        const sectionEntries = findPluginEntryRows();
+        let rowEntry = sectionEntries.find(entry => entry.name.toLowerCase() === target);
+        if (!rowEntry) {
+            rowEntry = sectionEntries.find(entry => {
+                const n = entry.name.toLowerCase();
+                return n.startsWith(target) && n.length <= target.length + 10;
+            });
+        }
+        if (rowEntry) {
+            const row = rowEntry.row;
+            let leaf = null;
+            let bestLen = Infinity;
+            for (const el of row.querySelectorAll('span, div, p, strong, [class*="name"], [class*="title"]')) {
+                if (isFbeUiElement(el)) continue;
+                if (cleanText(el.textContent).toLowerCase() === rowEntry.name.toLowerCase()) {
+                    const len = cleanText(el.textContent).length;
+                    if (len < bestLen) {
+                        bestLen = len;
+                        leaf = el;
+                    }
+                }
+            }
+            const clickable = findPluginRowClickable(row, leaf) || row;
+            return { clickable, card: row, leaf: leaf || row };
+        }
+
         const roots = findPluginPanelRoots();
         if (roots.length === 0) return null;
         let matchedEl = null;
@@ -1446,6 +1813,111 @@
                 border-color: #f5a623;
                 color: #b37400;
                 background: #fff7e6;
+            }
+
+            /* Favorites block pinned at the top of Feishu plugin sidebar */
+            .fbe-sidebar-favorites {
+                position: sticky;
+                top: 0;
+                z-index: 6;
+                box-sizing: border-box;
+                margin: 0 0 8px;
+                padding: 10px 12px;
+                border-bottom: 1px solid #eff0f1;
+                background: #ffffff;
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                color: #1f2329;
+                box-shadow: 0 4px 10px rgba(31, 35, 41, 0.06);
+            }
+            .fbe-sidebar-fav-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                margin-bottom: 6px;
+            }
+            .fbe-sidebar-fav-title {
+                font-size: 13px;
+                font-weight: 600;
+                color: #b37400;
+            }
+            .fbe-sidebar-fav-count {
+                font-size: 11px;
+                color: #8f959e;
+            }
+            .fbe-sidebar-fav-list {
+                display: grid;
+                gap: 4px;
+                max-height: 190px;
+                overflow: auto;
+            }
+            .fbe-sidebar-fav-empty {
+                padding: 6px 4px;
+                color: #8f959e;
+                font-size: 11px;
+                line-height: 1.4;
+            }
+            .fbe-sidebar-fav-row {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+                padding: 4px 6px;
+                border: 1px solid #f0f1f2;
+                border-radius: 7px;
+                background: #fffdf7;
+            }
+            .fbe-sidebar-fav-open {
+                flex: 1;
+                min-width: 0;
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                padding: 2px 0;
+                border: 0;
+                background: transparent;
+                color: #1f2329;
+                font: 500 12px/1.4 inherit;
+                text-align: left;
+                cursor: pointer;
+            }
+            .fbe-sidebar-fav-open:hover {
+                color: #245bdb;
+            }
+            .fbe-sidebar-fav-star {
+                flex-shrink: 0;
+                color: #f5a623;
+                font-size: 12px;
+                line-height: 1;
+            }
+            .fbe-sidebar-fav-name {
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .fbe-sidebar-fav-remove {
+                flex-shrink: 0;
+                padding: 1px 6px;
+                border: 1px solid #e5e6eb;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #646a73;
+                font: 500 11px/1.5 inherit;
+                cursor: pointer;
+            }
+            .fbe-sidebar-fav-remove:hover {
+                border-color: #f54a45;
+                color: #d83931;
+                background: #fff5f5;
+            }
+            .fbe-sidebar-fav-status {
+                margin-top: 5px;
+                color: #245bdb;
+                font-size: 11px;
+                line-height: 1.4;
+                overflow-wrap: anywhere;
+            }
+            .fbe-sidebar-fav-status[hidden] {
+                display: none !important;
             }
             #${UI_ROOT_ID} .fbe-menu-footer {
                 display: flex;
@@ -2136,7 +2608,7 @@
 
             const hintEl = document.createElement('div');
             hintEl.className = 'fbe-plugin-hint';
-            hintEl.textContent = '提示：打开飞书右侧插件面板后，可直接点插件旁的「☆ 收藏」加入收藏夹。';
+            hintEl.textContent = '提示：收藏的插件会固定显示在飞书右侧插件侧边栏顶部；点插件旁「☆ 收藏」即可加入。';
 
             const pluginStatusEl = document.createElement('div');
             pluginStatusEl.className = 'fbe-plugin-status';
@@ -2543,7 +3015,7 @@
             schedulePluginStarScan();
             maybeAutoLoadPlugins();
         } else {
-            document.querySelectorAll('.fbe-plugin-star-wrap, .fbe-plugin-star').forEach(el => el.remove());
+            document.querySelectorAll('.fbe-plugin-star-wrap, .fbe-plugin-star, .fbe-sidebar-favorites').forEach(el => el.remove());
         }
     }
 
