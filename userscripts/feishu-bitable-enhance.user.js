@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.5.2
+// @version      0.5.3
 // @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏夹（常用多维表插件收藏、打开新表自动固定到多维表侧边栏），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.5.2';
+        : '0.5.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -640,6 +640,14 @@
         }
     }
 
+    function normalizePluginMatchKey(name) {
+        return cleanText(name)
+            .replace(/[｜|]/g, '|')
+            .replace(/\s*\|\s*/g, '|')
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+    }
+
     function deriveBitableBaseKey(href) {
         try {
             const url = new URL(href || location.href);
@@ -731,31 +739,50 @@
             return deduped[deduped.length - 1];
         }
 
-        // Priority 2: structural rightmost icon-only button on the row (sits to the right of "...")
-        const iconButtons = Array.from(row.querySelectorAll('button, [role="button"]')).filter((btn) => {
-            if (isIgnored(btn) || isLikelyMoreMenuButton(btn)) return false;
-            const txt = cleanText(btn.textContent);
+        // Priority 2: structural rightmost icon-only control on the row (covers <button>, <span>, <div> wrapping <svg>)
+        const rowRect = typeof row.getBoundingClientRect === 'function' ? row.getBoundingClientRect() : null;
+        const iconCandidates = Array.from(row.querySelectorAll(
+            'button, [role="button"], [class*="icon"], [class*="Icon"], [class*="action"], [class*="Action"], [class*="btn"], [class*="Btn"], span, div'
+        )).filter((el) => {
+            if (el === row || isIgnored(el) || isLikelyMoreMenuButton(el)) return false;
+            const txt = cleanText(el.textContent);
             if (txt.length > 4) return false;
             if (/^(使用|立即使用|添加|打开|安装|启用|Use|Add|Open|Install)$/i.test(txt)) return false;
-            const hasIcon = Boolean(btn.querySelector?.('svg, i, img, [class*="icon"], [class*="Icon"]'));
-            if (!hasIcon) return false;
-            if (typeof btn.getBoundingClientRect === 'function') {
-                const rect = btn.getBoundingClientRect();
-                if (rect.width > 56 || rect.height > 56) return false;
+            const svgs = el.querySelectorAll?.('svg');
+            if (!svgs || svgs.length !== 1) return false;
+            // Reject large wrappers or the left-side plugin logo icon
+            if (typeof el.getBoundingClientRect === 'function') {
+                const rect = el.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0 || rect.width > 56 || rect.height > 56) return false;
+                if (rowRect && rowRect.width > 120 && Number.isFinite(rect.left) && Number.isFinite(rowRect.left)) {
+                    if (rect.left < rowRect.left + rowRect.width * 0.45) return false;
+                }
             }
+            // Prefer interactive button or direct tight wrapper around the svg
+            const isButtonish = el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button';
+            if (!isButtonish && el.children && el.children.length > 2) return false;
             return true;
         });
 
-        if (iconButtons.length > 0) {
-            // Pick rightmost icon button (in Feishu plugin rows, pin sits at the far right next to "...")
-            let best = iconButtons[iconButtons.length - 1];
+        // Deduplicate nested wrappers: prefer button/[role="button"], otherwise innermost tight wrapper
+        const dedupedIcons = iconCandidates.filter((el) => {
+            const hasBetterChild = iconCandidates.some(other => other !== el && el.contains(other)
+                && (other.tagName === 'BUTTON' || other.getAttribute?.('role') === 'button'
+                    || !(el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button')));
+            const hasButtonParent = iconCandidates.some(other => other !== el && other.contains(el)
+                && (other.tagName === 'BUTTON' || other.getAttribute?.('role') === 'button'));
+            return !hasBetterChild && !hasButtonParent;
+        });
+
+        if (dedupedIcons.length > 0) {
+            let best = dedupedIcons[dedupedIcons.length - 1];
             let bestRight = -Infinity;
-            for (const btn of iconButtons) {
-                const rect = btn.getBoundingClientRect?.();
+            for (const el of dedupedIcons) {
+                const rect = el.getBoundingClientRect?.();
                 const right = rect && Number.isFinite(rect.right) ? rect.right : -Infinity;
                 if (right >= bestRight) {
                     bestRight = right;
-                    best = btn;
+                    best = el;
                 }
             }
             return best;
@@ -828,6 +855,7 @@
             getCurrentViewKey,
             normalizePluginFavorites,
             togglePluginFavorite,
+            normalizePluginMatchKey,
             deriveBitableContextKey,
             deriveBitableBaseKey,
             findPluginPinButton,
@@ -1336,33 +1364,71 @@
     }
 
     let pluginStarScanScheduled = false;
+    let pendingAutoPinBaseKey = '';
+
     function schedulePluginStarScan() {
         if (!settings.pluginFavorites || pluginStarScanScheduled) return;
         pluginStarScanScheduled = true;
         requestAnimationFrame(() => {
             pluginStarScanScheduled = false;
             scanAndInjectPluginStars();
+            if (
+                pendingAutoPinBaseKey
+                && pendingAutoPinBaseKey === deriveBitableBaseKey(location.href)
+                && !pluginAutoLoadRunning
+                && isPluginPanelOpen()
+            ) {
+                pendingAutoPinBaseKey = '';
+                runPluginAutoLoad({ manual: false });
+            }
         });
     }
 
     function findPluginPanelTrigger() {
         const candidates = [];
-        for (const el of document.querySelectorAll('button, [role="button"], a, [aria-label*="插件"], [title*="插件"], [data-testid*="plugin"], [data-testid*="extension"], [class*="plugin"], [class*="Plugin"]')) {
-            if (isFbeUiElement(el) || !isElementVisible(el)) continue;
+        const pluginSections = findPluginSections();
+        const isInsidePluginList = (el) => pluginSections.some(s =>
+            s.sectionRoot?.contains?.(el) || s.sectionAnchor?.contains?.(el)
+        );
+        const selector = [
+            'button', '[role="button"]', 'a',
+            '[aria-label*="插件"]', '[title*="插件"]',
+            '[data-testid*="plugin"]', '[data-testid*="extension"]',
+            '[data-icon*="Plugin"]', '[data-icon*="Extension"]', '[data-icon*="Puzzle"]', '[data-icon*="Appstore"]',
+            '[class*="plugin"]', '[class*="Plugin"]',
+            '[class*="extension"]', '[class*="Extension"]',
+        ].join(', ');
+
+        for (const el of document.querySelectorAll(selector)) {
+            if (isFbeUiElement(el) || !isElementVisible(el) || isInsidePluginList(el)) continue;
             if (el.closest?.('[class*="plugin-panel"], [class*="pluginPanel"], [class*="plugin-market"], [class*="pluginMarket"]')) continue;
+            const rect = el.getBoundingClientRect?.() || { top: 0, left: 0, width: 0, height: 0, right: 0 };
+            if (rect.width < 16 || rect.height < 16 || rect.width > 180 || rect.height > 72) continue;
+
             const label = cleanText(
                 el.getAttribute?.('aria-label')
                 || el.getAttribute?.('title')
                 || el.textContent
                 || ''
             );
-            if (!label || label.length > 24 || !/插件/.test(label)) continue;
-            const rect = el.getBoundingClientRect?.() || { top: 0, left: 0, width: 0, height: 0 };
-            if (rect.top > 300) continue;
-            let score = Math.max(0, 260 - rect.top);
-            if (/^(多维表格)?插件(市场|中心)?$/i.test(label)) score += 120;
-            if (/插件/.test(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '')) score += 40;
-            if (rect.left > window.innerWidth * 0.55) score += 60;
+            const meta = getElementMetaString(el);
+            const hasChineseLabel = Boolean(label) && label.length <= 24 && /插件/.test(label);
+            const hasExplicitMeta = /(?:^|[\s_-])(?:plugin|extension|puzzle)(?:[-_]?(?:btn|button|entry|trigger|icon|tab|bar|rail|outlined|filled))?(?:$|[\s_-])|PluginOutlined|ExtensionOutlined|AppstoreOutlined|PuzzleOutlined/i.test(meta);
+            if (!hasChineseLabel && !hasExplicitMeta) continue;
+
+            const inTopBar = rect.top <= 160;
+            const inRightRail = typeof window !== 'undefined' && rect.left >= window.innerWidth - 96;
+            if (!inTopBar && !inRightRail && !hasChineseLabel) continue;
+
+            let score = 0;
+            if (/^(多维表格)?插件(市场|中心)?$/i.test(label)) score += 180;
+            else if (hasChineseLabel) score += 120;
+            if (/插件/.test(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '')) score += 60;
+            if (hasExplicitMeta) score += 70;
+            if (inRightRail) score += 90;
+            if (inTopBar) score += Math.max(0, 120 - rect.top * 0.5);
+            if (el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button') score += 20;
+            if (el.querySelector?.('svg')) score += 15;
             candidates.push({ el, score });
         }
         candidates.sort((a, b) => b.score - a.score);
@@ -1370,25 +1436,27 @@
     }
 
     function findPluginEntryByName(pluginName) {
-        const target = cleanText(pluginName).toLowerCase();
-        if (!target) return null;
+        const targetKey = normalizePluginMatchKey(pluginName);
+        if (!targetKey) return null;
 
-        // Prefer section rows: covers both "最近使用" rows (no 使用 button) and recommended cards
+        // Prefer section rows: covers both "最近使用" rows and recommended cards
         const sectionEntries = findPluginEntryRows();
-        let rowEntry = sectionEntries.find(entry => entry.name.toLowerCase() === target);
+        let rowEntry = sectionEntries.find(entry => normalizePluginMatchKey(entry.name) === targetKey);
         if (!rowEntry) {
             rowEntry = sectionEntries.find(entry => {
-                const n = entry.name.toLowerCase();
-                return n.startsWith(target) && n.length <= target.length + 10;
+                const n = normalizePluginMatchKey(entry.name);
+                return (n.startsWith(targetKey) && n.length <= targetKey.length + 10)
+                    || (targetKey.startsWith(n) && targetKey.length <= n.length + 10);
             });
         }
         if (rowEntry) {
             const row = rowEntry.row;
+            const rowNameKey = normalizePluginMatchKey(rowEntry.name);
             let leaf = null;
             let bestLen = Infinity;
             for (const el of row.querySelectorAll('span, div, p, strong, [class*="name"], [class*="title"]')) {
                 if (isFbeUiElement(el)) continue;
-                if (cleanText(el.textContent).toLowerCase() === rowEntry.name.toLowerCase()) {
+                if (normalizePluginMatchKey(el.textContent) === rowNameKey) {
                     const len = cleanText(el.textContent).length;
                     if (len < bestLen) {
                         bestLen = len;
@@ -1405,6 +1473,8 @@
         let matchedEl = null;
         let prefixCandidate = null;
         for (const root of roots) {
+            const rect = root.getBoundingClientRect?.();
+            if (rect && rect.width > 720) continue;
             const nodes = root.querySelectorAll('button, [role="button"], a, span, div, p, h3, h4, h5');
             let checked = 0;
             for (const el of nodes) {
@@ -1413,12 +1483,14 @@
                 if (isFbeUiElement(el) || !isElementVisible(el)) continue;
                 const text = cleanText(el.textContent);
                 if (!text || text.length > 80) continue;
-                const normalized = text.replace(/\s*(使用|立即使用|添加|打开|安装|已添加|已安装|Use|Add|Open|Install)$/i, '').trim().toLowerCase();
-                if (normalized === target) {
+                const stripped = text.replace(/\s*(使用|立即使用|添加|打开|安装|已添加|已安装|Use|Add|Open|Install)$/i, '').trim();
+                const normalized = normalizePluginMatchKey(stripped);
+                if (normalized === targetKey) {
                     matchedEl = el;
                     break;
                 }
-                if (!prefixCandidate && normalized.startsWith(target) && normalized.length <= target.length + 8) {
+                if (!prefixCandidate && ((normalized.startsWith(targetKey) && normalized.length <= targetKey.length + 8)
+                    || (targetKey.startsWith(normalized) && normalized.length >= 3 && targetKey.length <= normalized.length + 8))) {
                     prefixCandidate = el;
                 }
             }
@@ -1427,11 +1499,10 @@
         if (!matchedEl) matchedEl = prefixCandidate;
         if (!matchedEl) return null;
 
-        // Descend to the innermost element carrying the same text
         let leaf = matchedEl;
         for (const child of matchedEl.querySelectorAll('*')) {
             if (isFbeUiElement(child)) continue;
-            if (cleanText(child.textContent).toLowerCase() === target) leaf = child;
+            if (normalizePluginMatchKey(child.textContent) === targetKey) leaf = child;
         }
         const card = findPluginCardAncestor(leaf);
         let clickable = null;
@@ -1449,8 +1520,9 @@
         return { clickable, card, leaf };
     }
 
-    function setNativeInputValue(input, value) {
+    function setNativeInputValue(input, value, pressEnter = false) {
         if (!input) return;
+        try { input.focus?.(); } catch { /* ignore */ }
         const proto = Object.getPrototypeOf(input);
         const descriptor = Object.getOwnPropertyDescriptor(proto, 'value')
             || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
@@ -1461,6 +1533,13 @@
         }
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
+        if (pressEnter) {
+            for (const type of ['keydown', 'keypress', 'keyup']) {
+                try {
+                    input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                } catch { /* ignore */ }
+            }
+        }
     }
 
     function dispatchHoverEvents(el) {
@@ -1472,17 +1551,45 @@
         }
     }
 
+    async function waitUntil(predicate, timeout = 1800, interval = 100) {
+        const start = Date.now();
+        while (Date.now() - start < timeout) {
+            if (predicate()) return true;
+            await waitMs(interval);
+        }
+        return Boolean(predicate());
+    }
+
     function isPluginPanelOpen() {
-        return findPluginSections().length > 0 || findPluginPanelRoots().some(root => {
+        if (findPluginSections().length > 0) return true;
+        for (const root of findPluginPanelRoots()) {
             const rect = root.getBoundingClientRect?.();
-            return rect && rect.width >= 200 && rect.height >= 200;
-        });
+            if (!rect || rect.width < 200 || rect.height < 200 || rect.width > 720) continue;
+            const text = cleanText(root.textContent);
+            if (/(最近使用|为你推荐|探索插件市场|插件市场|全部插件|添加插件)/.test(text)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function findPluginSearchInput() {
-        const roots = findPluginPanelRoots();
+        const roots = [];
+        for (const sec of findPluginSections()) {
+            let cur = sec.sectionAnchor?.parentElement;
+            for (let d = 0; cur && cur !== document.body && d < 5; d += 1) {
+                roots.push(cur);
+                cur = cur.parentElement;
+            }
+        }
+        roots.push(...findPluginPanelRoots());
+        const seen = new Set();
         const searchRe = /(搜索插件|查找插件|搜索|Search)/i;
         for (const root of roots) {
+            if (!root || seen.has(root)) continue;
+            seen.add(root);
+            const rect = root.getBoundingClientRect?.();
+            if (rect && rect.width > 720) continue;
             for (const input of root.querySelectorAll('input')) {
                 if (isFbeUiElement(input) || !isElementVisible(input)) continue;
                 const ph = input.getAttribute?.('placeholder') || '';
@@ -1495,12 +1602,37 @@
         return null;
     }
 
+    async function scrollAndFindPluginEntry(name) {
+        let entry = findPluginEntryByName(name);
+        if (entry) return entry;
+        const scrollers = new Set();
+        for (const sec of findPluginSections()) {
+            let cur = sec.sectionAnchor?.parentElement;
+            for (let d = 0; cur && cur !== document.body && d < 5; d += 1) {
+                if (cur.scrollHeight > cur.clientHeight + 40) scrollers.add(cur);
+                cur = cur.parentElement;
+            }
+        }
+        for (const scroller of scrollers) {
+            const origTop = scroller.scrollTop;
+            const maxTop = scroller.scrollHeight - scroller.clientHeight;
+            for (let pos = 240; pos <= maxTop + 240; pos += 320) {
+                scroller.scrollTop = Math.min(pos, maxTop);
+                await waitMs(120);
+                entry = findPluginEntryByName(name);
+                if (entry) return entry;
+            }
+            scroller.scrollTop = origTop;
+        }
+        return null;
+    }
+
     /**
      * Check if a plugin is already pinned on Feishu Bitable's far-right native icon rail.
      */
     function isPluginAlreadyInBitableSidebar(pluginName) {
-        const target = cleanText(pluginName).toLowerCase();
-        if (!target || typeof window === 'undefined' || !document.body) return false;
+        const targetKey = normalizePluginMatchKey(pluginName);
+        if (!targetKey || typeof window === 'undefined' || !document.body) return false;
         const railThreshold = window.innerWidth - 96;
         const pluginSections = findPluginSections();
         const isInsidePluginList = (el) => pluginSections.some(s =>
@@ -1511,20 +1643,29 @@
             if (isFbeUiElement(el) || !isElementVisible(el) || isInsidePluginList(el)) continue;
             const rect = el.getBoundingClientRect?.();
             if (!rect || rect.left < railThreshold || rect.width > 64 || rect.height > 64) continue;
-            const label = cleanText(
+            const label = normalizePluginMatchKey(
                 el.getAttribute?.('aria-label')
                 || el.getAttribute?.('title')
                 || el.getAttribute?.('alt')
                 || ''
-            ).toLowerCase();
-            if (label === target) return true;
+            );
+            if (label === targetKey) return true;
         }
         return false;
     }
 
+    async function ensurePluginPanelOpen(openDelay = 650) {
+        if (isPluginPanelOpen()) return { open: true, openedByScript: false };
+        const trigger = findPluginPanelTrigger();
+        if (!trigger) return { open: false, openedByScript: false };
+        try { trigger.click(); } catch { return { open: false, openedByScript: false }; }
+        const opened = await waitUntil(isPluginPanelOpen, Math.max(1600, openDelay + 900), 100);
+        return { open: opened, openedByScript: opened };
+    }
+
     /**
      * Pin a favorited plugin to Feishu Bitable's native right sidebar using the native 📌 button.
-     * Returns 'pinned' | 'already-pinned' | 'opened' | 'missing'.
+     * Returns 'pinned' | 'already-pinned' | 'opened' | 'panel-closed' | 'no-pin-btn' | 'missing'.
      */
     async function pinFavoritePlugin(favorite, options = {}) {
         const name = cleanText(favorite?.name);
@@ -1534,19 +1675,12 @@
             return 'already-pinned';
         }
 
-        const openPanel = async () => {
-            const trigger = findPluginPanelTrigger();
-            if (trigger) {
-                try { trigger.click(); } catch { /* ignore */ }
-                await waitMs(options.openDelay ?? 650);
-            }
-        };
-
-        let entry = findPluginEntryByName(name);
-        if (!entry && !isPluginPanelOpen()) {
-            await openPanel();
-            entry = findPluginEntryByName(name);
+        if (!isPluginPanelOpen()) {
+            const { open } = await ensurePluginPanelOpen(options.openDelay ?? 650);
+            if (!open) return 'panel-closed';
         }
+
+        let entry = await scrollAndFindPluginEntry(name);
 
         // If still not found in visible list, search inside the plugin panel
         let usedSearchInput = null;
@@ -1554,30 +1688,31 @@
             const searchInput = findPluginSearchInput();
             if (searchInput) {
                 usedSearchInput = searchInput;
-                setNativeInputValue(searchInput, name);
-                await waitMs(options.searchDelay ?? 650);
+                setNativeInputValue(searchInput, name, true);
+                await waitUntil(() => Boolean(findPluginEntryByName(name)), options.searchDelay ?? 1200, 120);
                 entry = findPluginEntryByName(name);
             }
         }
 
         if (!entry) {
             if (usedSearchInput) {
-                setNativeInputValue(usedSearchInput, '');
+                setNativeInputValue(usedSearchInput, '', false);
                 await waitMs(150);
             }
             return 'missing';
         }
 
-        // Hover row so Feishu reveals the native "..." and "📌 固定至侧边栏" buttons
+        // Scroll row into view & hover so Feishu reveals the native "..." and "📌 固定至侧边栏" buttons
+        try { entry.card.scrollIntoView?.({ block: 'nearest' }); } catch { /* ignore */ }
         dispatchHoverEvents(entry.card);
         if (entry.leaf && entry.leaf !== entry.card) dispatchHoverEvents(entry.leaf);
-        await waitMs(120);
+        await waitMs(160);
 
         let pinBtn = findPluginPinButton(entry.card);
         if (pinBtn) {
             if (isPluginPinButtonPinned(pinBtn)) {
                 if (usedSearchInput) {
-                    setNativeInputValue(usedSearchInput, '');
+                    setNativeInputValue(usedSearchInput, '', false);
                     await waitMs(150);
                 }
                 return 'already-pinned';
@@ -1585,43 +1720,52 @@
             try {
                 pinBtn.click();
             } catch {
-                return 'missing';
+                return 'no-pin-btn';
             }
             await waitMs(options.clickDelay ?? 400);
             if (usedSearchInput) {
-                setNativeInputValue(usedSearchInput, '');
+                setNativeInputValue(usedSearchInput, '', false);
                 await waitMs(150);
             }
             return 'pinned';
         }
 
-        // Fallback: if this card is from recommended/market without a direct pin button yet,
-        // click its native action button (e.g. "使用"/"添加") and then attempt pinning if it appears
-        try {
-            entry.clickable.click();
-        } catch {
-            return 'missing';
+        // Fallback: if this card is from recommended/market with a "使用"/"添加" button and no direct pin button yet,
+        // click it and retry locating its pin button
+        const hasActionBtn = Boolean(findPluginActionLabel(entry.clickable));
+        if (hasActionBtn) {
+            try {
+                entry.clickable.click();
+            } catch {
+                return 'no-pin-btn';
+            }
+            await waitMs(options.clickDelay ?? 550);
+            if (usedSearchInput) {
+                setNativeInputValue(usedSearchInput, '', false);
+                await waitMs(150);
+            }
+            const retryEntry = findPluginEntryByName(name);
+            if (retryEntry) {
+                dispatchHoverEvents(retryEntry.card);
+                await waitMs(150);
+                pinBtn = findPluginPinButton(retryEntry.card);
+                if (pinBtn) {
+                    if (isPluginPinButtonPinned(pinBtn)) return 'already-pinned';
+                    try {
+                        pinBtn.click();
+                        await waitMs(350);
+                        return 'pinned';
+                    } catch { /* ignore */ }
+                }
+            }
+            return 'opened';
         }
-        await waitMs(options.clickDelay ?? 500);
+
         if (usedSearchInput) {
-            setNativeInputValue(usedSearchInput, '');
+            setNativeInputValue(usedSearchInput, '', false);
             await waitMs(150);
         }
-        const retryEntry = findPluginEntryByName(name);
-        if (retryEntry) {
-            dispatchHoverEvents(retryEntry.card);
-            await waitMs(120);
-            pinBtn = findPluginPinButton(retryEntry.card);
-            if (pinBtn) {
-                if (isPluginPinButtonPinned(pinBtn)) return 'already-pinned';
-                try {
-                    pinBtn.click();
-                    await waitMs(350);
-                    return 'pinned';
-                } catch { /* ignore */ }
-            }
-        }
-        return 'opened';
+        return 'no-pin-btn';
     }
 
     async function runPluginAutoLoad(options = {}) {
@@ -1654,36 +1798,40 @@
         let pinnedCount = 0;
         let alreadyCount = 0;
         let openedCount = 0;
+        let panelClosed = false;
+        const noPinBtn = [];
         const missing = [];
-        const wasOpen = isPluginPanelOpen();
         let openedByScript = false;
 
         try {
-            if (!wasOpen) {
-                const trigger = findPluginPanelTrigger();
-                if (trigger) {
-                    try { trigger.click(); } catch { /* ignore */ }
-                    openedByScript = true;
-                    await waitMs(options.manual ? 550 : 700);
+            const ensureRes = await ensurePluginPanelOpen(options.manual ? 550 : 700);
+            openedByScript = ensureRes.openedByScript;
+            if (!ensureRes.open) {
+                panelClosed = true;
+                if (!options.manual) {
+                    pendingAutoPinBaseKey = deriveBitableBaseKey(location.href);
                 }
-            }
-            for (const favorite of favorites) {
-                const result = await pinFavoritePlugin(favorite, {
-                    openDelay: options.manual ? 500 : 650,
-                    clickDelay: options.manual ? 380 : 420,
-                    searchDelay: 650,
-                });
-                if (result === 'pinned') pinnedCount += 1;
-                else if (result === 'already-pinned') alreadyCount += 1;
-                else if (result === 'opened') openedCount += 1;
-                else missing.push(favorite.name);
-                await waitMs(120);
-            }
-            // Close the plugin drawer again if we opened it automatically in the background
-            if (!options.manual && openedByScript && isPluginPanelOpen()) {
-                const trigger = findPluginPanelTrigger();
-                if (trigger) {
-                    try { trigger.click(); } catch { /* ignore */ }
+            } else {
+                for (const favorite of favorites) {
+                    const result = await pinFavoritePlugin(favorite, {
+                        openDelay: options.manual ? 500 : 650,
+                        clickDelay: options.manual ? 380 : 420,
+                        searchDelay: 1200,
+                    });
+                    if (result === 'pinned') pinnedCount += 1;
+                    else if (result === 'already-pinned') alreadyCount += 1;
+                    else if (result === 'opened') openedCount += 1;
+                    else if (result === 'no-pin-btn') noPinBtn.push(favorite.name);
+                    else if (result === 'panel-closed') { panelClosed = true; break; }
+                    else missing.push(favorite.name);
+                    await waitMs(120);
+                }
+                // Close the plugin drawer again if we opened it automatically in the background
+                if (!options.manual && openedByScript && isPluginPanelOpen()) {
+                    const trigger = findPluginPanelTrigger();
+                    if (trigger) {
+                        try { trigger.click(); } catch { /* ignore */ }
+                    }
                 }
             }
         } finally {
@@ -1691,11 +1839,16 @@
             pluginUIHandles?.render?.();
         }
 
+        if (panelClosed) {
+            pluginUIHandles?.setStatus?.('未能自动展开飞书「插件」侧边栏，请先手动点开右侧「插件」面板后再点「立即固定」');
+            return;
+        }
         const doneCount = pinnedCount + alreadyCount;
         const parts = [];
         if (pinnedCount > 0) parts.push(`新固定 ${pinnedCount} 个`);
         if (alreadyCount > 0) parts.push(`已固定 ${alreadyCount} 个`);
         if (openedCount > 0) parts.push(`已打开 ${openedCount} 个`);
+        if (noPinBtn.length > 0) parts.push(`未检测到固定按钮：${noPinBtn.slice(0, 3).join('、')}`);
         if (missing.length > 0) {
             parts.push(`未找到：${missing.slice(0, 4).join('、')}${missing.length > 4 ? ' 等' : ''}`);
         }
@@ -2835,11 +2988,13 @@
                     pinActionBtn.addEventListener('click', async (event) => {
                         event.stopPropagation();
                         setPluginStatus(`正在固定「${favorite.name}」到侧边栏…`);
-                        const res = await pinFavoritePlugin(favorite, { openDelay: 500, clickDelay: 380, searchDelay: 650 });
+                        const res = await pinFavoritePlugin(favorite, { openDelay: 550, clickDelay: 380, searchDelay: 1200 });
                         if (res === 'pinned') setPluginStatus(`已将「${favorite.name}」固定到多维表侧边栏`);
                         else if (res === 'already-pinned') setPluginStatus(`「${favorite.name}」已固定在多维表侧边栏`);
+                        else if (res === 'panel-closed') setPluginStatus('未能自动展开飞书「插件」侧边栏，请先手动点开右侧「插件」面板后再点「固定」');
+                        else if (res === 'no-pin-btn') setPluginStatus(`已找到「${favorite.name}」，但未检测到原生固定按钮（请尝试把鼠标移到该插件行上）`);
                         else if (res === 'opened') setPluginStatus(`已打开插件「${favorite.name}」（未发现直接固定按钮）`);
-                        else setPluginStatus(`未在插件面板中找到「${favorite.name}」，请确认插件名称`);
+                        else setPluginStatus(`已在插件面板检索，未找到「${favorite.name}」`);
                     });
 
                     const removeBtn = document.createElement('button');

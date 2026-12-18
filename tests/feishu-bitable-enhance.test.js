@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.5.2, removes top sticky sidebar box, and preserves hub update URLs', () => {
+test('metadata defines v0.5.3, removes top sticky sidebar box, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.5.2');
+    assert.equal(meta.version, '0.5.3');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -211,22 +211,30 @@ test('plugin favorites normalize, toggle, and derive table context keys determin
         helpers.deriveBitableBaseKey('https://x.feishu.cn/base/bascnABC?table=tbl999&view=vew2'),
         'bascnABC'
     );
+    assert.equal(
+        helpers.normalizePluginMatchKey('字段管理器 | 一键适配列宽'),
+        helpers.normalizePluginMatchKey('字段管理器|一键适配列宽')
+    );
+    assert.equal(
+        helpers.normalizePluginMatchKey('字段管理器 ｜ 一键适配列宽'),
+        helpers.normalizePluginMatchKey('字段管理器 | 一键适配列宽')
+    );
 });
 
 test('findPluginPinButton and isPluginPinButtonPinned accurately identify native sidebar pin controls', () => {
     // Row mirroring Feishu "最近使用" row: [icon] [开发工具] [★ 已收藏] [...] [📌]
-    const row = new MockElement('div', { class: 'plugin-row' });
+    const row = new MockElement('div', { class: 'plugin-row', _rect: { left: 100, width: 300, height: 44, right: 400 } });
     row.append(new MockElement('span', { class: 'plugin-title' }, '开发工具'));
 
     const starWrap = new MockElement('span', { class: 'fbe-plugin-star-wrap', 'data-fbe-ui': '1' });
     starWrap.append(new MockElement('button', { class: 'fbe-plugin-star', 'data-fbe-ui': '1' }, '★ 已收藏'));
     row.append(starWrap);
 
-    const moreBtn = new MockElement('button', { class: 'more-btn', 'aria-label': '更多', _rect: { width: 28, height: 28, right: 320 } });
+    const moreBtn = new MockElement('button', { class: 'more-btn', 'aria-label': '更多', _rect: { left: 320, width: 28, height: 28, right: 348 } });
     moreBtn.append(new MockElement('svg', { 'data-icon': 'MoreOutlined' }));
     row.append(moreBtn);
 
-    const pinBtn = new MockElement('button', { class: 'pin-btn', 'aria-label': '将插件固定至侧边栏，方便协作者快速使用', _rect: { width: 28, height: 28, right: 356 } });
+    const pinBtn = new MockElement('button', { class: 'pin-btn', 'aria-label': '将插件固定至侧边栏，方便协作者快速使用', _rect: { left: 356, width: 28, height: 28, right: 384 } });
     pinBtn.append(new MockElement('svg', { 'data-icon': 'PinOutlined' }));
     row.append(pinBtn);
 
@@ -241,12 +249,14 @@ test('findPluginPinButton and isPluginPinButtonPinned accurately identify native
     pinnedByIcon.append(new MockElement('svg', { 'data-icon': 'PinFilled' }));
     assert.equal(helpers.isPluginPinButtonPinned(pinnedByIcon), true);
 
-    // Obfuscated classes fallback: rightmost small icon button next to "..."
-    const obfRow = new MockElement('div', { class: 'r_abc' });
-    obfRow.append(new MockElement('span', {}, '开发工具'));
-    const obfMore = new MockElement('button', { class: 'btn_1', _rect: { width: 24, height: 24, right: 290 } }, '···');
+    // Obfuscated span/div SVG wrappers (not <button>) with left plugin logo ignored
+    const obfRow = new MockElement('div', { class: 'r_abc', _rect: { left: 0, width: 340, height: 44, right: 340 } });
+    const leftLogo = new MockElement('span', { class: 'logo_0', _rect: { left: 12, width: 28, height: 28, right: 40 } });
+    leftLogo.append(new MockElement('svg'));
+    obfRow.append(leftLogo, new MockElement('span', {}, '开发工具'));
+    const obfMore = new MockElement('span', { class: 'icon_1', _rect: { left: 266, width: 24, height: 24, right: 290 } }, '···');
     obfMore.append(new MockElement('svg'));
-    const obfPin = new MockElement('button', { class: 'btn_2', _rect: { width: 24, height: 24, right: 324 } });
+    const obfPin = new MockElement('span', { class: 'icon_2', _rect: { left: 300, width: 24, height: 24, right: 324 } });
     obfPin.append(new MockElement('svg'));
     obfRow.append(obfMore, obfPin);
 
