@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.5.4, removes top sticky sidebar box, and preserves hub update URLs', () => {
+test('metadata defines v0.5.5, removes top sticky sidebar box, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.5.4');
+    assert.equal(meta.version, '0.5.5');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -276,6 +276,18 @@ test('findPluginPinButton and isPluginPinButtonPinned accurately identify native
     obfRow.append(obfMore, obfPin);
 
     assert.equal(helpers.findPluginPinButton(obfRow), obfPin);
+
+    // Regression: row before hover only has Feishu MoreOutlined ("···") — MUST return null, never click "···"
+    const preHoverRow = new MockElement('div', { class: 'extension-market-grid-list-flex-container-v4-item-v4', _rect: { left: 0, width: 345, height: 52, right: 345 } });
+    preHoverRow.append(new MockElement('div', { class: 'extension-market-grid-list-flex-container-v4-item-content-title-recommend' }, '视图管理器'));
+    const preMoreBtn = new MockElement('button', { class: 'ud__button ud__button--icon', _rect: { left: 300, width: 28, height: 28, right: 328 } });
+    const preMoreSpan = new MockElement('span', { class: 'universe-icon' });
+    preMoreSpan.append(new MockElement('svg', { 'data-icon': 'MoreOutlined' }));
+    preMoreBtn.append(preMoreSpan);
+    preHoverRow.append(preMoreBtn);
+
+    assert.equal(helpers.findPluginPinButton(preHoverRow), null);
+    assert.equal(helpers.findPluginPinButton(preHoverRow, { explicitOnly: true }), null);
 });
 
 test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {

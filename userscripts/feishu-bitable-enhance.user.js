@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.5.4
+// @version      0.5.5
 // @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏夹（常用多维表插件收藏、打开新表自动固定到多维表侧边栏），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.5.4';
+        : '0.5.5';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -693,7 +693,7 @@
                 child.getAttribute?.('href') || '',
             ].join(' ')),
         ].join(' ');
-        return /(?:^|[\s_-])(more|ellipsis|three[-_]?dot|dots|menu[-_]?btn)(?:$|[\s_-])|更多/i.test(meta);
+        return /More(?:Outlined|Filled|Icon|Btn|Button)|Ellipsis|(?:^|[\s_-])(more|ellipsis|three[-_]?dot|dots|menu[-_]?btn)(?:$|[\s_-])|更多/i.test(meta);
     }
 
     function getElementMetaString(el) {
@@ -724,7 +724,7 @@
     /**
      * Locate Feishu Bitable's native "将插件固定至侧边栏" pin button inside a plugin row.
      */
-    function findPluginPinButton(row) {
+    function findPluginPinButton(row, options = {}) {
         if (!row || row.nodeType !== 1) return null;
         const isIgnored = (el) => Boolean(
             !el
@@ -732,6 +732,15 @@
             || el.hasAttribute?.('data-fbe-ui')
             || el.closest?.('[data-fbe-ui="1"], .fbe-plugin-star-wrap, .fbe-plugin-star')
         );
+
+        // Priority 0: exact Feishu PinOutlined / PinFilled icon button
+        const pinSvg = row.querySelector?.('svg[data-icon="PinOutlined"], svg[data-icon="PinFilled"], [data-icon*="Pin"]');
+        if (pinSvg && !isIgnored(pinSvg)) {
+            const btn = pinSvg.closest?.('button, [role="button"]') || pinSvg;
+            if (btn !== row && !isIgnored(btn) && !isLikelyMoreMenuButton(btn)) {
+                return btn;
+            }
+        }
 
         const explicitPinRe = /固定至侧边栏|固定到侧边栏|取消固定|已固定|固定|置顶|pushpin|unpin|\bpin\b|pin[-_]?(?:outlined|filled|btn|icon|action|active|sidebar)|sidebar[-_]?pin/i;
         const candidates = Array.from(row.querySelectorAll(
@@ -745,18 +754,18 @@
             const label = cleanText(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '');
             const meta = getElementMetaString(el);
             if (!explicitPinRe.test(`${label} ${meta}`)) continue;
-            // Prefer the interactive wrapper (button / [role="button"]) over inner svg/span
             const target = el.closest?.('button, [role="button"]') || el;
             if (target === row || isIgnored(target) || isLikelyMoreMenuButton(target)) continue;
             if (!explicitHits.includes(target)) explicitHits.push(target);
         }
         if (explicitHits.length > 0) {
-            // Keep innermost / rightmost explicit hit
             const deduped = explicitHits.filter(el => !explicitHits.some(other => other !== el && el.contains(other)));
             return deduped[deduped.length - 1];
         }
 
-        // Priority 2: structural rightmost icon-only control on the row (covers <button>, <span>, <div> wrapping <svg>)
+        if (options.explicitOnly) return null;
+
+        // Priority 2: structural rightmost icon-only control on the row (only after explicit wait; excludes MoreOutlined & hidden icons)
         const rowRect = typeof row.getBoundingClientRect === 'function' ? row.getBoundingClientRect() : null;
         const iconCandidates = Array.from(row.querySelectorAll(
             'button, [role="button"], [class*="icon"], [class*="Icon"], [class*="action"], [class*="Action"], [class*="btn"], [class*="Btn"], span, div'
@@ -767,7 +776,8 @@
             if (/^(使用|立即使用|添加|打开|安装|启用|Use|Add|Open|Install)$/i.test(txt)) return false;
             const svgs = el.querySelectorAll?.('svg');
             if (!svgs || svgs.length !== 1) return false;
-            // Reject large wrappers or the left-side plugin logo icon
+            const innerIconWrap = el.querySelector?.('.universe-icon');
+            if (innerIconWrap && innerIconWrap.style?.display === 'none') return false;
             if (typeof el.getBoundingClientRect === 'function') {
                 const rect = el.getBoundingClientRect();
                 if (rect.width <= 0 || rect.height <= 0 || rect.width > 56 || rect.height > 56) return false;
@@ -775,7 +785,6 @@
                     if (rect.left < rowRect.left + rowRect.width * 0.45) return false;
                 }
             }
-            // Prefer interactive button or direct tight wrapper around the svg
             const isButtonish = el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button';
             if (!isButtonish && el.children && el.children.length > 2) return false;
             return true;
@@ -1270,7 +1279,7 @@
                 let pinnedNow = false;
                 if (row) {
                     dispatchHoverEvents(row);
-                    await waitUntil(() => Boolean(findPluginPinButton(row)), 300, 50);
+                    await waitUntil(() => Boolean(findPluginPinButton(row, { explicitOnly: true })), 450, 50);
                     const pinBtn = findPluginPinButton(row);
                     if (pinBtn && !isPluginPinButtonPinned(pinBtn)) {
                         try {
@@ -1838,7 +1847,7 @@
         try { interactiveRow.scrollIntoView?.({ block: 'nearest' }); } catch { /* ignore */ }
         dispatchHoverEvents(interactiveRow);
         if (entry.leaf && entry.leaf !== interactiveRow) dispatchHoverEvents(entry.leaf);
-        await waitUntil(() => Boolean(findPluginPinButton(interactiveRow)), 450, 50);
+        await waitUntil(() => Boolean(findPluginPinButton(interactiveRow, { explicitOnly: true })), 600, 50);
 
         let pinBtn = findPluginPinButton(interactiveRow);
         if (pinBtn) {
@@ -1894,7 +1903,7 @@
             if (retryEntry) {
                 const retryRow = unwrapPluginInteractiveRow(retryEntry.card);
                 dispatchHoverEvents(retryRow);
-                await waitUntil(() => Boolean(findPluginPinButton(retryRow)), 450, 50);
+                await waitUntil(() => Boolean(findPluginPinButton(retryRow, { explicitOnly: true })), 600, 50);
                 pinBtn = findPluginPinButton(retryRow);
                 if (pinBtn) {
                     if (isPluginPinButtonPinned(pinBtn)) return 'already-pinned';
