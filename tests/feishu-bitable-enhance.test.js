@@ -143,15 +143,16 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.5.5, removes top sticky sidebar box, and preserves hub update URLs', () => {
+test('metadata defines v0.5.6, removes top sticky sidebar box, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.5.5');
+    assert.equal(meta.version, '0.5.6');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
     assert.doesNotMatch(source, /\bobserver\.unobserve\b/);
+    assert.doesNotMatch(source, /\bview\s*:\s*window\b/, 'Never pass sandboxed GM window as MouseEvent view');
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'dangerConfirm'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'columnAutoFit'), false);
     assert.deepEqual(helpers.FEATURE_LIST.map(f => f.key), [

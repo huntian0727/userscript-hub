@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.5.5
+// @version      0.5.6
 // @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏夹（常用多维表插件收藏、打开新表自动固定到多维表侧边栏），以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.5.5';
+        : '0.5.6';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -1637,10 +1637,24 @@
 
     function dispatchHoverEvents(el) {
         if (!el) return;
+        const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+        const clientX = rect ? Math.round(rect.left + Math.min(20, rect.width / 2)) : 0;
+        const clientY = rect ? Math.round(rect.top + rect.height / 2) : 0;
         for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter']) {
+            const init = {
+                bubbles: type.endsWith('over'),
+                cancelable: true,
+                clientX,
+                clientY,
+            };
             try {
-                el.dispatchEvent(new MouseEvent(type, { bubbles: type.endsWith('over'), cancelable: true, view: window }));
-            } catch { /* ignore */ }
+                const Ctor = type.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+                el.dispatchEvent(new Ctor(type, init));
+            } catch {
+                try {
+                    el.dispatchEvent(new Event(type, { bubbles: type.endsWith('over'), cancelable: true }));
+                } catch { /* ignore */ }
+            }
         }
     }
 
