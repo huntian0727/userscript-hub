@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.7.0 pinned-recent plugin favorites and preserves hub update URLs', () => {
+test('metadata defines v0.8.0 hover preview, recent people and filter snapshots, and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.7.0');
+    assert.equal(meta.version, '0.8.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -161,8 +161,19 @@ test('metadata defines v0.7.0 pinned-recent plugin favorites and preserves hub u
         'viewGuard',
         'fieldConfigOnlyVisible',
         'pluginFavorites',
+        'filterSnapshots',
+        'textHoverPreview',
+        'recentPeopleFirst',
     ]);
     assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'plugins']);
+    assert.equal(helpers.DEFAULT_SETTINGS.textHoverPreview, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.recentPeopleFirst, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.filterSnapshots, true);
+    assert.match(source, /fbe-text-hover-tooltip/);
+    assert.match(source, /fbe-recent-people-block/);
+    assert.match(source, /fbe-filter-card/);
+    assert.match(source, /SetFilterInfo/);
+    assert.match(source, /getInternalBitableSnapshot/);
     for (const item of helpers.FEATURE_LIST) {
         assert.ok(helpers.FEATURE_CATEGORIES.some(c => c.key === item.category), `${item.key} should belong to a tab`);
     }
@@ -262,6 +273,49 @@ test('movePluginFavorite and mergePluginFavorites reorder and deduplicate while 
         { id: '数据表管理器', name: '数据表管理器' },
         { id: '字段管理器 | 一键适配列宽', name: '字段管理器 | 一键适配列宽', iconUrl: 'https://cdn.example.com/field.png' },
     ]);
+});
+
+test('hover preview, recent people and filter snapshot helpers are deterministic', () => {
+    assert.equal(helpers.shouldShowHoverPreview('1', 180), false);
+    assert.equal(helpers.shouldShowHoverPreview('这是一段非常长的文本内容需要被悬停预览显示出来', 120), true);
+    assert.equal(helpers.shouldShowHoverPreview('第一行\n第二行', 200), true);
+    assert.ok(helpers.estimatePreviewTextWidth('中文') > helpers.estimatePreviewTextWidth('ab'));
+
+    let usage = {};
+    usage = helpers.recordPersonUsage(usage, { name: '张茂林', avatar: 'https://cdn.example.com/a.png' }, 100);
+    usage = helpers.recordPersonUsage(usage, { name: '刘亮' }, 200);
+    usage = helpers.recordPersonUsage(usage, { name: '张茂林' }, 300);
+    usage = helpers.recordPersonUsage(usage, { name: '张茂林', avatar: 'javascript:alert(1)' }, 400);
+    assert.equal(usage['张茂林'].count, 3);
+    assert.equal(usage['张茂林'].avatar, 'https://cdn.example.com/a.png');
+    assert.deepEqual(helpers.getTopRecentPeople(usage, 2).map(p => p.name), ['张茂林', '刘亮']);
+
+    const rawFilter = {
+        conjunction: 'or',
+        conditions: [
+            { conditionId: 'con1', fieldId: 'fld1', fieldType: 1, operator: 'contains', value: ['无有效数字'] },
+            { conditionId: 'con2', fieldId: 'fld2', fieldType: 3, operator: 'is', value: ['进行中'] },
+            { fieldId: '', operator: 'is', value: ['ignored'] },
+        ],
+    };
+    const sanitized = helpers.sanitizeFilterInfoSnapshot(rawFilter);
+    assert.equal(sanitized.conjunction, 'or');
+    assert.equal(sanitized.conditions.length, 2);
+    assert.equal(Object.prototype.hasOwnProperty.call(sanitized.conditions[0], 'conditionId'), false);
+    assert.equal(
+        helpers.summarizeFilterSnapshot(sanitized.conditions, { fld1: '文本 17', fld2: '状态' }),
+        '文本 17 包含 无有效数字 · 状态 等于 进行中'
+    );
+
+    const normalizedSnapshots = helpers.normalizeFilterSnapshots([
+        { id: 'a', name: '我的筛选', createdAt: 123, filterInfo: rawFilter },
+        { id: 'b', name: '空筛选', filterInfo: { conjunction: 'and', conditions: [] } },
+        { id: 'a', name: '重复 ID', filterInfo: rawFilter },
+    ]);
+    assert.equal(normalizedSnapshots.length, 2);
+    assert.equal(normalizedSnapshots[0].id, 'a');
+    assert.equal(normalizedSnapshots[1].id, 'a_2');
+    assert.equal(normalizedSnapshots[0].filterInfo.conditions[0].conditionId, undefined);
 });
 
 test('isFieldRowVisible classifies checkbox, switch, Universe Design data-icon, eye icon and labels', () => {

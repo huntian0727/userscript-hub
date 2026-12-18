@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.7.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏（收藏的插件置顶显示在插件面板「最近使用」最上方，仅本地生效、不改动共享侧边栏），以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.8.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（仅在点击「保存」时弹窗提醒确认）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、个人筛选快照，以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,11 +26,13 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.7.0';
+        : '0.8.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
     const PLUGIN_FAVORITES_KEY = 'fbe_plugin_favorites_v1';
+    const FILTER_SNAPSHOTS_KEY = 'fbe_filter_snapshots_v1';
+    const PEOPLE_USAGE_KEY = 'fbe_recent_people_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const STYLE_ID = 'fbe-enhance-style';
@@ -40,6 +42,9 @@
         viewGuard: true,
         fieldConfigOnlyVisible: true,
         pluginFavorites: true,
+        textHoverPreview: true,
+        recentPeopleFirst: true,
+        filterSnapshots: true,
     });
 
     const FEATURE_LIST = [
@@ -66,6 +71,24 @@
             label: '插件收藏置顶',
             hint: '收藏的插件置顶显示在插件面板「最近使用」最上方，不改共享侧边栏',
             category: 'plugins',
+        },
+        {
+            key: 'filterSnapshots',
+            label: '个人筛选快照',
+            hint: '把常用筛选条件保存在本地，一键套用且不会自动保存公共视图',
+            category: 'view',
+        },
+        {
+            key: 'textHoverPreview',
+            label: '长文本悬停预览',
+            hint: '鼠标悬停在被截断的文字上时，浮窗显示完整内容',
+            category: 'view',
+        },
+        {
+            key: 'recentPeopleFirst',
+            label: '人员常用置顶',
+            hint: '人员选择下拉中，常选的人自动置顶显示在最上方',
+            category: 'field',
         },
     ];
 
@@ -735,6 +758,186 @@
         return parts.filter(Boolean).join(' ');
     }
 
+    // -------------------------------------------------------------------------
+    // Hover preview, recent people and filter snapshot helpers (pure, unit-tested)
+    // -------------------------------------------------------------------------
+
+    function estimatePreviewTextWidth(text) {
+        let width = 0;
+        for (const ch of String(text ?? '')) {
+            const code = ch.codePointAt(0);
+            if (ch === '\t') width += 28;
+            else if (ch === ' ') width += 4.5;
+            else if (
+                (code >= 0x1100 && code <= 0x115f)
+                || (code >= 0x2e80 && code <= 0xa4cf)
+                || (code >= 0xac00 && code <= 0xd7a3)
+                || (code >= 0xf900 && code <= 0xfaff)
+                || (code >= 0xfe30 && code <= 0xfe6f)
+                || (code >= 0xff00 && code <= 0xff60)
+                || (code >= 0xffe0 && code <= 0xffe6)
+            ) width += 14;
+            else if (/[A-Z0-9]/.test(ch)) width += 8.4;
+            else if (/[ilI.,:;!'|]/.test(ch)) width += 4;
+            else width += 7.2;
+        }
+        return width;
+    }
+
+    function shouldShowHoverPreview(text, cellWidth) {
+        const raw = String(text ?? '');
+        if (!raw.trim()) return false;
+        if (raw.includes('\n')) return true;
+        const cleaned = cleanText(raw);
+        if (!cleaned) return false;
+        if (cleaned.length > 80) return true;
+        const available = Math.max(40, (Number(cellWidth) || 180) - 18);
+        return estimatePreviewTextWidth(cleaned) > available;
+    }
+
+    function normalizePeopleUsage(raw) {
+        const result = {};
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+        for (const [rawKey, rawValue] of Object.entries(raw)) {
+            const value = rawValue && typeof rawValue === 'object' ? rawValue : {};
+            const name = cleanText(value.name ?? rawKey).slice(0, 80);
+            if (!name) continue;
+            const key = normalizePluginMatchKey(name);
+            if (!key) continue;
+            const count = Math.max(0, Math.min(9999, Number(value.count) || 0));
+            const lastUsed = Number.isFinite(Number(value.lastUsed)) ? Number(value.lastUsed) : 0;
+            const avatar = cleanText(value.avatar ?? '');
+            const existing = result[key];
+            if (existing) {
+                existing.count = Math.min(9999, existing.count + count);
+                if (lastUsed > existing.lastUsed) existing.lastUsed = lastUsed;
+                if (avatar && !existing.avatar) existing.avatar = avatar;
+            } else {
+                result[key] = {
+                    name,
+                    avatar: /^https?:\/\//i.test(avatar) ? avatar.slice(0, 500) : '',
+                    count,
+                    lastUsed,
+                };
+            }
+        }
+        return result;
+    }
+
+    function recordPersonUsage(raw, person, now = Date.now()) {
+        const usage = normalizePeopleUsage(raw);
+        const name = cleanText(person?.name).slice(0, 80);
+        if (!name) return usage;
+        const key = normalizePluginMatchKey(name);
+        const existing = usage[key];
+        const avatarRaw = cleanText(person?.avatar ?? '');
+        const avatar = /^https?:\/\//i.test(avatarRaw) ? avatarRaw.slice(0, 500) : '';
+        if (existing) {
+            existing.name = name;
+            existing.count = Math.min(9999, existing.count + 1);
+            existing.lastUsed = now;
+            if (avatar) existing.avatar = avatar;
+        } else {
+            usage[key] = { name, avatar, count: 1, lastUsed: now };
+        }
+        const entries = Object.entries(usage);
+        if (entries.length > 200) {
+            entries.sort((a, b) => (b[1].count - a[1].count) || (b[1].lastUsed - a[1].lastUsed));
+            return Object.fromEntries(entries.slice(0, 200));
+        }
+        return usage;
+    }
+
+    function getTopRecentPeople(raw, limit = 5) {
+        const usage = normalizePeopleUsage(raw);
+        return Object.values(usage)
+            .filter(item => item.name && item.count > 0)
+            .sort((a, b) => (b.count - a.count) || (b.lastUsed - a.lastUsed) || a.name.localeCompare(b.name))
+            .slice(0, Math.max(0, Number(limit) || 5));
+    }
+
+    const FILTER_OPERATOR_LABELS = Object.freeze({
+        is: '等于',
+        isNot: '不等于',
+        contains: '包含',
+        doesNotContain: '不包含',
+        isEmpty: '为空',
+        isNotEmpty: '不为空',
+        isGreater: '大于',
+        isGreaterEqual: '大于等于',
+        isLess: '小于',
+        isLessEqual: '小于等于',
+        intersects: '包含任一',
+        doesNotIntersect: '不包含任一',
+    });
+
+    function sanitizeFilterInfoSnapshot(filterInfo) {
+        if (!filterInfo || typeof filterInfo !== 'object') {
+            return { conjunction: 'and', conditions: [] };
+        }
+        const conditions = [];
+        for (const cond of Array.isArray(filterInfo.conditions) ? filterInfo.conditions : []) {
+            if (!cond || typeof cond !== 'object' || !cond.fieldId) continue;
+            let copy;
+            try { copy = JSON.parse(JSON.stringify(cond)); } catch { continue; }
+            delete copy.conditionId;
+            conditions.push(copy);
+        }
+        return {
+            conjunction: filterInfo.conjunction === 'or' ? 'or' : 'and',
+            conditions,
+        };
+    }
+
+    function summarizeFilterSnapshot(conditions, fieldNameById = {}) {
+        const parts = [];
+        for (const cond of Array.isArray(conditions) ? conditions : []) {
+            if (!cond || typeof cond !== 'object') continue;
+            const fieldName = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '');
+            const opLabel = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
+            let valueText = '';
+            const rawValue = cond.value;
+            if (Array.isArray(rawValue)) {
+                valueText = rawValue.map(v => {
+                    if (v == null) return '';
+                    if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.value ?? JSON.stringify(v));
+                    return cleanText(v);
+                }).filter(Boolean).join(',');
+            } else if (rawValue && typeof rawValue === 'object') {
+                valueText = cleanText(rawValue.text ?? rawValue.name ?? rawValue.value ?? '');
+            } else if (rawValue != null) {
+                valueText = cleanText(rawValue);
+            }
+            const piece = [fieldName, opLabel, valueText].filter(Boolean).join(' ');
+            if (piece) parts.push(piece);
+        }
+        const summary = parts.join(' · ');
+        if (!summary) return '筛选快照';
+        return summary.length > 60 ? `${summary.slice(0, 57)}…` : summary;
+    }
+
+    function normalizeFilterSnapshots(raw) {
+        const result = [];
+        const seenIds = new Set();
+        for (const item of Array.isArray(raw) ? raw : []) {
+            if (!item || typeof item !== 'object') continue;
+            const filterInfo = sanitizeFilterInfoSnapshot(item.filterInfo);
+            if (filterInfo.conditions.length === 0) continue;
+            let id = cleanText(item.id || '') || `fs_${result.length + 1}`;
+            while (seenIds.has(id)) id = `${id}_${result.length + 1}`;
+            seenIds.add(id);
+            const name = cleanText(item.name || '').slice(0, 80) || summarizeFilterSnapshot(filterInfo.conditions);
+            result.push({
+                id: id.slice(0, 120),
+                name,
+                createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : 0,
+                filterInfo,
+            });
+            if (result.length >= 30) break;
+        }
+        return result;
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -756,6 +959,15 @@
             normalizePluginMatchKey,
             deriveBitableContextKey,
             deriveBitableBaseKey,
+            estimatePreviewTextWidth,
+            shouldShowHoverPreview,
+            normalizePeopleUsage,
+            recordPersonUsage,
+            getTopRecentPeople,
+            sanitizeFilterInfoSnapshot,
+            summarizeFilterSnapshot,
+            normalizeFilterSnapshots,
+            FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
             FEATURE_CATEGORIES,
@@ -1915,6 +2127,560 @@
     }
 
     // =========================================================================
+    // Internal Bitable state access (React fiber -> active table/view store)
+    // Used for accurate canvas hover previews and local filter snapshots.
+    // =========================================================================
+
+    let cachedInternalFaster = null;
+
+    function getInternalBitableFaster() {
+        if (cachedInternalFaster && cachedInternalFaster.activeModuleStore?.activeView) {
+            return cachedInternalFaster;
+        }
+        const canvas = document.querySelector('.faster-view canvas, canvas[faster="1"], #bitable-container canvas');
+        if (!canvas) return null;
+        let fiber = null;
+        const host = canvas.parentElement;
+        if (host) {
+            const fk = Object.keys(host).find(k => k.startsWith('__reactFiber'));
+            if (fk) fiber = host[fk];
+        }
+        if (!fiber) {
+            const ck = Object.keys(canvas).find(k => k.startsWith('__reactFiber'));
+            if (ck) fiber = canvas[ck];
+        }
+        if (!fiber) return null;
+        while (fiber.return) fiber = fiber.return;
+        const stack = [fiber];
+        const seen = new Set();
+        let guard = 0;
+        while (stack.length && guard < 6000) {
+            guard += 1;
+            const f = stack.pop();
+            if (!f || seen.has(f)) continue;
+            seen.add(f);
+            const sn = f.stateNode;
+            if (sn && typeof sn === 'object' && sn.activeModuleStore?.activeView && typeof sn.getActiveTableAndView === 'function') {
+                cachedInternalFaster = sn;
+                return sn;
+            }
+            if (f.sibling) stack.push(f.sibling);
+            if (f.child) stack.push(f.child);
+        }
+        return null;
+    }
+
+    function getInternalBitableSnapshot() {
+        const faster = getInternalBitableFaster();
+        if (!faster) return null;
+        try {
+            const ams = faster.activeModuleStore;
+            if (!ams?.activeTable || !ams?.activeView) return null;
+            const renderer = ams.renderer;
+            const widget = renderer?.getActiveWidget?.();
+            const grid = widget && widget.source && typeof widget.getCellRect === 'function' ? widget : null;
+            return {
+                faster,
+                ams,
+                activeTable: ams.activeTable,
+                activeView: ams.activeView,
+                property: ams.activeView.property || {},
+                fields: ams.activeTableFields || {},
+                commandManager: renderer?.commandManager || null,
+                grid,
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    function getFieldNameMap(fields) {
+        const map = {};
+        if (!fields || typeof fields !== 'object') return map;
+        for (const [id, field] of Object.entries(fields)) {
+            if (field && typeof field === 'object') map[id] = cleanText(field.name || field._name || id);
+        }
+        return map;
+    }
+
+    function extractDisplayTextFromRawValue(value) {
+        if (value == null) return '';
+        if (typeof value === 'string') return value;
+        if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+        if (Array.isArray(value)) {
+            return value.map(item => {
+                if (item == null) return '';
+                if (typeof item === 'string' || typeof item === 'number') return String(item);
+                if (typeof item === 'object') {
+                    if (typeof item.text === 'string') return item.text;
+                    if (typeof item.name === 'string') return item.name;
+                    if (typeof item.en_name === 'string') return item.en_name;
+                    if (typeof item.link === 'string') return item.text || item.link;
+                }
+                return '';
+            }).filter(Boolean).join('');
+        }
+        if (typeof value === 'object') {
+            for (const key of ['text', 'name', 'value', 'link']) {
+                if (typeof value[key] === 'string' || typeof value[key] === 'number') return String(value[key]);
+            }
+        }
+        return '';
+    }
+
+    // =========================================================================
+    // Feature: 长文本悬停预览
+    // =========================================================================
+
+    const HOVER_TOOLTIP_ID = 'fbe-text-hover-tooltip';
+    let hoverPreviewTimer = 0;
+    let hoverPreviewPending = null;
+    let hoverPreviewCurrentKey = '';
+
+    function ensureHoverPreviewTooltip() {
+        let tip = document.getElementById(HOVER_TOOLTIP_ID);
+        if (tip) return tip;
+        tip = document.createElement('div');
+        tip.id = HOVER_TOOLTIP_ID;
+        tip.setAttribute('data-fbe-ui', '1');
+        tip.setAttribute('role', 'tooltip');
+        document.body.append(tip);
+        return tip;
+    }
+
+    function hideTextHoverPreview() {
+        if (hoverPreviewTimer) {
+            clearTimeout(hoverPreviewTimer);
+            hoverPreviewTimer = 0;
+        }
+        hoverPreviewPending = null;
+        hoverPreviewCurrentKey = '';
+        const tip = document.getElementById(HOVER_TOOLTIP_ID);
+        if (tip) tip.classList.remove('is-visible');
+    }
+
+    function positionHoverPreview(tip, clientX, clientY) {
+        const margin = 12;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        const rect = tip.getBoundingClientRect();
+        let left = clientX + 14;
+        let top = clientY + 18;
+        if (left + rect.width > vw - margin) left = Math.max(margin, clientX - rect.width - 14);
+        if (top + rect.height > vh - margin) top = Math.max(margin, clientY - rect.height - 14);
+        tip.style.left = `${Math.round(left)}px`;
+        tip.style.top = `${Math.round(top)}px`;
+    }
+
+    function showTextHoverPreview(text, clientX, clientY, key) {
+        if (!settings.textHoverPreview) return;
+        const value = String(text ?? '');
+        if (!value.trim()) return;
+        const tip = ensureHoverPreviewTooltip();
+        tip.textContent = value;
+        tip.classList.add('is-visible');
+        hoverPreviewCurrentKey = key || '';
+        positionHoverPreview(tip, clientX, clientY);
+    }
+
+    function getCanvasHoverCellPreview(canvas, clientX, clientY) {
+        const snap = getInternalBitableSnapshot();
+        if (!snap?.grid) return null;
+        const grid = snap.grid;
+        const src = grid.source;
+        if (!src) return null;
+        try {
+            if (src.isGrouped || src.isHierarchyValid?.()) return null;
+        } catch { /* ignore */ }
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
+        if (y < headerHeight || x < 0 || y > rect.height) return null;
+        const rowHeight = Number(src.getRealRowHeight?.(0) || 32);
+        const row = Math.floor((y - headerHeight) / rowHeight);
+        if (row < 0) return null;
+        const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
+        if (row >= visibleRecords.length) return null;
+        const recordId = visibleRecords[row] || src.getRecordIdByIndex?.(row);
+        if (!recordId) return null;
+
+        const visibleFields = snap.activeView.getVisibleFields?.() || [];
+        if (!visibleFields.length) return null;
+        const rowHeaderWidth = Number(grid.rowHeaderWidth || grid.getRowHeaderWidth?.() || 0);
+        const frozenCount = Math.max(0, Number(
+            src.visibleFrozenCount
+            ?? snap.activeView.getVisibleFrozenColumnCount?.()
+            ?? 0
+        ));
+        let frozenWidth = 0;
+        for (let i = 0; i < frozenCount && i < visibleFields.length; i += 1) {
+            frozenWidth += Number(snap.activeView.getColumnWidth?.(visibleFields[i]) || 0);
+        }
+        const frozenRight = rowHeaderWidth + frozenWidth;
+
+        let matchedCol = -1;
+        let matchedRect = null;
+        for (let col = 0; col < visibleFields.length; col += 1) {
+            let cellRect;
+            try { cellRect = grid.getCellRect({ row, col }); } catch { continue; }
+            if (!cellRect || !Number.isFinite(cellRect.x)) continue;
+            let left = cellRect.x;
+            let right = cellRect.x + cellRect.width;
+            if (col < frozenCount) {
+                right = Math.min(right, frozenRight);
+            } else {
+                if (right <= frozenRight) continue;
+                left = Math.max(left, frozenRight);
+            }
+            if (right <= left) continue;
+            if (x >= left && x < right) {
+                matchedCol = col;
+                matchedRect = { width: cellRect.width };
+                break;
+            }
+        }
+        if (matchedCol < 0 || !matchedRect) return null;
+        const fieldId = visibleFields[matchedCol];
+        const field = snap.fields[fieldId];
+        const record = snap.activeTable.records?.[recordId];
+        const raw = record?.[fieldId];
+        if (!raw) return null;
+        const val = raw.value ?? raw;
+        if (val == null) return null;
+        let text = '';
+        try {
+            if (field && typeof field.cellValueToString === 'function') {
+                text = field.cellValueToString(val);
+            }
+        } catch { /* fallback below */ }
+        if (!text || text === 'null') {
+            text = extractDisplayTextFromRawValue(val);
+        }
+        text = String(text ?? '');
+        if (!text || text === 'null' || text === '[object Object]') return null;
+        if (!shouldShowHoverPreview(text, matchedRect.width)) return null;
+        return {
+            text,
+            key: `canvas:${recordId}:${fieldId}:${Math.round(x / 4)}:${row}`,
+        };
+    }
+
+    function findTruncatedDomPreviewElement(target) {
+        if (!target || target.nodeType !== 1) return null;
+        if (isFbeUiElement(target)) return null;
+        if (!target.closest?.('#bitable-container, .bitable-drawer-card, [class*="drawer"], [class*="Drawer"]')) return null;
+        if (target.closest?.('input, textarea, select, canvas, [contenteditable="true"]')) return null;
+        let cur = target;
+        for (let depth = 0; cur && depth < 5; depth += 1, cur = cur.parentElement) {
+            if (isFbeUiElement(cur)) return null;
+            if (cur.matches?.('button, [role="button"]')) return null;
+            const text = cleanText(cur.textContent || '');
+            if (text.length < 6) continue;
+            if (Array.from(cur.children || []).some(child => cleanText(child.textContent) === text)) continue;
+            let truncated = false;
+            try {
+                if (cur.scrollWidth > cur.clientWidth + 2 && cur.clientWidth > 0) truncated = true;
+                if (cur.scrollHeight > cur.clientHeight + 2 && cur.clientHeight > 0 && cur.children.length === 0) truncated = true;
+                const style = getComputedStyle(cur);
+                if (style.textOverflow === 'ellipsis' && style.overflow !== 'visible' && cur.clientWidth > 0) {
+                    if (cur.scrollWidth > cur.clientWidth + 1) truncated = true;
+                }
+            } catch { /* ignore */ }
+            if (truncated && cur.textContent) {
+                return {
+                    text: cur.textContent,
+                    width: cur.clientWidth || cur.getBoundingClientRect().width || 180,
+                    key: `dom:${text.slice(0, 40)}:${cur.clientWidth}`,
+                };
+            }
+        }
+        return null;
+    }
+
+    function scheduleHoverPreview(event) {
+        if (!settings.textHoverPreview) return;
+        const target = event.target;
+        if (!target || target.nodeType !== 1) {
+            hideTextHoverPreview();
+            return;
+        }
+        if (isFbeUiElement(target)) {
+            hideTextHoverPreview();
+            return;
+        }
+        const canvas = target.matches?.('canvas') ? target : target.closest?.('.faster-view canvas, #bitable-container canvas');
+        if (!canvas) {
+            // Non-canvas DOM truncation preview (record drawer / cards etc.)
+            const domPreview = findTruncatedDomPreviewElement(target);
+            if (!domPreview) {
+                if (hoverPreviewCurrentKey) hideTextHoverPreview();
+                return;
+            }
+            hoverPreviewPending = { kind: 'dom', clientX: event.clientX, clientY: event.clientY, domPreview };
+        } else {
+            hoverPreviewPending = { kind: 'canvas', clientX: event.clientX, clientY: event.clientY, canvas };
+        }
+        if (hoverPreviewTimer) clearTimeout(hoverPreviewTimer);
+        const pendingRef = hoverPreviewPending;
+        hoverPreviewTimer = setTimeout(() => {
+            hoverPreviewTimer = 0;
+            if (!settings.textHoverPreview || hoverPreviewPending !== pendingRef) return;
+            const pending = pendingRef;
+            if (pending.kind === 'dom') {
+                const preview = pending.domPreview;
+                if (!preview) return;
+                if (!shouldShowHoverPreview(preview.text, preview.width) && cleanText(preview.text).length < 6) return;
+                showTextHoverPreview(preview.text, pending.clientX, pending.clientY, preview.key);
+                return;
+            }
+            const preview = getCanvasHoverCellPreview(pending.canvas, pending.clientX, pending.clientY);
+            if (!preview) {
+                hideTextHoverPreview();
+                return;
+            }
+            showTextHoverPreview(preview.text, pending.clientX, pending.clientY, preview.key);
+        }, 260);
+    }
+
+    // =========================================================================
+    // Feature: 人员常用置顶
+    // =========================================================================
+
+    let peopleUsage = normalizePeopleUsage(readStorage(PEOPLE_USAGE_KEY, {}));
+    let peopleScanScheduled = false;
+    let suppressPersonClickRecord = false;
+
+    function savePeopleUsage(nextUsage) {
+        peopleUsage = normalizePeopleUsage(nextUsage);
+        writeStorage(PEOPLE_USAGE_KEY, peopleUsage);
+        schedulePeopleScan();
+    }
+
+    function getPersonOptionInfo(row) {
+        if (!row || row.nodeType !== 1) return null;
+        const item = row.matches?.('.larkw-option-item') ? row : row.querySelector?.('.larkw-option-item');
+        const nameEl = row.querySelector?.('.larkw-option-item__title__content')
+            || row.querySelector?.('[class*="option-item__title"]');
+        const name = cleanText(nameEl?.textContent || '');
+        if (!name) return null;
+        const img = row.querySelector?.('.ud__avatar__image, .larkw-option-item__avatar img, img[src]');
+        const avatar = img?.getAttribute?.('src') || img?.src || '';
+        const dept = cleanText(row.querySelector?.('.larkw-option-item__description')?.textContent || '');
+        return { name, avatar, dept, item: item || row, row };
+    }
+
+    function findRenderedPersonOptionByName(name, contentRoot = null) {
+        const target = normalizePluginMatchKey(name);
+        if (!target) return null;
+        const scope = contentRoot || document;
+        for (const row of scope.querySelectorAll?.('.larkw-data-panel__option-item-container') || []) {
+            if (isFbeUiElement(row)) continue;
+            const info = getPersonOptionInfo(row);
+            if (info && normalizePluginMatchKey(info.name) === target) return info;
+        }
+        return null;
+    }
+
+    async function selectRecentPerson(name, contentRoot) {
+        const targetName = cleanText(name);
+        if (!targetName) return false;
+        const content = contentRoot && contentRoot.isConnected
+            ? contentRoot
+            : document.querySelector('.b-select-dropdown-content');
+        if (!content) return false;
+
+        let option = findRenderedPersonOptionByName(targetName, content);
+        let searchInput = null;
+        if (!option) {
+            searchInput = content.querySelector('.b-select-search, input[placeholder*="Search" i], input[placeholder*="搜索"]');
+            if (searchInput) {
+                setNativeInputValue(searchInput, targetName, false);
+                await waitUntil(() => Boolean(findRenderedPersonOptionByName(targetName, content)), 1200, 100);
+                option = findRenderedPersonOptionByName(targetName, content);
+            }
+        }
+        if (!option) {
+            if (searchInput && searchInput.isConnected) setNativeInputValue(searchInput, '', false);
+            return false;
+        }
+        suppressPersonClickRecord = true;
+        try {
+            option.item.click();
+        } catch {
+            return false;
+        } finally {
+            setTimeout(() => { suppressPersonClickRecord = false; }, 150);
+        }
+        savePeopleUsage(recordPersonUsage(peopleUsage, { name: option.name, avatar: option.avatar }));
+        if (searchInput && searchInput.isConnected) {
+            setTimeout(() => {
+                if (searchInput.isConnected) setNativeInputValue(searchInput, '', false);
+            }, 120);
+        }
+        return true;
+    }
+
+    function renderRecentPeopleBlock(contentRoot) {
+        if (!contentRoot || !settings.recentPeopleFirst) return;
+        const topPeople = getTopRecentPeople(peopleUsage, 5);
+        let block = contentRoot.querySelector(':scope > .fbe-recent-people-block');
+        if (topPeople.length === 0) {
+            block?.remove();
+            return;
+        }
+        const signature = JSON.stringify(topPeople.map(p => [p.name, p.avatar || '', p.count]));
+        if (!block) {
+            block = document.createElement('div');
+            block.className = 'fbe-recent-people-block';
+            block.setAttribute('data-fbe-ui', '1');
+            const anchor = contentRoot.querySelector('.ud-user-panel-container');
+            if (anchor && anchor.parentElement === contentRoot) {
+                contentRoot.insertBefore(block, anchor);
+            } else {
+                contentRoot.append(block);
+            }
+        }
+        if (block.dataset.signature === signature) return;
+        block.dataset.signature = signature;
+        block.innerHTML = '';
+
+        const header = document.createElement('div');
+        header.className = 'fbe-recent-people-header';
+        header.textContent = '常用人员';
+        block.append(header);
+
+        for (const person of topPeople) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'fbe-recent-person-row';
+            row.dataset.personName = person.name;
+            row.title = `选择 ${person.name}`;
+            const avatarWrap = document.createElement('span');
+            avatarWrap.className = 'fbe-recent-person-avatar';
+            if (person.avatar && /^https?:\/\//i.test(person.avatar)) {
+                const img = document.createElement('img');
+                img.src = person.avatar;
+                img.alt = person.name;
+                img.draggable = false;
+                img.addEventListener('error', () => {
+                    img.replaceWith(createPersonMonoAvatar(person.name));
+                }, { once: true });
+                avatarWrap.append(img);
+            } else {
+                avatarWrap.append(createPersonMonoAvatar(person.name));
+            }
+            const nameEl = document.createElement('span');
+            nameEl.className = 'fbe-recent-person-name';
+            nameEl.textContent = person.name;
+            const badge = document.createElement('span');
+            badge.className = 'fbe-recent-person-badge';
+            badge.textContent = '常用';
+            row.append(avatarWrap, nameEl, badge);
+            row.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                selectRecentPerson(person.name, contentRoot);
+            });
+            block.append(row);
+        }
+    }
+
+    function createPersonMonoAvatar(name) {
+        const mono = document.createElement('span');
+        mono.className = 'fbe-recent-person-mono';
+        mono.textContent = getPluginMonogram(name);
+        mono.style.backgroundColor = getPluginMonoColor(name);
+        return mono;
+    }
+
+    function scanAndInjectRecentPeople() {
+        if (!settings.recentPeopleFirst || !document.body) return;
+        const contents = Array.from(document.querySelectorAll('.b-select-dropdown-content')).filter(isElementVisible);
+        if (contents.length === 0) return;
+        for (const content of contents) {
+            if (isFbeUiElement(content)) continue;
+            if (!content.querySelector('.ud-user-panel-container')) continue;
+            renderRecentPeopleBlock(content);
+        }
+    }
+
+    function schedulePeopleScan() {
+        if (!settings.recentPeopleFirst || peopleScanScheduled) return;
+        peopleScanScheduled = true;
+        requestAnimationFrame(() => {
+            peopleScanScheduled = false;
+            scanAndInjectRecentPeople();
+        });
+    }
+
+    // =========================================================================
+    // Feature: 个人筛选快照
+    // =========================================================================
+
+    let filterSnapshots = normalizeFilterSnapshots(readStorage(FILTER_SNAPSHOTS_KEY, []));
+    let filterSnapshotUIHandles = null;
+
+    function saveFilterSnapshots(nextList) {
+        filterSnapshots = normalizeFilterSnapshots(nextList);
+        writeStorage(FILTER_SNAPSHOTS_KEY, filterSnapshots);
+        filterSnapshotUIHandles?.render?.();
+    }
+
+    function captureCurrentFilterSnapshot() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return { ok: false, message: '未检测到当前多维表格视图，请刷新页面后重试' };
+        const filterInfo = sanitizeFilterInfoSnapshot(snap.activeView.property?.filterInfo);
+        if (filterInfo.conditions.length === 0) {
+            return { ok: false, message: '当前视图没有筛选条件，请先在「筛选」面板中设置条件再保存' };
+        }
+        const fieldNames = getFieldNameMap(snap.fields);
+        let name = summarizeFilterSnapshot(filterInfo.conditions, fieldNames);
+        const existingNames = new Set(filterSnapshots.map(item => item.name));
+        if (existingNames.has(name)) {
+            let idx = 2;
+            while (existingNames.has(`${name} (${idx})`)) idx += 1;
+            name = `${name} (${idx})`;
+        }
+        const snapshot = {
+            id: `fs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            createdAt: Date.now(),
+            filterInfo,
+        };
+        saveFilterSnapshots([snapshot, ...filterSnapshots]);
+        return { ok: true, snapshot, message: `已保存筛选快照「${name}」` };
+    }
+
+    function applyFilterSnapshotById(snapshotId) {
+        const snapshot = filterSnapshots.find(item => item.id === snapshotId);
+        if (!snapshot) return { ok: false, message: '筛选快照不存在' };
+        const snap = getInternalBitableSnapshot();
+        if (!snap?.commandManager) return { ok: false, message: '未检测到当前视图状态，请刷新页面后重试' };
+        const tableId = snap.ams.activeTableId || snap.activeTable?.id;
+        const viewId = snap.ams.activeViewId || snap.activeView?.id;
+        if (!tableId || !viewId) return { ok: false, message: '无法获取当前数据表或视图 ID' };
+        const filterInfo = sanitizeFilterInfoSnapshot(snapshot.filterInfo);
+        try {
+            const result = snap.commandManager.execute({
+                cmd: 'SetFilterInfo',
+                tableId,
+                viewId,
+                filterInfo,
+            });
+            if (result && (result.failInfo || result.result === 1)) {
+                return { ok: false, message: '套用失败：当前视图可能不包含该快照所需的字段' };
+            }
+        } catch (error) {
+            return { ok: false, message: `套用失败：${error?.message || error}` };
+        }
+        return {
+            ok: true,
+            message: `已套用筛选快照「${snapshot.name}」，未保存到公共视图（如需保留请点「保存」，否则可点「清除」）`,
+        };
+    }
+
+    // =========================================================================
     // Styles
     // =========================================================================
 
@@ -2205,6 +2971,126 @@
             }
             #${UI_ROOT_ID} .fbe-plugin-status {
                 color: #245bdb;
+            }
+            #${UI_ROOT_ID} .fbe-filter-save-btn {
+                width: 100%;
+                padding: 7px 10px;
+                border: 1px solid #3370ff;
+                border-radius: 6px;
+                background: #3370ff;
+                color: #ffffff;
+                font: 500 12px/1.4 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-filter-save-btn:hover {
+                background: #245bdb;
+                border-color: #245bdb;
+            }
+
+            /* Long-text hover preview tooltip */
+            #${HOVER_TOOLTIP_ID} {
+                position: fixed;
+                left: 0;
+                top: 0;
+                z-index: 2147483002;
+                display: none;
+                box-sizing: border-box;
+                max-width: min(440px, calc(100vw - 24px));
+                max-height: 320px;
+                overflow: auto;
+                padding: 8px 10px;
+                border: 1px solid #dee0e3;
+                border-radius: 8px;
+                background: #ffffff;
+                color: #1f2329;
+                box-shadow: 0 8px 24px rgba(31, 35, 41, 0.18);
+                font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                white-space: pre-wrap;
+                word-break: break-word;
+                pointer-events: none;
+                user-select: text;
+            }
+            #${HOVER_TOOLTIP_ID}.is-visible {
+                display: block;
+            }
+
+            /* Frequent people pinned at the top of the person picker */
+            .fbe-recent-people-block {
+                box-sizing: border-box;
+                margin: 0;
+                padding: 4px 6px 6px;
+                border-bottom: 1px solid #eff0f1;
+                background: #fffdf7;
+                font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                color: #1f2329;
+                max-height: 210px;
+                overflow-y: auto;
+            }
+            .fbe-recent-people-header {
+                padding: 2px 6px 4px;
+                color: #b37400;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            .fbe-recent-person-row {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                width: 100%;
+                box-sizing: border-box;
+                padding: 5px 8px;
+                border: 0;
+                border-radius: 6px;
+                background: transparent;
+                color: #1f2329;
+                font: 400 13px/1.4 inherit;
+                text-align: left;
+                cursor: pointer;
+            }
+            .fbe-recent-person-row:hover {
+                background: rgba(31, 35, 41, 0.08);
+            }
+            .fbe-recent-person-avatar {
+                flex-shrink: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 24px;
+                height: 24px;
+            }
+            .fbe-recent-person-avatar img {
+                width: 24px;
+                height: 24px;
+                border-radius: 50%;
+                object-fit: cover;
+                display: block;
+            }
+            .fbe-recent-person-mono {
+                display: inline-grid;
+                place-items: center;
+                width: 24px;
+                height: 24px;
+                border-radius: 50%;
+                color: #ffffff;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            .fbe-recent-person-name {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .fbe-recent-person-badge {
+                flex-shrink: 0;
+                padding: 0 5px;
+                border-radius: 4px;
+                background: #fff7e6;
+                color: #b37400;
+                font-size: 10px;
+                line-height: 1.6;
             }
 
             /* Injected favorite star on Feishu plugin cards */
@@ -2994,6 +3880,7 @@
         const tabButtons = new Map();
         const tabPanels = new Map();
         let pluginCard = null;
+        let filterSnapshotCard = null;
         let activeTabKey = FEATURE_CATEGORIES[0]?.key || 'view';
 
         function createFeatureButton(item) {
@@ -3124,6 +4011,97 @@
             return card;
         }
 
+        function createFilterSnapshotsCard() {
+            const card = document.createElement('div');
+            card.className = 'fbe-plugin-card fbe-filter-card';
+
+            const cardTitle = document.createElement('div');
+            cardTitle.className = 'fbe-plugin-card-title';
+            cardTitle.textContent = '🧪 个人筛选快照';
+
+            const saveBtn = document.createElement('button');
+            saveBtn.type = 'button';
+            saveBtn.className = 'fbe-filter-save-btn';
+            saveBtn.textContent = '＋ 保存当前筛选';
+
+            const listEl = document.createElement('div');
+            listEl.className = 'fbe-plugin-list';
+
+            const hintEl = document.createElement('div');
+            hintEl.className = 'fbe-plugin-hint';
+            hintEl.textContent = '把常用筛选条件保存在本地，一键套用；套用后不会自动保存公共视图，如需保留请点「保存」，否则可点「清除」。';
+
+            const statusEl = document.createElement('div');
+            statusEl.className = 'fbe-plugin-status';
+            statusEl.setAttribute('role', 'status');
+
+            function setStatus(message) {
+                statusEl.textContent = message || '';
+            }
+
+            saveBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                const res = captureCurrentFilterSnapshot();
+                setStatus(res.message);
+            });
+
+            function renderFilterSnapshots() {
+                listEl.innerHTML = '';
+                if (filterSnapshots.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.className = 'fbe-plugin-empty';
+                    empty.textContent = '还没有筛选快照，设置好筛选条件后点上方按钮保存';
+                    listEl.append(empty);
+                    return;
+                }
+                for (const snapshot of filterSnapshots) {
+                    const row = document.createElement('div');
+                    row.className = 'fbe-plugin-item';
+                    row.dataset.snapshotId = snapshot.id;
+
+                    const main = document.createElement('span');
+                    main.className = 'fbe-plugin-item-main';
+                    const nameEl = document.createElement('span');
+                    nameEl.className = 'fbe-plugin-name';
+                    nameEl.textContent = snapshot.name;
+                    nameEl.title = snapshot.name;
+                    main.append(nameEl);
+
+                    const actions = document.createElement('span');
+                    actions.className = 'fbe-plugin-item-actions';
+
+                    const applyBtn = document.createElement('button');
+                    applyBtn.type = 'button';
+                    applyBtn.className = 'fbe-plugin-mini-btn';
+                    applyBtn.textContent = '套用';
+                    applyBtn.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        const res = applyFilterSnapshotById(snapshot.id);
+                        setStatus(res.message);
+                    });
+
+                    const removeBtn = document.createElement('button');
+                    removeBtn.type = 'button';
+                    removeBtn.className = 'fbe-plugin-mini-btn is-remove';
+                    removeBtn.textContent = '删除';
+                    removeBtn.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        saveFilterSnapshots(filterSnapshots.filter(item => item.id !== snapshot.id));
+                        setStatus(`已删除筛选快照「${snapshot.name}」`);
+                    });
+
+                    actions.append(applyBtn, removeBtn);
+                    row.append(main, actions);
+                    listEl.append(row);
+                }
+            }
+
+            card.append(cardTitle, saveBtn, listEl, hintEl, statusEl);
+            filterSnapshotUIHandles = { render: renderFilterSnapshots, setStatus };
+            renderFilterSnapshots();
+            return card;
+        }
+
         for (const category of FEATURE_CATEGORIES) {
             const tabBtn = document.createElement('button');
             tabBtn.type = 'button';
@@ -3147,6 +4125,10 @@
                 if (item.key === 'pluginFavorites') {
                     pluginCard = createPluginFavoritesCard();
                     list.append(pluginCard);
+                }
+                if (item.key === 'filterSnapshots') {
+                    filterSnapshotCard = createFilterSnapshotsCard();
+                    list.append(filterSnapshotCard);
                 }
             }
             panel.append(list);
@@ -3395,7 +4377,11 @@
             if (pluginCard) {
                 pluginCard.hidden = settings.pluginFavorites !== true;
             }
+            if (filterSnapshotCard) {
+                filterSnapshotCard.hidden = settings.filterSnapshots !== true;
+            }
             pluginUIHandles?.render?.();
+            filterSnapshotUIHandles?.render?.();
             launcher.classList.toggle('is-active', enabledCount > 0);
             launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${FEATURE_LIST.length} 项，可拖动）`;
         }
@@ -3431,6 +4417,14 @@
             document.querySelectorAll('.fbe-plugin-star-wrap, .fbe-plugin-star').forEach(el => el.remove());
             document.querySelectorAll('.fbe-recent-pinned-block').forEach(el => el.remove());
             restoreAllPinnedNativeRows();
+        }
+        if (!settings.textHoverPreview) {
+            hideTextHoverPreview();
+        }
+        if (settings.recentPeopleFirst) {
+            schedulePeopleScan();
+        } else {
+            document.querySelectorAll('.fbe-recent-people-block').forEach(el => el.remove());
         }
     }
 
@@ -3470,6 +4464,9 @@
                     if (settings.pluginFavorites) {
                         schedulePluginStarScan();
                     }
+                    if (settings.recentPeopleFirst) {
+                        schedulePeopleScan();
+                    }
                     needFieldScan = true;
                 }
                 if (mutation.removedNodes.length > 0 && enhancedPanels.size > 0) {
@@ -3477,6 +4474,9 @@
                 }
                 if (mutation.removedNodes.length > 0 && settings.pluginFavorites) {
                     schedulePluginStarScan();
+                }
+                if (mutation.removedNodes.length > 0 && settings.recentPeopleFirst) {
+                    schedulePeopleScan();
                 }
             }
             if (needFieldScan) scheduleFieldConfigScan();
@@ -3491,12 +4491,37 @@
         scanFieldConfigPanels();
         scanAndInjectPluginStars();
         applyPinnedFavoritesInRecentSection();
+        scanAndInjectRecentPeople();
+
+        document.addEventListener('mousemove', (event) => {
+            if (!settings.textHoverPreview) return;
+            scheduleHoverPreview(event);
+        }, true);
+        document.addEventListener('mouseleave', () => hideTextHoverPreview(), true);
+        window.addEventListener('mouseout', (event) => {
+            if (!event.relatedTarget) hideTextHoverPreview();
+        }, true);
+        document.addEventListener('scroll', () => hideTextHoverPreview(), true);
+        document.addEventListener('mousedown', () => hideTextHoverPreview(), true);
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') hideTextHoverPreview();
+        }, true);
 
         // Capture-phase click handler for view guard & "保存" secondary confirmation
         document.addEventListener('click', (event) => {
             checkViewChanged();
             const target = event.target;
             if (!target || target.nodeType !== 1) return;
+
+            if (settings.recentPeopleFirst && !suppressPersonClickRecord && !isFbeUiElement(target)) {
+                const optionRow = target.closest?.('.larkw-data-panel__option-item-container');
+                if (optionRow && optionRow.closest?.('.ud-user-panel-container')) {
+                    const info = getPersonOptionInfo(optionRow);
+                    if (info) {
+                        savePeopleUsage(recordPersonUsage(peopleUsage, { name: info.name, avatar: info.avatar }));
+                    }
+                }
+            }
 
             if (settings.viewGuard) {
                 // Only intercept "保存" on the "你调整了xxx 清除 保存" bar; never pop up at any other time
@@ -3544,6 +4569,16 @@
                 pluginUIHandles?.render?.();
                 updateInjectedPluginStars();
                 applyPinnedFavoritesInRecentSection();
+            });
+            GM_addValueChangeListener(PEOPLE_USAGE_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                peopleUsage = normalizePeopleUsage(newVal);
+                schedulePeopleScan();
+            });
+            GM_addValueChangeListener(FILTER_SNAPSHOTS_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                filterSnapshots = normalizeFilterSnapshots(newVal);
+                filterSnapshotUIHandles?.render?.();
             });
         }
     }
