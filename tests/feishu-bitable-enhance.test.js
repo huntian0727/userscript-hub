@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.18.0 trimmed & optimized release and preserves hub update URLs', () => {
+test('metadata defines v0.19.0 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.18.0');
+    assert.equal(meta.version, '0.19.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -156,8 +156,8 @@ test('metadata defines v0.18.0 trimmed & optimized release and preserves hub upd
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'dangerConfirm'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'columnAutoFit'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'pluginAutoLoad'), false);
-    // Removed in v0.18.0 per user audit
-    for (const removedKey of ['filterSummaryText', 'navFavorites', 'recordCompare', 'devToolbox', 'formulaEnhancer', 'fieldDependencyAnalysis', 'dataQualityCheck']) {
+    // Removed in v0.18.0 & v0.19.0 per user audit
+    for (const removedKey of ['filterSummaryText', 'navFavorites', 'recordCompare', 'devToolbox', 'formulaEnhancer', 'fieldDependencyAnalysis', 'dataQualityCheck', 'fieldAliases']) {
         assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, removedKey), false, `${removedKey} should be removed`);
     }
     assert.deepEqual(helpers.FEATURE_LIST.map(f => f.key), [
@@ -174,7 +174,6 @@ test('metadata defines v0.18.0 trimmed & optimized release and preserves hub upd
         'fieldTypeAssistant',
         'recordDetailEnhance',
         'recordMarks',
-        'fieldAliases',
         'workStateSnapshots',
         'schemaExport',
         'schemaDiff',
@@ -190,12 +189,12 @@ test('metadata defines v0.18.0 trimmed & optimized release and preserves hub upd
     assert.equal(helpers.DEFAULT_SETTINGS.schemaDiff, true);
     assert.match(source, /fbe-pro-card/);
     assert.match(source, /fbe-schema-diff-overlay/);
-    assert.equal(helpers.DEFAULT_SETTINGS.fieldAliases, true);
     assert.equal(helpers.DEFAULT_SETTINGS.workStateSnapshots, true);
-    assert.match(source, /fbe-alias-card/);
     assert.match(source, /fbe-ws-card/);
     assert.equal(helpers.DEFAULT_SETTINGS.recordDetailEnhance, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recordMarks, true);
+    assert.match(source, /fbe-grid-mark-rail/);
+    assert.match(source, /fbe-grid-mark-menu/);
     assert.match(source, /fbe-record-toolbar/);
     assert.match(source, /fbe-marks-card/);
     assert.match(source, /fbe-compare-overlay/);
@@ -597,7 +596,7 @@ test('v0.16.0 #18 filterGlobalCommands ranks prefix, substring, keyword, and ali
 });
 
 test('v0.17.0 #24 config backup helpers build, validate, strip unknown keys, summarize, and merge safely', () => {
-    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 14);
+    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 13);
     const store = {
         fbe_settings_v1: { viewGuard: false, configBackup: true },
         fbe_plugin_favorites_v1: [{ id: 'p1', name: '开发工具' }],

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.18.0
-// @description  飞书多维表格增强脚本（v0.18.0 精简优化版，共 19 项功能）：基于人工核验反馈移除 7 项低频/重复功能，升级「表头复制（多维表带结构/Excel 带格式）」、「表结构变更对比（自动最近 10 次 + 手动长期保存）」、「字段别名与备注」与「记录个人标记」引导与生效反馈。
+// @version      0.19.0
+// @description  飞书多维表格增强脚本（v0.19.0，共 18 项功能）：移除「字段别名与备注」，修复「表结构变更对比」在 /wiki/ 链接下的快照键不一致问题，升级「记录个人标记」支持直接在主表格右键一键标记与左侧行标显示。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.18.0';
+        : '0.19.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -71,7 +71,6 @@
         fieldTypeAssistant: true,
         recordDetailEnhance: true,
         recordMarks: true,
-        fieldAliases: true,
         workStateSnapshots: true,
         schemaExport: true,
         schemaDiff: true,
@@ -155,14 +154,8 @@
         {
             key: 'recordMarks',
             label: '记录个人标记',
-            hint: '打开任意记录行 → 点顶部 ⭐/🚩/❓/📝 标记，自动汇总到「个人 → 我的标记」',
+            hint: '在表格行上右键即可直接打 ⭐/🚩/❓/📝 标记（也支持在详情顶部标记），行左侧实时显示徽标',
             category: 'personal',
-        },
-        {
-            key: 'fieldAliases',
-            label: '字段别名与备注',
-            hint: '给易混字段设置仅自己可见的别名/备注，保存后显示在字段配置与记录详情',
-            category: 'field',
         },
         {
             key: 'workStateSnapshots',
@@ -2591,7 +2584,6 @@
         { key: RECORD_DRAWER_WIDTH_KEY, label: '抽屉宽度记忆' },
         { key: RECORD_PINNED_FIELDS_KEY, label: '记录置顶字段' },
         { key: RECORD_MARKS_KEY, label: '记录个人标记' },
-        { key: FIELD_ALIASES_KEY, label: '字段别名与备注' },
         { key: WORK_STATE_SNAPSHOTS_KEY, label: '工作状态快照' },
         { key: SCHEMA_SNAPSHOTS_KEY, label: '表结构快照' },
     ]);
@@ -8317,6 +8309,7 @@
         writeStorage(RECORD_MARKS_KEY, recordMarksMap);
         recordMarksUIHandles?.render?.();
         updateRecordToolbarMarkState();
+        renderGridMarkRail();
     }
 
     function saveRecordPinnedFields(tableKey, list) {
@@ -9105,7 +9098,185 @@
         block.append(listEl);
     }
 
+    function resolveCanvasRecordAtPoint(canvas, clientX, clientY) {
+        if (!canvas || typeof canvas.getBoundingClientRect !== 'function') return null;
+        const snap = getInternalBitableSnapshot();
+        if (!snap?.grid) return null;
+        const grid = snap.grid;
+        const src = grid.source;
+        if (!src) return null;
+        try {
+            if (src.isGrouped || src.isHierarchyValid?.()) return null;
+        } catch { /* ignore */ }
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
+        if (y < headerHeight || x < 0 || y > rect.height) return null;
+        const rowHeight = Number(src.getRealRowHeight?.(0) || 32);
+        const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
+        const row = resolveCanvasScrolledRow(
+            y,
+            headerHeight,
+            visibleRecords.length,
+            rowHeight,
+            (r) => grid.getCellRect({ row: r, col: 0 })
+        );
+        if (row < 0 || row >= visibleRecords.length) return null;
+        const recordId = visibleRecords[row] || src.getRecordIdByIndex?.(row);
+        if (!recordId) return null;
+        return { row, recordId, title: getRecordDisplayTitle(recordId) };
+    }
+
+    let lastGridContextRecord = null;
+    const GRID_MARK_RAIL_ID = 'fbe-grid-mark-rail';
+
+    function renderGridMarkRail() {
+        const existing = document.getElementById(GRID_MARK_RAIL_ID);
+        if (!settings.recordMarks) {
+            existing?.remove();
+            return;
+        }
+        const canvas = document.querySelector('.faster-view canvas, #bitable-container canvas');
+        const snap = getInternalBitableSnapshot();
+        const tk = getActiveRecordTableKey();
+        const marks = tk ? (recordMarksMap[tk] || []) : [];
+        if (!canvas || !snap?.grid || marks.length === 0) {
+            existing?.remove();
+            return;
+        }
+        const cr = canvas.getBoundingClientRect();
+        if (cr.width < 100 || cr.height < 60) {
+            existing?.remove();
+            return;
+        }
+        const grid = snap.grid;
+        const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
+        const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
+        const markById = new Map(marks.map(m => [m.recordId, m]));
+        const visibleMarked = [];
+        for (let row = 0; row < visibleRecords.length; row += 1) {
+            const rid = visibleRecords[row];
+            const entry = markById.get(rid);
+            if (!entry) continue;
+            let rect = null;
+            try { rect = grid.getCellRect({ row, col: 0 }); } catch { continue; }
+            if (!rect || !Number.isFinite(rect.y)) continue;
+            if (rect.y + rect.height <= headerHeight || rect.y >= cr.height) continue;
+            visibleMarked.push({ entry, rect, rid });
+        }
+        if (visibleMarked.length === 0) {
+            existing?.remove();
+            return;
+        }
+        let rail = existing;
+        if (!rail) {
+            rail = document.createElement('div');
+            rail.id = GRID_MARK_RAIL_ID;
+            rail.dataset.fbeUi = '1';
+            rail.style.cssText = 'position:fixed;z-index:2147482000;pointer-events:none;overflow:hidden;';
+            document.body.append(rail);
+        }
+        rail.style.left = `${Math.round(cr.left + 2)}px`;
+        rail.style.top = `${Math.round(cr.top + headerHeight)}px`;
+        rail.style.width = '22px';
+        rail.style.height = `${Math.max(0, Math.round(cr.height - headerHeight))}px`;
+        rail.innerHTML = '';
+        for (const { entry, rect, rid } of visibleMarked) {
+            const tagMeta = RECORD_MARK_TAGS.find(t => t.key === entry.tag);
+            const emoji = (tagMeta?.label || '📌').split(' ')[0];
+            const badge = document.createElement('button');
+            badge.type = 'button';
+            badge.textContent = emoji;
+            badge.title = `${tagMeta?.label || '标记'}${entry.note ? '：' + entry.note : ''}（点击打开记录详情）`;
+            const topPx = Math.round(rect.y - headerHeight + (rect.height - 18) / 2);
+            badge.style.cssText = `position:absolute;left:1px;top:${topPx}px;width:18px;height:18px;padding:0;border:1px solid #d0d7de;border-radius:4px;background:rgba(255,255,255,0.95);font-size:11px;line-height:16px;text-align:center;cursor:pointer;pointer-events:auto;box-shadow:0 1px 2px rgba(0,0,0,0.08);`;
+            badge.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                openRecordCardById(rid);
+            });
+            rail.append(badge);
+        }
+    }
+
+    function injectGridMarkMenuRow() {
+        if (!settings.recordMarks || !lastGridContextRecord) return;
+        const { recordId, title } = lastGridContextRecord;
+        const menus = Array.from(document.querySelectorAll('.ud__menu[role="menu"], [role="menu"], .ud__dropdown-menu'))
+            .filter(m => !isFbeUiElement(m) && isElementVisible(m));
+        if (menus.length === 0) return;
+        const menu = menus[menus.length - 1];
+        if (menu.querySelector(':scope > .fbe-grid-mark-menu')) return;
+
+        const tk = getActiveRecordTableKey();
+        const existing = (recordMarksMap[tk] || []).find(i => i.recordId === recordId);
+
+        const wrap = document.createElement('div');
+        wrap.className = 'fbe-grid-mark-menu';
+        wrap.dataset.fbeUi = '1';
+        wrap.style.cssText = 'display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid #eff0f1;background:#fafbfc;font-size:12px;flex-wrap:wrap;';
+
+        const lbl = document.createElement('span');
+        lbl.textContent = '📌 标记：';
+        lbl.style.cssText = 'color:#646a73;font-size:11px;margin-right:2px;';
+        wrap.append(lbl);
+
+        const closeMenu = () => {
+            const target = menu.parentElement || document.body;
+            target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        };
+
+        for (const tag of RECORD_MARK_TAGS) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            const isCur = existing && existing.tag === tag.key;
+            btn.textContent = tag.label.split(' ')[0];
+            btn.title = tag.label;
+            btn.style.cssText = `padding:2px 6px;border-radius:5px;border:1px solid ${isCur ? '#3370ff' : '#d0d3d6'};background:${isCur ? '#eef3ff' : '#fff'};cursor:pointer;font-size:12px;line-height:1.2;`;
+            btn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (isCur) {
+                    saveRecordMarksMap(removeRecordMark(recordMarksMap, tk, recordId));
+                    showFbeToast('已取消该行标记');
+                } else {
+                    saveRecordMarksMap(upsertRecordMark(recordMarksMap, tk, {
+                        recordId,
+                        tag: tag.key,
+                        title,
+                        note: existing?.note || '',
+                    }));
+                    showFbeToast(`已在表格中标记为「${tag.label}」`);
+                }
+                closeMenu();
+            });
+            wrap.append(btn);
+        }
+
+        if (existing) {
+            const clearBtn = document.createElement('button');
+            clearBtn.type = 'button';
+            clearBtn.textContent = '清';
+            clearBtn.title = '清除标记';
+            clearBtn.style.cssText = 'padding:2px 6px;border-radius:5px;border:1px solid #f5c2c0;background:#fff;color:#d83931;cursor:pointer;font-size:11px;margin-left:auto;';
+            clearBtn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                saveRecordMarksMap(removeRecordMark(recordMarksMap, tk, recordId));
+                showFbeToast('已清除该行标记');
+                closeMenu();
+            });
+            wrap.append(clearBtn);
+        }
+
+        menu.prepend(wrap);
+    }
+
     function applyFieldAliasesInFieldPanel() {
+        document.querySelectorAll('.fbe-alias-badge').forEach(el => el.remove());
+    }
+    function _unusedApplyFieldAliasesInFieldPanel() {
         document.querySelectorAll('.bitable-field-panel-list-field-item .fbe-field-alias-tag').forEach(el => el.remove());
         if (!settings.fieldAliases) return;
         const tk = getActiveRecordTableKey();
@@ -9213,16 +9384,36 @@
     // Feature: 只读表结构底座 & 开发者工具箱 (#16) / 导出 (#13) / 变更对比 (#14)
     // =========================================================================
 
+    function getActiveSchemaTableKey(schema = null) {
+        const canonical = getActiveRecordTableKey();
+        if (canonical) return canonical;
+        const s = schema || extractCurrentTableSchema();
+        return s?.baseToken && s?.tableId ? `${s.baseToken}|${s.tableId}` : '';
+    }
+
+    function getSchemaSnapshotsForActiveTable(schema = null) {
+        const canonical = getActiveSchemaTableKey(schema);
+        const s = schema || extractCurrentTableSchema();
+        const legacy = s?.baseToken && s?.tableId ? `${s.baseToken}|${s.tableId}` : '';
+        if (canonical && legacy && legacy !== canonical && Array.isArray(schemaSnapshotsMap[legacy]) && !Array.isArray(schemaSnapshotsMap[canonical])) {
+            schemaSnapshotsMap[canonical] = schemaSnapshotsMap[legacy];
+            delete schemaSnapshotsMap[legacy];
+            writeStorage(SCHEMA_SNAPSHOTS_KEY, schemaSnapshotsMap);
+        }
+        return { tk: canonical, items: Array.isArray(schemaSnapshotsMap[canonical]) ? schemaSnapshotsMap[canonical] : [] };
+    }
+
     let schemaSnapshotsMap = normalizeSchemaSnapshotsV2(readStorage(SCHEMA_SNAPSHOTS_KEY, {}));
     let lastAutoSchemaCheckAt = 0;
-    function autoRecordSchemaSnapshotTick() {
+    function autoRecordSchemaSnapshotTick(force = false) {
         if (!settings.schemaDiff) return;
         const now = Date.now();
-        if (now - lastAutoSchemaCheckAt < 5000) return;
-        lastAutoSchemaCheckAt = now;
+        if (!force && lastAutoSchemaCheckAt > 0 && now - lastAutoSchemaCheckAt < 5000) return;
         const s = extractCurrentTableSchema();
-        if (!s || !s.baseToken || !s.tableId || !s.fields?.length) return;
-        const tk = `${s.baseToken}|${s.tableId}`;
+        if (!s || !s.tableId || !s.fields?.length) return;
+        lastAutoSchemaCheckAt = now;
+        const { tk } = getSchemaSnapshotsForActiveTable(s);
+        if (!tk) return;
         const res = recordSchemaSnapshotEntry(schemaSnapshotsMap, tk, s, 'auto', '', 10, now);
         if (res.saved) {
             saveSchemaSnapshotsMap(res.map);
@@ -11181,7 +11372,8 @@
                         const s = extractCurrentTableSchema();
                         if (!s) return showFbeToast('未读取到表结构');
                         const name = window.prompt('给长期保留的结构基线起个名字（留空使用时间戳）', '') || '';
-                        const tk = `${s.baseToken}|${s.tableId}`;
+                        const { tk } = getSchemaSnapshotsForActiveTable(s);
+                        if (!tk) return showFbeToast('未识别到当前表标识');
                         const res = recordSchemaSnapshotEntry(schemaSnapshotsMap, tk, s, 'manual', name, 10, Date.now());
                         if (res.saved) {
                             saveSchemaSnapshotsMap(res.map);
@@ -11198,8 +11390,7 @@
                     listEl.className = 'fbe-ws-list';
                     const renderDiff = () => {
                         card.hidden = settings.schemaDiff !== true;
-                        const tk = getActiveRecordTableKey();
-                        const items = Array.isArray(schemaSnapshotsMap[tk]) ? schemaSnapshotsMap[tk] : [];
+                        const { tk, items } = getSchemaSnapshotsForActiveTable();
                         const manualItems = items.filter(i => i.kind === 'manual');
                         const autoItems = items.filter(i => i.kind !== 'manual');
                         titleEl.textContent = `🔍 快照（长期 ${manualItems.length} / 自动 ${autoItems.length}/10）`;
@@ -11569,7 +11760,7 @@
                         if (items.length === 0) {
                             const empty = document.createElement('div');
                             empty.className = 'fbe-marks-note';
-                            empty.textContent = '使用步骤：① 点开任意记录行展开右侧详情 → ② 点顶部「⭐重要 / 🚩待处理 / ❓有疑问」或填备注回车 → ③ 自动汇总到这里，点「跳转」一键打开（仅本地保存）。';
+                            empty.textContent = '使用步骤：① 在表格任意行上「右键」→ 点顶部「📌 标记」的 ⭐/🚩/❓/📝 即可直接标记（无需打开详情）→ ② 行左侧会实时显示徽标，点击可打开详情 → ③ 也可在记录详情顶部标记，全部自动汇总到这里。';
                             mList.append(empty);
                             return;
                         }
@@ -11972,6 +12163,7 @@
             closeRecordCompareModal();
         }
         recordMarksUIHandles?.render?.();
+        renderGridMarkRail();
         aliasUIHandles?.render?.();
         workStateUIHandles?.render?.();
         devToolboxUIHandles?.render?.();
@@ -12173,21 +12365,43 @@
             }
         }, true);
 
-        document.addEventListener('contextmenu', () => {
+        document.addEventListener('contextmenu', (event) => {
+            if (settings.recordMarks) {
+                const target = event.target;
+                const cvs = target?.matches?.('canvas') ? target : target?.closest?.('.faster-view canvas, #bitable-container canvas');
+                if (cvs) {
+                    lastGridContextRecord = resolveCanvasRecordAtPoint(cvs, event.clientX, event.clientY);
+                    if (lastGridContextRecord) {
+                        setTimeout(injectGridMarkMenuRow, 90);
+                        setTimeout(injectGridMarkMenuRow, 260);
+                        setTimeout(injectGridMarkMenuRow, 500);
+                    }
+                } else {
+                    lastGridContextRecord = null;
+                }
+            }
             if (settings.impactScopeHints) {
                 setTimeout(scheduleImpactHintsScan, 80);
                 setTimeout(scheduleImpactHintsScan, 260);
             }
         }, true);
 
+        document.addEventListener('scroll', () => {
+            if (settings.recordMarks) requestAnimationFrame(renderGridMarkRail);
+        }, true);
+        window.addEventListener('resize', () => {
+            if (settings.recordMarks) requestAnimationFrame(renderGridMarkRail);
+        });
+
         window.addEventListener('popstate', checkViewChanged);
         window.addEventListener('hashchange', checkViewChanged);
+        setTimeout(() => { autoRecordSchemaSnapshotTick(true); renderGridMarkRail(); }, 1500);
         setInterval(() => {
             if (document.hidden) return;
             checkViewChanged();
             runFilterCacheTick();
             autoRecordSchemaSnapshotTick();
-            if (settings.fieldAliases && document.querySelector('.bitable-field-panel-v2-container')) applyFieldAliasesInFieldPanel();
+            renderGridMarkRail();
             if (document.querySelector('.bitable-drawer-card')) {
                 scheduleRecordDrawerScan();
             }
@@ -12247,13 +12461,6 @@
                 if (!remote) return;
                 navFavoritesMap = normalizeNavFavorites(newVal);
                 renderNavFavoritesBlock();
-            });
-            GM_addValueChangeListener(FIELD_ALIASES_KEY, (_key, _oldVal, newVal, remote) => {
-                if (!remote) return;
-                fieldAliasesMap = normalizeFieldAliases(newVal);
-                aliasUIHandles?.render?.();
-                applyFieldAliasesInFieldPanel();
-                scheduleRecordDrawerScan();
             });
             GM_addValueChangeListener(WORK_STATE_SNAPSHOTS_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;
