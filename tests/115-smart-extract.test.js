@@ -699,6 +699,21 @@ test("确认结果时目录接口返回 405 保留原包，恢复后沿用原任
     assert.equal(batch.storage.size, 0);
 });
 
+test("同名搜索不完整时按稳定名称排序一页读取目录，避免大目录分页重复", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {incompleteNameSearch: true});
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    const listings = batch.calls.filter(call => call.url.endsWith("/files"));
+    assert.ok(listings.length >= 1);
+    for (const call of listings) {
+        assert.equal(call.data.o, "file_name");
+        assert.equal(call.data.asc, 1);
+        assert.equal(call.data.natsort, 1);
+        assert.equal(call.data.limit, 1150);
+    }
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+});
+
 test("115 替换非法字符并截断超长文件名后，仍确认包名目录内的解压结果并删除原包", async () => {
     const longName = "很长的视频文件名".repeat(12) + ".mp4";
     const batch = startScript("电影.zip", {"": [file('片段<1>"特别版".mp4'), file(longName)]}, {

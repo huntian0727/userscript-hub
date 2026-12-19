@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.20.2
+// @version      2026.12.20.3
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；确认解压结果落地后自动删除源压缩包，兼容 115 改名和截断文件名，工具栏可清空或打开回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
@@ -483,10 +483,11 @@
     async function* readCloudItems(cid, operation, query, type) {
         const listing = query === undefined;
         const url = listing ? "//webapi.115.com/files" : "//webapi.115.com/files/search";
+        // 按名称稳定排序并尽量一页读完，避免大目录按时间排序时分页重复或漏项。
         const params = listing ?
-            {show_dir: 1, record_open_time: 0, format: "json", o: "user_ptime", asc: 0} :
+            {show_dir: 1, record_open_time: 0, format: "json", o: "file_name", asc: 1, natsort: 1} :
             {search_value: query, format: "json", ...(type == null ? {} : {type})};
-        const limit = listing ? 200 : 115;
+        const limit = listing ? 1150 : 115;
         const incomplete = operation + (listing ? "失败，115 返回的目录列表不完整" : "失败，115 返回的搜索结果不完整");
         const seen = new Set();
         let offset = 0;
