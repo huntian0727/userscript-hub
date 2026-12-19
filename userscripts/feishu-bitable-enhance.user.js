@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.10.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存，并折叠原生未保存提示条为小徽标）、多维表格快捷键速查面板，以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.11.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存，并折叠原生未保存提示条为小徽标）、多维表格快捷键速查与 Excel 功能对照助手、操作影响范围提示、字段类型选择助手，以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.10.0';
+        : '0.11.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -35,6 +35,7 @@
     const FILTER_CACHE_KEY = 'fbe_filter_cache_v1';
     const PEOPLE_USAGE_KEY = 'fbe_recent_people_v1';
     const SHORTCUT_PLATFORM_KEY = 'fbe_shortcut_platform_v1';
+    const FIELD_HELPER_EXPANDED_KEY = 'fbe_field_helper_expanded_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const STYLE_ID = 'fbe-enhance-style';
@@ -48,6 +49,9 @@
         recentPeopleFirst: true,
         filterSnapshots: true,
         shortcutCheatSheet: true,
+        excelMappingGuide: true,
+        impactScopeHints: true,
+        fieldTypeAssistant: true,
     });
 
     const FEATURE_LIST = [
@@ -98,6 +102,24 @@
             label: '快捷键速查',
             hint: '右下角 ⌨ 按钮或 Alt + / 呼出多维表格快捷键速查面板',
             category: 'tools',
+        },
+        {
+            key: 'excelMappingGuide',
+            label: 'Excel 功能对照',
+            hint: '在 ⌨ 速查面板中提供 Excel → 多维表格对照与入口定位',
+            category: 'tools',
+        },
+        {
+            key: 'impactScopeHints',
+            label: '操作影响范围提示',
+            hint: '在菜单项旁用轻量徽标提示影响整表、共享视图还是仅自己可见',
+            category: 'tools',
+        },
+        {
+            key: 'fieldTypeAssistant',
+            label: '字段类型选择助手',
+            hint: '在新增字段弹窗中按用途本地推荐合适字段类型',
+            category: 'field',
         },
     ];
 
@@ -1081,6 +1103,415 @@
         });
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 1 (#1): Excel -> Bitable feature mapping guide data & helpers
+    // -------------------------------------------------------------------------
+
+    const EXCEL_GUIDE_CATEGORIES = Object.freeze([
+        { key: 'model', label: '数据建模' },
+        { key: 'formula', label: '公式计算' },
+        { key: 'view', label: '视图筛选' },
+        { key: 'collab', label: '协作权限' },
+    ]);
+
+    const EXCEL_TO_BITABLE_GUIDE = Object.freeze([
+        {
+            id: 'sheet-to-table',
+            category: 'model',
+            excel: '新建工作表 Sheet',
+            keywords: 'sheet 工作表 标签页 分表 新表',
+            bitable: '新建数据表',
+            path: '左侧边栏「+」→ 新建数据表',
+            tip: '不同业务对象（如客户、订单）分开建表；同一份数据的不同查看方式请建「视图」',
+            docUrl: 'https://www.feishu.cn/hc/zh-CN/articles/472603853615',
+        },
+        {
+            id: 'copy-sheet-filter',
+            category: 'view',
+            excel: '复制一份表分别筛选',
+            keywords: '复制表 副本 不同视角 分别看',
+            bitable: '新建视图',
+            path: '视图标签栏「+」→ 表格 / 看板 / 甘特视图',
+            tip: '多个视图共享同一份数据，在任一视图修改或删除记录都会同步影响其他视图',
+            locateKey: 'viewAdd',
+            docUrl: 'https://www.feishu.cn/hc/zh-CN/articles/472603853615',
+        },
+        {
+            id: 'vlookup',
+            category: 'formula',
+            excel: 'VLOOKUP / XLOOKUP',
+            keywords: 'vlookup xlookup 跨表查找 匹配 引用',
+            bitable: '查找引用 / 关联字段',
+            path: '新增字段 → 查找引用 → 选择数据表 → 设置匹配条件',
+            tip: '若两张表需长期双向绑定，优先用「双向关联」字段',
+            locateKey: 'addField',
+            docUrl: 'https://www.feishu.cn/hc/zh-CN/articles/398396737655',
+        },
+        {
+            id: 'dropdown',
+            category: 'model',
+            excel: '下拉菜单 / 数据有效性',
+            keywords: '下拉 选择 枚举 数据验证 有效性',
+            bitable: '单选 / 多选字段',
+            path: '新增字段 → 单选 或 多选',
+            tip: '规范状态值后更方便做分组、筛选与仪表盘统计',
+            locateKey: 'addField',
+        },
+        {
+            id: 'formula-fill',
+            category: 'formula',
+            excel: '公式下拉填充整列',
+            keywords: '公式 函数 下拉填充 自动计算',
+            bitable: '公式字段',
+            path: '新增字段 → 公式 → 输入表达式',
+            tip: '多维表公式作用于整列，新增行会自动计算，无需手动下拉',
+            locateKey: 'addField',
+        },
+        {
+            id: 'sumif-pivot',
+            category: 'formula',
+            excel: '数据透视表 / SUMIF',
+            keywords: '透视表 pivot sumif countif 汇总 统计 报表',
+            bitable: '分组统计 / 仪表盘',
+            path: '工具栏「分组」或左侧新建「仪表盘」',
+            tip: '临时分组看汇总用工具栏「分组」，做长期可视化图表用「仪表盘」',
+            locateKey: 'group',
+        },
+        {
+            id: 'freeze-panes',
+            category: 'view',
+            excel: '冻结窗格 / 冻结首列',
+            keywords: '冻结 锁定列 固定列 首列',
+            bitable: '冻结字段',
+            path: '表头右键或「字段配置」拖动左侧冻结线',
+            tip: '索引列默认固定；其他列可通过拖拽列头冻结线快速固定',
+            locateKey: 'field',
+        },
+        {
+            id: 'conditional-format',
+            category: 'view',
+            excel: '条件格式 / 高亮标记',
+            keywords: '条件格式 变色 着色 高亮 标红',
+            bitable: '字段配置 / 填色规则',
+            path: '工具栏「视图配置」→ 填色',
+            tip: '可根据状态、日期逾期等条件自动给整行或单元格着色',
+            locateKey: 'viewSettings',
+        },
+        {
+            id: 'auto-number',
+            category: 'model',
+            excel: 'ROW() 自动生成序号',
+            keywords: '序号 编号 自增 row id 流水号',
+            bitable: '自动编号字段',
+            path: '新增字段 → 自动编号',
+            tip: '支持自定义前缀和日期规则，新增记录自动递增',
+            locateKey: 'addField',
+        },
+        {
+            id: 'personal-filter',
+            category: 'collab',
+            excel: '临时筛选不影响他人',
+            keywords: '筛选 个人 只看自己 不影响别人 协同',
+            bitable: '个人筛选快照 / 临时筛选',
+            path: '工具栏「筛选」→ 设置条件（不点全局保存）',
+            tip: '本脚本支持「个人保存」，刷新后仍保留个人筛选且不改公共视图',
+            locateKey: 'filter',
+            docUrl: 'https://www.feishu.cn/hc/zh-CN/articles/360049067931',
+        },
+        {
+            id: 'split-by-owner',
+            category: 'collab',
+            excel: '按负责人拆分多个文件',
+            keywords: '拆分 权限 分给不同人 只能看自己',
+            bitable: '视图筛选 或 高级权限',
+            path: '新建视图按人员筛选，或右上角设置「高级权限」',
+            tip: '单纯隐藏字段或筛选不能防查看，敏感数据隔离必须开「高级权限」',
+        },
+        {
+            id: 'dedupe',
+            category: 'model',
+            excel: '删除重复项',
+            keywords: '去重 重复 数据清理 查重',
+            bitable: '插件「查找重复」/ 筛选',
+            path: '右侧「插件」面板搜索重复记录处理插件',
+            tip: '批量去重前建议先备份或筛选确认',
+        },
+        {
+            id: 'phone-leading-zero',
+            category: 'model',
+            excel: '保留编号前导零 / 防科学计数法',
+            keywords: '前导零 科学计数法 订单号 工号 身份证 手机号',
+            bitable: '文本字段',
+            path: '新增字段 → 文本',
+            tip: '工号、订单号、身份证号不要选「数字」，选「文本」才不会丢 0',
+            locateKey: 'addField',
+        },
+        {
+            id: 'format-painter',
+            category: 'view',
+            excel: '隐藏不需要的列',
+            keywords: '隐藏列 收起 字段太多 只看常用',
+            bitable: '字段配置',
+            path: '工具栏「字段配置」→ 关闭眼睛图标',
+            tip: '隐藏字段只改变当前视图的展示，不会删除数据也不影响其他视图',
+            locateKey: 'field',
+        },
+    ]);
+
+    function filterExcelGuide(query = '', categoryKey = 'all') {
+        const q = cleanText(query).toLowerCase();
+        return EXCEL_TO_BITABLE_GUIDE.filter((item) => {
+            if (categoryKey && categoryKey !== 'all' && item.category !== categoryKey) return false;
+            if (!q) return true;
+            const haystack = `${item.excel} ${item.keywords || ''} ${item.bitable} ${item.path} ${item.tip || ''}`.toLowerCase();
+            return haystack.includes(q);
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 1 (#2): Contextual action impact scope hints
+    // -------------------------------------------------------------------------
+
+    function classifyActionImpact(label, context = {}) {
+        const text = cleanText(label);
+        if (!text || text.length > 48) return null;
+        const menuKind = context?.menuKind || '';
+
+        // Explicit destructive / high-impact actions
+        if (/^(删除字段|Delete\s*field)$/i.test(text) || (menuKind === 'field' && /^(删除|Delete)$/i.test(text))) {
+            return { level: 'danger', badge: '影响整表', title: '删除字段会永久移除整张数据表中该列数据，并影响所有视图、公式和引用' };
+        }
+        if (/^(删除数据表|Delete\s*table)$/i.test(text) || (menuKind === 'table' && /^(删除|Delete)$/i.test(text))) {
+            return { level: 'danger', badge: '影响整表', title: '删除数据表会移除该表内全部记录、视图及被其他表引用的数据' };
+        }
+        if (/^(删除记录|Delete\s*record|删除所选记录|Delete\s*selected)/i.test(text) || (menuKind === 'record' && /^(删除|Delete)$/i.test(text))) {
+            return { level: 'danger', badge: '同步所有视图', title: '所有视图共用同一份源数据，删除记录会同步影响其他视图' };
+        }
+        if (/^(删除视图|Delete\s*view)$/i.test(text) || (menuKind === 'view' && /^(删除|Delete)$/i.test(text))) {
+            return { level: 'warn', badge: '移除此视图', title: '删除视图仅移除查看方式，不会删除数据表中的记录' };
+        }
+
+        // Shared / table-level edits
+        if (/^(编辑字段|修改字段|Edit\s*field|字段配置|配置字段)$/i.test(text) || (menuKind === 'field' && /^(编辑|Edit)$/i.test(text))) {
+            return { level: 'warn', badge: '同步整表', title: '修改字段名称、类型或选项会同步影响整张数据表及所有视图' };
+        }
+        if (/^(转化为|更改字段类型|Change\s*field\s*type)/i.test(text)) {
+            return { level: 'danger', badge: '慎改类型', title: '变更字段类型可能导致已有数据格式转换异常或关联公式失效' };
+        }
+        if (/^(保存到公共视图|保存视图|Save\s*(?:as\s*)?(?:default|view)|覆盖视图)/i.test(text)) {
+            return { level: 'warn', badge: '影响协作者', title: '保存到公共视图会同步给所有能看到此视图的协作者' };
+        }
+        if (/^(全部隐藏|隐藏全部|隐藏所有字段|Hide\s*all)$/i.test(text) || /^(全部显示|显示全部|显示所有字段|Show\s*all)$/i.test(text)) {
+            return { level: 'info', badge: '仅当前视图', title: '批量隐藏或显示字段仅改变当前视图展示，不删除数据' };
+        }
+        if (/^(锁定视图|Lock\s*view|重命名视图|Rename\s*view)$/i.test(text)) {
+            return { level: 'warn', badge: '影响协作者', title: '此更改会影响当前视图的协作者' };
+        }
+
+        // View-only layout actions
+        if (/^(隐藏字段|隐藏此字段|隐藏|Hide\s*field|Hide)$/i.test(text)) {
+            return { level: 'info', badge: '仅展示变化', title: '隐藏字段仅改变当前视图的展示，不能替代权限控制，数据仍存在于源表' };
+        }
+        if (/^(冻结至此列|冻结列|取消冻结|Freeze)/i.test(text)) {
+            return { level: 'info', badge: '当前视图', title: '冻结列仅调整视图横向滚动时的显示效果' };
+        }
+        if (/^(添加到分组|Add\s*Field\s*To\s*Group|创建编组)/i.test(text)) {
+            return { level: 'info', badge: '仅整理外观', title: '仅对表头进行视觉分组，不影响数据结构或公式引用' };
+        }
+
+        // Safe / personal actions
+        if (/^(创建个人视图|新建个人视图|Create\s*personal\s*view|Personal\s*view)$/i.test(text)) {
+            return { level: 'safe', badge: '仅自己可见', title: '个人视图的筛选、排序和字段显隐仅对自己生效，不影响他人' };
+        }
+        if (/^(复制链接|Copy\s*link|复制记录链接|导出|Export)/i.test(text)) {
+            return { level: 'safe', badge: '安全只读', title: '仅读取或复制内容，不会修改表格数据' };
+        }
+
+        return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 1 (#3): Field type selection assistant data & matching helper
+    // -------------------------------------------------------------------------
+
+    const FIELD_TYPE_RECOMMENDATIONS = Object.freeze([
+        {
+            id: 'phone',
+            chip: '手机号',
+            cnType: '电话号码',
+            enType: 'Phone Number',
+            altCn: '文本',
+            altEn: 'Text',
+            keywords: '手机号 电话 手机 联系电话 座机 phone mobile tel',
+            reason: '纯记录或带区号/分机号也可用「文本」；需要拨号校验可选「电话号码」',
+        },
+        {
+            id: 'code-id',
+            chip: '工号/订单号',
+            cnType: '文本',
+            enType: 'Text',
+            keywords: '工号 订单号 单号 编号 身份证 邮编 银行卡 账号 学号 前导零 id code order sku',
+            reason: '不要选「数字」，用「文本」才能避免丢失前导零或变成科学计数法',
+        },
+        {
+            id: 'auto-no',
+            chip: '自动序号',
+            cnType: '自动编号',
+            enType: 'Numbering',
+            keywords: '序号 流水号 自增 自动编号 编号规则 row serial',
+            reason: '新增记录自动生成递增编号，支持自定义前缀和日期规则',
+        },
+        {
+            id: 'money',
+            chip: '金额/单价',
+            cnType: '货币',
+            enType: 'Currency',
+            altCn: '数字',
+            altEn: 'Number',
+            keywords: '金额 价格 单价 总价 预算 费用 收入 成本 工资 薪资 money price cost amount',
+            reason: '需要货币符号和小数格式选「货币」，纯数值计算也可选「数字」',
+        },
+        {
+            id: 'number',
+            chip: '数量/评分',
+            cnType: '数字',
+            enType: 'Number',
+            keywords: '数量 次数 人数 天数 工时 权重 分数 百分比 比例 qty count num percent',
+            reason: '方便直接参与求和、平均、公式计算及图表统计',
+        },
+        {
+            id: 'person',
+            chip: '负责人',
+            cnType: '人员',
+            enType: 'Person',
+            keywords: '负责人 跟进人 经办人 创建人 审批人 成员 归属人 销售 员工 owner assignee user member',
+            reason: '关联企业通讯录，方便按「当前用户」筛选与自动化 @ 提醒',
+        },
+        {
+            id: 'single-select',
+            chip: '状态/进度',
+            cnType: '单选',
+            enType: 'Single Option',
+            keywords: '状态 进度 阶段 优先级 类别 类型 渠道 来源 部门 等级 status stage priority category',
+            reason: '统一枚举值，避免手打错别字，方便分组、筛选和看板视图',
+        },
+        {
+            id: 'multi-select',
+            chip: '多标签',
+            cnType: '多选',
+            enType: 'Multiple Options',
+            keywords: '标签 多选 技能 兴趣 涉及部门 适用范围 tag tags label',
+            reason: '一条记录需要同时拥有多个分类标签时使用',
+        },
+        {
+            id: 'checkbox',
+            chip: '是否完成',
+            cnType: '复选框',
+            enType: 'Checkbox',
+            keywords: '是否 完成 已读 已确认 启用 归档 勾选 done flag bool check',
+            reason: '二元「是/否」状态，勾选比填文字快，且方便筛选与计数',
+        },
+        {
+            id: 'date',
+            chip: '日期/截止时间',
+            cnType: '日期',
+            enType: 'Date',
+            keywords: '日期 时间 截止 开始 结束 生日 计划 预计 交付 date time deadline due',
+            reason: '支持日历/甘特图视图与逾期提醒，不要手填成文本',
+        },
+        {
+            id: 'created-time',
+            chip: '自动时间',
+            cnType: '创建时间',
+            enType: 'Date Created',
+            keywords: '创建时间 录入时间 提交时间 最后更新时间 修改时间 created updated',
+            reason: '系统自动记录，无需人工填写且防篡改',
+        },
+        {
+            id: 'link',
+            chip: '关联表',
+            cnType: '双向关联',
+            enType: 'Two-way Link',
+            altCn: '查找引用',
+            altEn: 'Lookup',
+            keywords: '关联 跨表 客户信息 关联订单 关联项目 外键 vlookup lookup link relation',
+            reason: '两表建立关系用「关联」；基于关系自动带出字段值用「查找引用」',
+        },
+        {
+            id: 'formula',
+            chip: '自动计算',
+            cnType: '公式',
+            enType: 'Formula',
+            keywords: '公式 计算 自动算 求和 差值 拼接 if sum formula calc',
+            reason: '整列自动计算，适合金额汇总、状态判定、文本拼接等规则',
+        },
+        {
+            id: 'attachment',
+            chip: '文件/截图',
+            cnType: '附件',
+            enType: 'Attachment',
+            keywords: '附件 文件 图片 截图 合同 发票 pdf excel doc image file',
+            reason: '直接上传图片与文档，支持预览与下载',
+        },
+        {
+            id: 'url',
+            chip: '网址链接',
+            cnType: '超链接',
+            enType: 'Link',
+            keywords: '链接 网址 url 官网 地址 网页 link http',
+            reason: '可点击直接跳转，比纯文本更易访问',
+        },
+        {
+            id: 'email',
+            chip: '邮箱',
+            cnType: '邮箱',
+            enType: 'Email',
+            keywords: '邮箱 邮件 email mail',
+            reason: '内置格式校验，点击可直接发起邮件',
+        },
+        {
+            id: 'rating',
+            chip: '星级/打分',
+            cnType: '评分',
+            enType: 'Rating',
+            keywords: '星级 打分 满意度 rating star',
+            reason: '直观展示 1–5 星或 1–10 分评价',
+        },
+        {
+            id: 'progress',
+            chip: '完成比例',
+            cnType: '进度',
+            enType: 'Progress',
+            keywords: '完成率 百分比 达成率 进度条 progress',
+            reason: '可视化显示完成百分比',
+        },
+    ]);
+
+    function recommendFieldTypes(query = '', limit = 4) {
+        const q = cleanText(query).toLowerCase();
+        if (!q) {
+            return FIELD_TYPE_RECOMMENDATIONS.filter(item =>
+                ['phone', 'code-id', 'money', 'person', 'single-select', 'link'].includes(item.id)
+            ).slice(0, limit);
+        }
+        const tokens = q.split(/\s+/).filter(Boolean);
+        const scored = [];
+        for (const item of FIELD_TYPE_RECOMMENDATIONS) {
+            const haystack = `${item.chip} ${item.cnType} ${item.enType} ${item.altCn || ''} ${item.altEn || ''} ${item.keywords} ${item.reason}`.toLowerCase();
+            let score = 0;
+            if (item.keywords.toLowerCase().includes(q) || item.chip.toLowerCase().includes(q)) score += 6;
+            if (item.cnType.toLowerCase().includes(q) || item.enType.toLowerCase().includes(q)) score += 5;
+            for (const tk of tokens) {
+                if (item.chip.toLowerCase().includes(tk)) score += 4;
+                else if (item.keywords.toLowerCase().split(/\s+/).some(k => k === tk || k.includes(tk) || tk.includes(k))) score += 3;
+                else if (haystack.includes(tk)) score += 1;
+            }
+            if (score > 0) scored.push({ item, score });
+        }
+        scored.sort((a, b) => b.score - a.score);
+        return scored.slice(0, limit).map(s => s.item);
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -1121,6 +1552,12 @@
             detectShortcutPlatform,
             getShortcutCombos,
             filterBitableShortcuts,
+            EXCEL_GUIDE_CATEGORIES,
+            EXCEL_TO_BITABLE_GUIDE,
+            filterExcelGuide,
+            classifyActionImpact,
+            FIELD_TYPE_RECOMMENDATIONS,
+            recommendFieldTypes,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -3863,6 +4300,267 @@
                 font-size: 11px;
                 line-height: 1.4;
             }
+            .fbe-shortcut-mode-switch {
+                display: inline-flex;
+                gap: 2px;
+                padding: 2px;
+                border-radius: 6px;
+                background: #f2f3f5;
+                flex-shrink: 0;
+            }
+            .fbe-shortcut-mode-btn {
+                padding: 3px 8px;
+                border: 0;
+                border-radius: 4px;
+                background: transparent;
+                color: #646a73;
+                font: 500 12px/1.35 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .fbe-shortcut-mode-btn.is-active {
+                background: #ffffff;
+                color: #245bdb;
+                font-weight: 600;
+                box-shadow: 0 1px 2px rgba(31, 35, 41, 0.12);
+            }
+            .fbe-excel-row {
+                display: grid;
+                gap: 4px;
+                padding: 8px 6px;
+                border-bottom: 1px solid #f0f1f3;
+            }
+            .fbe-excel-row:last-child {
+                border-bottom: 0;
+            }
+            .fbe-excel-head {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                flex-wrap: wrap;
+            }
+            .fbe-excel-from {
+                padding: 1px 6px;
+                border-radius: 4px;
+                background: #e8f7ed;
+                color: #137333;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            .fbe-excel-arrow {
+                color: #8f959e;
+                font-size: 12px;
+            }
+            .fbe-excel-to {
+                font-size: 13px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            .fbe-excel-path {
+                font-size: 12px;
+                color: #4e5969;
+            }
+            .fbe-excel-tip {
+                font-size: 11px;
+                color: #8f959e;
+                line-height: 1.4;
+            }
+            .fbe-excel-actions {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                margin-top: 2px;
+            }
+            .fbe-excel-action-btn {
+                padding: 2px 8px;
+                border: 1px solid #bacefd;
+                border-radius: 4px;
+                background: #f0f4ff;
+                color: #245bdb;
+                font: 500 11px/1.4 inherit;
+                cursor: pointer;
+                text-decoration: none;
+            }
+            .fbe-excel-action-btn:hover {
+                background: #e1eaff;
+            }
+            .fbe-excel-doc-link {
+                font-size: 11px;
+                color: #3370ff;
+                text-decoration: none;
+            }
+            .fbe-excel-doc-link:hover {
+                text-decoration: underline;
+            }
+            @keyframes fbeLocatePulse {
+                0% { box-shadow: 0 0 0 0 rgba(51, 112, 255, 0.72); }
+                70% { box-shadow: 0 0 0 8px rgba(51, 112, 255, 0); }
+                100% { box-shadow: 0 0 0 0 rgba(51, 112, 255, 0); }
+            }
+            .fbe-locate-pulse {
+                outline: 2px solid #3370ff !important;
+                outline-offset: 2px !important;
+                border-radius: 6px !important;
+                animation: fbeLocatePulse 1s ease-out 2 !important;
+            }
+
+            /* Action impact scope badges inside Feishu menus (#2) */
+            .fbe-impact-badge {
+                display: inline-flex;
+                align-items: center;
+                margin-left: auto;
+                padding: 0 5px;
+                border-radius: 4px;
+                font-size: 10px;
+                font-weight: 500;
+                line-height: 17px;
+                white-space: nowrap;
+                flex-shrink: 0;
+                pointer-events: auto;
+            }
+            .fbe-impact-badge.is-danger {
+                background: #ffece8;
+                color: #cb2634;
+            }
+            .fbe-impact-badge.is-warn {
+                background: #fff3e8;
+                color: #d25f00;
+            }
+            .fbe-impact-badge.is-info {
+                background: #e8f3ff;
+                color: #165dff;
+            }
+            .fbe-impact-badge.is-safe {
+                background: #e8ffea;
+                color: #009a29;
+            }
+            .b-menu__item:has(> .fbe-impact-badge),
+            .ud__menu-item:has(> .fbe-impact-badge),
+            [role="menuitem"]:has(> .fbe-impact-badge) {
+                display: flex !important;
+                align-items: center !important;
+                gap: 8px !important;
+            }
+
+            /* Field type selection assistant inside Add Field popover (#3) */
+            .fbe-field-type-helper {
+                margin: 0 12px 6px;
+                border: 1px solid #dee0e3;
+                border-radius: 8px;
+                background: #fafbfc;
+                font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                overflow: hidden;
+                flex-shrink: 0;
+            }
+            .fbe-field-type-helper-toggle {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                width: 100%;
+                padding: 6px 10px;
+                border: 0;
+                background: #f0f4ff;
+                color: #245bdb;
+                font: 600 12px/1.4 inherit;
+                cursor: pointer;
+                text-align: left;
+            }
+            .fbe-field-type-helper-toggle:hover {
+                background: #e5edff;
+            }
+            .fbe-field-type-helper-body {
+                display: grid;
+                gap: 6px;
+                padding: 8px 10px;
+                border-top: 1px solid #e5e6eb;
+            }
+            .fbe-field-type-helper-body[hidden] {
+                display: none !important;
+            }
+            .fbe-field-type-helper-input {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 5px 8px;
+                border: 1px solid #dee0e3;
+                border-radius: 6px;
+                background: #ffffff;
+                color: #1f2329;
+                font: 12px/1.4 inherit;
+                outline: none;
+            }
+            .fbe-field-type-helper-input:focus {
+                border-color: #3370ff;
+                box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.12);
+            }
+            .fbe-field-type-chips {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 4px;
+            }
+            .fbe-field-type-chip {
+                padding: 2px 7px;
+                border: 1px solid #dee0e3;
+                border-radius: 999px;
+                background: #ffffff;
+                color: #4e5969;
+                font: 500 11px/1.4 inherit;
+                cursor: pointer;
+            }
+            .fbe-field-type-chip:hover {
+                border-color: #3370ff;
+                color: #245bdb;
+                background: #f5f8ff;
+            }
+            .fbe-field-type-recs {
+                display: grid;
+                gap: 5px;
+                max-height: 150px;
+                overflow-y: auto;
+            }
+            .fbe-field-type-rec {
+                display: flex;
+                align-items: flex-start;
+                justify-content: space-between;
+                gap: 8px;
+                padding: 6px 8px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            .fbe-field-type-rec-main {
+                min-width: 0;
+                flex: 1;
+            }
+            .fbe-field-type-rec-name {
+                font-size: 12px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            .fbe-field-type-rec-reason {
+                margin-top: 2px;
+                font-size: 11px;
+                color: #646a73;
+                line-height: 1.35;
+            }
+            .fbe-field-type-apply {
+                flex-shrink: 0;
+                padding: 3px 8px;
+                border: 1px solid #3370ff;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #3370ff;
+                font: 500 11px/1.4 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .fbe-field-type-apply:hover {
+                background: #f0f4ff;
+            }
+            .fbe-field-option-highlight {
+                background: #eaf0ff !important;
+                outline: 1px solid #3370ff !important;
+                border-radius: 6px !important;
+            }
 
             /* Compact personal-filter chip replacing the native long notice bar */
             .fbe-personal-filter-chip-wrap {
@@ -4954,6 +5652,289 @@
     }
 
     // =========================================================================
+    // Feature: 操作影响范围提示 (#2)
+    // =========================================================================
+
+    function detectMenuKind(menuEl) {
+        if (!menuEl) return '';
+        const text = cleanText(menuEl.textContent || '');
+        if (/Add\s*Field\s*To\s*Group|添加到分组|编辑字段|Edit\s*field|Hide\s*field|隐藏字段/i.test(text)) return 'field';
+        if (/Expand\s*record|展开记录|Duplicate\s*record|复制记录|Insert\s*record|插入记录/i.test(text)) return 'record';
+        if (/Duplicate\s*view|复制视图|Lock\s*view|锁定视图|Personal\s*view|个人视图|Create\s*view|新建视图/i.test(text)) return 'view';
+        if (/Duplicate\s*table|复制数据表|Rename\s*table|重命名数据表|Move\s*table|移动数据表/i.test(text)) return 'table';
+        return '';
+    }
+
+    function getMenuItemOwnLabel(item) {
+        if (!item) return '';
+        const clone = item.cloneNode(true);
+        clone.querySelectorAll('.fbe-impact-badge, [data-fbe-ui="1"]').forEach(el => el.remove());
+        return cleanText(clone.textContent || '');
+    }
+
+    function removeAllImpactHints() {
+        document.querySelectorAll('.fbe-impact-badge').forEach(el => el.remove());
+        document.querySelectorAll('[data-fbe-impact-title="1"]').forEach(el => {
+            el.removeAttribute('title');
+            delete el.dataset.fbeImpactTitle;
+        });
+    }
+
+    function scanAndInjectImpactHints() {
+        if (!settings.impactScopeHints || !document.body) return;
+        const menus = document.querySelectorAll('.ud__menu[role="menu"], [role="menu"], .ud__dropdown-menu');
+        for (const menu of menus) {
+            if (isFbeUiElement(menu) || !isElementVisible(menu)) continue;
+            const menuKind = detectMenuKind(menu);
+            const items = menu.querySelectorAll('.b-menu__item, .ud__menu-item, [role="menuitem"]');
+            for (const item of items) {
+                if (isFbeUiElement(item) || !isElementVisible(item)) continue;
+                if (item.classList?.contains('ud__menu-item-divider') || item.classList?.contains('b-menu__divider')) continue;
+                if (item.querySelector(':scope > .fbe-impact-badge')) continue;
+                const label = getMenuItemOwnLabel(item);
+                const info = classifyActionImpact(label, { menuKind });
+                if (!info) continue;
+                const badge = document.createElement('span');
+                badge.className = `fbe-impact-badge is-${info.level}`;
+                badge.setAttribute('data-fbe-ui', '1');
+                badge.textContent = info.badge;
+                badge.title = info.title;
+                item.append(badge);
+            }
+        }
+        // Subtle hover title on uncollapsed local view-change bar Save button
+        for (const bar of document.querySelectorAll('.local-operation-notice-tag-content')) {
+            if (isFbeUiElement(bar) || !isElementVisible(bar)) continue;
+            for (const btn of bar.querySelectorAll('button, [role="button"]')) {
+                const t = cleanText(btn.textContent || '');
+                if (/^(Save|保存)$/i.test(t) && !btn.getAttribute('title')) {
+                    btn.setAttribute('title', '保存会同步给当前公共视图的所有协作者；仅自己看可选择「个人保存」');
+                    btn.dataset.fbeImpactTitle = '1';
+                }
+            }
+        }
+    }
+
+    let impactScanScheduled = false;
+    function scheduleImpactHintsScan() {
+        if (!settings.impactScopeHints || impactScanScheduled) return;
+        impactScanScheduled = true;
+        requestAnimationFrame(() => {
+            impactScanScheduled = false;
+            scanAndInjectImpactHints();
+        });
+    }
+
+    // =========================================================================
+    // Feature: 字段类型选择助手 (#3)
+    // =========================================================================
+
+    let fieldHelperExpanded = Boolean(readStorage(FIELD_HELPER_EXPANDED_KEY, false));
+
+    function teardownFieldTypeHelpers() {
+        document.querySelectorAll('.fbe-field-type-helper').forEach(el => el.remove());
+        document.querySelectorAll('.fbe-field-option-highlight').forEach(el => el.classList.remove('fbe-field-option-highlight'));
+    }
+
+    function detectFieldPanelLanguage(optPanel) {
+        const texts = Array.from(optPanel?.querySelectorAll('.field-option-list__item') || [])
+            .map(el => cleanText(el.textContent || ''))
+            .join(' ');
+        if (!texts) return optPanel?.dataset?.fbeLang || 'cn';
+        const lang = /[\u4e00-\u9fa5]/.test(texts) && !/\b(Single Option|Multiple Options|Numbering|Date Created)\b/i.test(texts)
+            ? 'cn'
+            : 'en';
+        if (optPanel) optPanel.dataset.fbeLang = lang;
+        return lang;
+    }
+
+    function highlightMatchingFieldOption(optPanel, targetLabel) {
+        if (!optPanel) return false;
+        optPanel.querySelectorAll('.fbe-field-option-highlight').forEach(el => el.classList.remove('fbe-field-option-highlight'));
+        const normTarget = cleanText(targetLabel).toLowerCase();
+        if (!normTarget) return false;
+        const items = Array.from(optPanel.querySelectorAll('.field-option-list__item'));
+        const hit = items.find(el => cleanText(el.textContent || '').toLowerCase() === normTarget)
+            || items.find(el => cleanText(el.textContent || '').toLowerCase().includes(normTarget));
+        if (hit) {
+            hit.classList.add('fbe-field-option-highlight');
+            try { hit.scrollIntoView?.({ block: 'nearest' }); } catch { /* ignore */ }
+            setTimeout(() => hit.classList.remove('fbe-field-option-highlight'), 2800);
+            return true;
+        }
+        return false;
+    }
+
+    function mountFieldTypeHelper(creationPanel) {
+        if (!creationPanel || creationPanel.querySelector('.fbe-field-type-helper')) return;
+        const optPanel = creationPanel.querySelector('.field-option-panel');
+        const searchWrap = optPanel?.querySelector('.ud__search');
+        if (!optPanel || !searchWrap) return;
+
+        const helper = document.createElement('div');
+        helper.className = 'fbe-field-type-helper';
+        helper.setAttribute('data-fbe-ui', '1');
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'fbe-field-type-helper-toggle';
+
+        const body = document.createElement('div');
+        body.className = 'fbe-field-type-helper-body';
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'fbe-field-type-helper-input';
+        input.placeholder = '输入你想记录的内容，例如：手机号、订单号、负责人…';
+        input.setAttribute('aria-label', '描述字段用途以推荐类型');
+
+        const chipsWrap = document.createElement('div');
+        chipsWrap.className = 'fbe-field-type-chips';
+        for (const rec of FIELD_TYPE_RECOMMENDATIONS.filter(r => ['phone', 'code-id', 'money', 'person', 'single-select', 'link'].includes(r.id))) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'fbe-field-type-chip';
+            chip.textContent = rec.chip;
+            chip.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                input.value = rec.chip;
+                renderRecs();
+            });
+            chipsWrap.append(chip);
+        }
+
+        const recsWrap = document.createElement('div');
+        recsWrap.className = 'fbe-field-type-recs';
+
+        function syncToggleUI() {
+            body.hidden = !fieldHelperExpanded;
+            toggleBtn.setAttribute('aria-expanded', String(fieldHelperExpanded));
+            toggleBtn.textContent = fieldHelperExpanded
+                ? '💡 不知道选什么字段类型？ ▾'
+                : '💡 不知道选什么字段类型？ ▸';
+        }
+
+        function renderRecs() {
+            recsWrap.innerHTML = '';
+            const lang = detectFieldPanelLanguage(optPanel);
+            const list = recommendFieldTypes(input.value || '', 4);
+            if (list.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'fbe-field-type-rec-reason';
+                empty.textContent = '未命中特定规则，一般优先选「文本 (Text)」；数值计算选「数字 (Number)」。';
+                recsWrap.append(empty);
+                return;
+            }
+            for (const rec of list) {
+                const card = document.createElement('div');
+                card.className = 'fbe-field-type-rec';
+                const main = document.createElement('div');
+                main.className = 'fbe-field-type-rec-main';
+                const nameEl = document.createElement('div');
+                nameEl.className = 'fbe-field-type-rec-name';
+                const primaryLabel = lang === 'cn' ? `${rec.cnType} (${rec.enType})` : `${rec.enType}（${rec.cnType}）`;
+                const altLabel = rec.altCn ? ` / 备选：${lang === 'cn' ? rec.altCn : rec.altEn}` : '';
+                nameEl.textContent = `${primaryLabel}${altLabel}`;
+                const reasonEl = document.createElement('div');
+                reasonEl.className = 'fbe-field-type-rec-reason';
+                reasonEl.textContent = rec.reason;
+                main.append(nameEl, reasonEl);
+
+                const applyBtn = document.createElement('button');
+                applyBtn.type = 'button';
+                applyBtn.className = 'fbe-field-type-apply';
+                applyBtn.textContent = '填入搜索';
+                applyBtn.addEventListener('click', async (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const curLang = detectFieldPanelLanguage(optPanel);
+                    const targetKeyword = curLang === 'cn' ? rec.cnType : rec.enType;
+                    const nativeInput = searchWrap.querySelector('input');
+                    if (nativeInput) {
+                        setNativeInputValue(nativeInput, targetKeyword, false);
+                    }
+                    await waitUntil(() => highlightMatchingFieldOption(optPanel, targetKeyword), 1500, 100);
+                });
+
+                card.append(main, applyBtn);
+                recsWrap.append(card);
+            }
+        }
+
+        toggleBtn.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            fieldHelperExpanded = !fieldHelperExpanded;
+            writeStorage(FIELD_HELPER_EXPANDED_KEY, fieldHelperExpanded);
+            syncToggleUI();
+        });
+        input.addEventListener('input', renderRecs);
+        helper.addEventListener('mousedown', (event) => event.stopPropagation());
+        helper.addEventListener('click', (event) => event.stopPropagation());
+
+        body.append(input, chipsWrap, recsWrap);
+        helper.append(toggleBtn, body);
+        searchWrap.insertAdjacentElement('afterend', helper);
+        syncToggleUI();
+        renderRecs();
+    }
+
+    function scanAndInjectFieldTypeHelper() {
+        if (!settings.fieldTypeAssistant || !document.body) return;
+        const panels = document.querySelectorAll('.b-field-creation-panel--select-type, .b-field-creation-panel');
+        for (const panel of panels) {
+            if (isFbeUiElement(panel) || !isElementVisible(panel)) continue;
+            if (!panel.querySelector('.field-option-panel .ud__search')) continue;
+            mountFieldTypeHelper(panel);
+        }
+    }
+
+    let fieldHelperScanScheduled = false;
+    function scheduleFieldTypeHelperScan() {
+        if (!settings.fieldTypeAssistant || fieldHelperScanScheduled) return;
+        fieldHelperScanScheduled = true;
+        requestAnimationFrame(() => {
+            fieldHelperScanScheduled = false;
+            scanAndInjectFieldTypeHelper();
+        });
+    }
+
+    // Helper for Excel guide "定位入口" button
+    function locateBitableEntry(locateKey) {
+        const pulse = (el) => {
+            if (!el) return false;
+            el.classList.remove('fbe-locate-pulse');
+            void el.offsetWidth;
+            el.classList.add('fbe-locate-pulse');
+            setTimeout(() => el.classList.remove('fbe-locate-pulse'), 2400);
+            return true;
+        };
+        if (locateKey === 'field') {
+            return pulse(document.querySelector('.toolbar-field-wrapper'));
+        }
+        if (locateKey === 'addField') {
+            const existing = document.querySelector('.bitable-field-panel-add-field');
+            if (existing && isElementVisible(existing)) return pulse(existing);
+            return pulse(document.querySelector('.toolbar-field-wrapper'));
+        }
+        if (locateKey === 'viewSettings') {
+            return pulse(document.querySelector('.toolbar-hierarchy-bar-settings-wrapper'));
+        }
+        if (locateKey === 'viewAdd') {
+            const addView = document.querySelector('.bitable-view-tab-bar [class*="add"], .bitable-view-tab-bar button');
+            return pulse(addView || document.querySelector('.bitable-view-tab-bar'));
+        }
+        if (locateKey === 'filter' || locateKey === 'group') {
+            const re = locateKey === 'filter' ? /^(筛选|Filter)(\s*\d+)?$/i : /^(分组|Group\s*By)(\s*\d+)?$/i;
+            const hit = Array.from(document.querySelectorAll('.toolbar-btn-container, [class*="toolbar-btn"]'))
+                .find(el => isElementVisible(el) && re.test(cleanText(el.textContent || '')));
+            return pulse(hit);
+        }
+        return false;
+    }
+
+    // =========================================================================
     // Feature 5: 迷你浮动入口 + 独立开关 + 一键检查更新
     // =========================================================================
 
@@ -4964,16 +5945,27 @@
         let platform = savedPlatform === 'mac' || savedPlatform === 'windows'
             ? savedPlatform
             : detectShortcutPlatform(navigator.platform || '', navigator.userAgent || '');
+        let activeMode = 'shortcuts'; // 'shortcuts' | 'excel'
         let activeCategory = 'all';
+        let activeExcelCategory = 'all';
         let query = '';
         let isOpen = false;
+
+        const isAnyGuideEnabled = () => settings.shortcutCheatSheet === true || settings.excelMappingGuide === true;
+        const normalizeMode = () => {
+            if (activeMode === 'shortcuts' && settings.shortcutCheatSheet !== true && settings.excelMappingGuide === true) {
+                activeMode = 'excel';
+            } else if (activeMode === 'excel' && settings.excelMappingGuide !== true && settings.shortcutCheatSheet === true) {
+                activeMode = 'shortcuts';
+            }
+        };
 
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'fbe-shortcut-btn';
         btn.textContent = '⌨';
-        btn.title = '多维表格快捷键（Alt + /）';
-        btn.setAttribute('aria-label', '查看多维表格快捷键');
+        btn.title = '快捷键速查 & Excel 对照（Alt + /）';
+        btn.setAttribute('aria-label', '查看快捷键速查与 Excel 对照');
         btn.setAttribute('aria-expanded', 'false');
 
         const panel = document.createElement('div');
@@ -4982,18 +5974,40 @@
         panel.hidden = true;
         panel.setAttribute('data-fbe-ui', '1');
         panel.setAttribute('role', 'dialog');
-        panel.setAttribute('aria-label', '多维表格快捷键');
+        panel.setAttribute('aria-label', '多维表格快捷键与 Excel 对照');
 
         const header = document.createElement('div');
         header.className = 'fbe-shortcut-header';
-        const title = document.createElement('span');
-        title.className = 'fbe-shortcut-title';
-        title.textContent = '⌨ 多维表格快捷键';
+
+        const modeSwitch = document.createElement('div');
+        modeSwitch.className = 'fbe-shortcut-mode-switch';
+        const modeButtons = new Map();
+        for (const cfg of [{ key: 'shortcuts', label: '⌨ 快捷键' }, { key: 'excel', label: '📘 Excel 对照' }]) {
+            const mbtn = document.createElement('button');
+            mbtn.type = 'button';
+            mbtn.className = 'fbe-shortcut-mode-btn';
+            mbtn.dataset.modeKey = cfg.key;
+            mbtn.textContent = cfg.label;
+            mbtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                activeMode = cfg.key;
+                query = '';
+                searchInput.value = '';
+                renderAll();
+                placePanel();
+            });
+            modeButtons.set(cfg.key, mbtn);
+            modeSwitch.append(mbtn);
+        }
+
+        const spacer = document.createElement('span');
+        spacer.style.flex = '1';
 
         const platformSwitch = document.createElement('div');
         platformSwitch.className = 'fbe-shortcut-platform';
         const platformButtons = new Map();
-        for (const cfg of [{ key: 'mac', label: 'Mac' }, { key: 'windows', label: 'Windows' }]) {
+        for (const cfg of [{ key: 'mac', label: 'Mac' }, { key: 'windows', label: 'Win' }]) {
             const pbtn = document.createElement('button');
             pbtn.type = 'button';
             pbtn.className = 'fbe-shortcut-platform-btn';
@@ -5018,15 +6032,13 @@
             event.stopPropagation();
             close();
         });
-        header.append(title, platformSwitch, closeBtn);
+        header.append(modeSwitch, spacer, platformSwitch, closeBtn);
 
         const searchWrap = document.createElement('div');
         searchWrap.className = 'fbe-shortcut-search-wrap';
         const searchInput = document.createElement('input');
         searchInput.type = 'search';
         searchInput.className = 'fbe-shortcut-search';
-        searchInput.placeholder = '搜索操作或快捷键，例如：复制、查找、Ctrl + F';
-        searchInput.setAttribute('aria-label', '搜索快捷键');
         searchInput.addEventListener('input', () => {
             query = searchInput.value || '';
             renderList();
@@ -5042,7 +6054,6 @@
 
         const footer = document.createElement('div');
         footer.className = 'fbe-shortcut-footer';
-        footer.textContent = '按官方帮助中心整理 · 按 Alt + / 可随时打开或关闭';
 
         panel.append(header, searchWrap, tabsEl, listEl, footer);
         root.append(btn, panel);
@@ -5077,19 +6088,22 @@
 
         function renderTabs() {
             tabsEl.innerHTML = '';
-            const allCategories = [{ key: 'all', label: '全部' }, ...SHORTCUT_CATEGORIES];
+            const sourceCats = activeMode === 'excel' ? EXCEL_GUIDE_CATEGORIES : SHORTCUT_CATEGORIES;
+            const currentCat = activeMode === 'excel' ? activeExcelCategory : activeCategory;
+            const allCategories = [{ key: 'all', label: '全部' }, ...sourceCats];
             for (const cat of allCategories) {
                 const tab = document.createElement('button');
                 tab.type = 'button';
                 tab.className = 'fbe-shortcut-tab';
                 tab.setAttribute('role', 'tab');
-                tab.setAttribute('aria-selected', String(activeCategory === cat.key));
-                tab.classList.toggle('is-active', activeCategory === cat.key);
+                tab.setAttribute('aria-selected', String(currentCat === cat.key));
+                tab.classList.toggle('is-active', currentCat === cat.key);
                 tab.textContent = cat.label;
                 tab.addEventListener('click', (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    activeCategory = cat.key;
+                    if (activeMode === 'excel') activeExcelCategory = cat.key;
+                    else activeCategory = cat.key;
                     renderTabs();
                     renderList();
                 });
@@ -5097,8 +6111,83 @@
             }
         }
 
+        function renderExcelList() {
+            const items = filterExcelGuide(query, activeExcelCategory);
+            if (items.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'fbe-shortcut-empty';
+                empty.textContent = '没有匹配的 Excel 对照项';
+                listEl.append(empty);
+                return;
+            }
+            for (const item of items) {
+                const row = document.createElement('div');
+                row.className = 'fbe-excel-row';
+
+                const head = document.createElement('div');
+                head.className = 'fbe-excel-head';
+                const from = document.createElement('span');
+                from.className = 'fbe-excel-from';
+                from.textContent = item.excel;
+                const arrow = document.createElement('span');
+                arrow.className = 'fbe-excel-arrow';
+                arrow.textContent = '→';
+                const to = document.createElement('span');
+                to.className = 'fbe-excel-to';
+                to.textContent = item.bitable;
+                head.append(from, arrow, to);
+
+                const pathEl = document.createElement('div');
+                pathEl.className = 'fbe-excel-path';
+                pathEl.textContent = `路径：${item.path}`;
+
+                row.append(head, pathEl);
+
+                if (item.tip) {
+                    const tipEl = document.createElement('div');
+                    tipEl.className = 'fbe-excel-tip';
+                    tipEl.textContent = `提示：${item.tip}`;
+                    row.append(tipEl);
+                }
+
+                if (item.locateKey || item.docUrl) {
+                    const actions = document.createElement('div');
+                    actions.className = 'fbe-excel-actions';
+                    if (item.locateKey) {
+                        const locBtn = document.createElement('button');
+                        locBtn.type = 'button';
+                        locBtn.className = 'fbe-excel-action-btn';
+                        locBtn.textContent = '定位入口';
+                        locBtn.addEventListener('click', (event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            const ok = locateBitableEntry(item.locateKey);
+                            showFbeToast(ok ? '已高亮对应功能入口' : '当前界面暂未找到对应入口，请按路径操作');
+                        });
+                        actions.append(locBtn);
+                    }
+                    if (item.docUrl) {
+                        const link = document.createElement('a');
+                        link.className = 'fbe-excel-doc-link';
+                        link.href = item.docUrl;
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                        link.textContent = '官方说明 ↗';
+                        actions.append(link);
+                    }
+                    row.append(actions);
+                }
+
+                listEl.append(row);
+            }
+        }
+
         function renderList() {
             listEl.innerHTML = '';
+            if (activeMode === 'excel') {
+                renderExcelList();
+                return;
+            }
             const items = filterBitableShortcuts(query, activeCategory, platform);
             if (items.length === 0) {
                 const empty = document.createElement('div');
@@ -5129,9 +6218,26 @@
         }
 
         function renderAll() {
+            normalizeMode();
+            modeButtons.get('shortcuts').hidden = settings.shortcutCheatSheet !== true;
+            modeButtons.get('excel').hidden = settings.excelMappingGuide !== true;
+            for (const [key, mbtn] of modeButtons) {
+                mbtn.classList.toggle('is-active', activeMode === key);
+                mbtn.setAttribute('aria-pressed', String(activeMode === key));
+            }
+            platformSwitch.hidden = activeMode !== 'shortcuts';
             for (const [key, pbtn] of platformButtons) {
                 pbtn.classList.toggle('is-active', platform === key);
                 pbtn.setAttribute('aria-pressed', String(platform === key));
+            }
+            if (activeMode === 'excel') {
+                searchInput.placeholder = '搜索 Excel 术语，如：VLOOKUP、Sheet、透视表、冻结、前导零';
+                searchInput.setAttribute('aria-label', '搜索 Excel 功能对照');
+                footer.textContent = '从 Excel 迁移到多维表格速查 · Alt + / 可随时开关';
+            } else {
+                searchInput.placeholder = '搜索操作或快捷键，例如：复制、查找、Ctrl + F';
+                searchInput.setAttribute('aria-label', '搜索快捷键');
+                footer.textContent = '按官方帮助中心整理 · 按 Alt + / 可随时打开或关闭';
             }
             renderTabs();
             renderList();
@@ -5142,8 +6248,8 @@
             const vw = window.innerWidth || 1280;
             const vh = window.innerHeight || 800;
             const rr = root.getBoundingClientRect();
-            const pw = panel.offsetWidth || 460;
-            const ph = panel.offsetHeight || 420;
+            const pw = panel.offsetWidth || 480;
+            const ph = panel.offsetHeight || 460;
             const gap = 8;
             let left = rr.left - gap - pw;
             let top = rr.bottom - ph;
@@ -5155,8 +6261,11 @@
             panel.style.top = `${Math.round(top)}px`;
         }
 
-        function open() {
-            if (settings.shortcutCheatSheet !== true) return;
+        function open(preferredMode = '') {
+            if (!isAnyGuideEnabled()) return;
+            if (preferredMode === 'excel' && settings.excelMappingGuide === true) activeMode = 'excel';
+            else if (preferredMode === 'shortcuts' && settings.shortcutCheatSheet === true) activeMode = 'shortcuts';
+            normalizeMode();
             if (typeof onOpen === 'function') onOpen();
             panel.hidden = false;
             isOpen = true;
@@ -5190,7 +6299,7 @@
 
         document.addEventListener('keydown', (event) => {
             if (event.altKey && !event.ctrlKey && !event.metaKey && (event.code === 'Slash' || event.key === '/' || event.key === '÷')) {
-                if (settings.shortcutCheatSheet !== true) return;
+                if (!isAnyGuideEnabled()) return;
                 event.preventDefault();
                 event.stopPropagation();
                 toggle();
@@ -5214,8 +6323,8 @@
             toggle,
             reposition: placePanel,
             render: () => {
-                btn.hidden = settings.shortcutCheatSheet !== true;
-                if (settings.shortcutCheatSheet !== true) close();
+                btn.hidden = !isAnyGuideEnabled();
+                if (!isAnyGuideEnabled()) close();
                 if (isOpen) renderAll();
             },
         };
@@ -5735,6 +6844,16 @@
             restoreCollapsedFilterBars();
             removePersonalFilterChip();
         }
+        if (settings.impactScopeHints) {
+            scheduleImpactHintsScan();
+        } else {
+            removeAllImpactHints();
+        }
+        if (settings.fieldTypeAssistant) {
+            scheduleFieldTypeHelperScan();
+        } else {
+            teardownFieldTypeHelpers();
+        }
     }
 
     let fieldScanScheduled = false;
@@ -5779,6 +6898,12 @@
                     if (settings.filterSnapshots) {
                         scheduleFilterSnapshotPanelScan();
                     }
+                    if (settings.impactScopeHints) {
+                        scheduleImpactHintsScan();
+                    }
+                    if (settings.fieldTypeAssistant) {
+                        scheduleFieldTypeHelperScan();
+                    }
                     needFieldScan = true;
                 }
                 if (mutation.removedNodes.length > 0 && enhancedPanels.size > 0) {
@@ -5808,6 +6933,8 @@
         applyPinnedFavoritesInRecentSection();
         scanAndInjectRecentPeople();
         scanAndInjectFilterSnapshotPanel();
+        scanAndInjectImpactHints();
+        scanAndInjectFieldTypeHelper();
         setTimeout(runFilterCacheTick, 800);
 
         document.addEventListener('mousemove', (event) => {
@@ -5874,6 +7001,21 @@
                 } else {
                     setTimeout(scheduleFieldConfigScan, 150);
                 }
+            }
+            if (settings.impactScopeHints) {
+                setTimeout(scheduleImpactHintsScan, 120);
+                setTimeout(scheduleImpactHintsScan, 360);
+            }
+            if (settings.fieldTypeAssistant) {
+                setTimeout(scheduleFieldTypeHelperScan, 120);
+                setTimeout(scheduleFieldTypeHelperScan, 400);
+            }
+        }, true);
+
+        document.addEventListener('contextmenu', () => {
+            if (settings.impactScopeHints) {
+                setTimeout(scheduleImpactHintsScan, 80);
+                setTimeout(scheduleImpactHintsScan, 260);
             }
         }, true);
 

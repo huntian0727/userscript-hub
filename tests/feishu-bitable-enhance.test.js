@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.10.0 shortcut cheat sheet and preserves hub update URLs', () => {
+test('metadata defines v0.11.0 Phase 1 features and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.10.0');
+    assert.equal(meta.version, '0.11.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -165,12 +165,23 @@ test('metadata defines v0.10.0 shortcut cheat sheet and preserves hub update URL
         'textHoverPreview',
         'recentPeopleFirst',
         'shortcutCheatSheet',
+        'excelMappingGuide',
+        'impactScopeHints',
+        'fieldTypeAssistant',
     ]);
     assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'plugins', 'tools']);
     assert.equal(helpers.DEFAULT_SETTINGS.textHoverPreview, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recentPeopleFirst, true);
     assert.equal(helpers.DEFAULT_SETTINGS.filterSnapshots, true);
     assert.equal(helpers.DEFAULT_SETTINGS.shortcutCheatSheet, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.excelMappingGuide, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.impactScopeHints, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.fieldTypeAssistant, true);
+    assert.match(source, /fbe-shortcut-mode-switch/);
+    assert.match(source, /Excel 对照/);
+    assert.match(source, /fbe-impact-badge/);
+    assert.match(source, /fbe-field-type-helper/);
+    assert.match(source, /fbe-locate-pulse/);
     assert.match(source, /fbe-shortcut-panel/);
     assert.match(source, /fbe-shortcut-btn/);
     assert.match(source, /Alt \+ \//);
@@ -492,6 +503,37 @@ test('classifyViewSaveClick intercepts "保存" on "你调整了排序 清除 �
     const otherSave = new MockElement('button', {}, '保存');
     otherModal.append(otherTitle, otherSave);
     assert.equal(helpers.classifyViewSaveClick(otherSave), null);
+});
+
+test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {
+    // #1 Excel guide
+    assert.deepEqual(helpers.EXCEL_GUIDE_CATEGORIES.map(c => c.key), ['model', 'formula', 'view', 'collab']);
+    assert.ok(helpers.EXCEL_TO_BITABLE_GUIDE.length >= 14);
+    assert.ok(helpers.filterExcelGuide('VLOOKUP', 'all').some(i => i.id === 'vlookup'));
+    assert.ok(helpers.filterExcelGuide('前导零', 'model').some(i => i.id === 'phone-leading-zero'));
+    assert.equal(helpers.filterExcelGuide('不存在的Excel术语', 'all').length, 0);
+
+    // #2 Impact scope hints (CN & EN + contextual Delete)
+    assert.equal(helpers.classifyActionImpact('Delete', { menuKind: 'field' })?.level, 'danger');
+    assert.equal(helpers.classifyActionImpact('Delete', { menuKind: 'field' })?.badge, '影响整表');
+    assert.equal(helpers.classifyActionImpact('Edit', { menuKind: 'field' })?.level, 'warn');
+    assert.equal(helpers.classifyActionImpact('Add Field To Group', { menuKind: 'field' })?.level, 'info');
+    assert.equal(helpers.classifyActionImpact('删除记录')?.level, 'danger');
+    assert.equal(helpers.classifyActionImpact('删除视图')?.level, 'warn');
+    assert.equal(helpers.classifyActionImpact('隐藏字段')?.level, 'info');
+    assert.equal(helpers.classifyActionImpact('创建个人视图')?.level, 'safe');
+    assert.equal(helpers.classifyActionImpact('Delete', { menuKind: '' }), null);
+    assert.equal(helpers.classifyActionImpact('无关按钮'), null);
+
+    // #3 Field type recommendations
+    assert.ok(helpers.FIELD_TYPE_RECOMMENDATIONS.length >= 15);
+    assert.equal(helpers.recommendFieldTypes('').length, 4);
+    assert.equal(helpers.recommendFieldTypes('订单号')[0]?.id, 'code-id');
+    assert.equal(helpers.recommendFieldTypes('手机号')[0]?.id, 'phone');
+    assert.equal(helpers.recommendFieldTypes('负责人')[0]?.id, 'person');
+    assert.equal(helpers.recommendFieldTypes('预算金额')[0]?.id, 'money');
+    assert.equal(helpers.recommendFieldTypes('vlookup')[0]?.id, 'link');
+    assert.equal(helpers.recommendFieldTypes('zzzz_nonexistent_xyz').length, 0);
 });
 
 test('view guard only exists on Save click and has no non-save popup triggers', () => {
