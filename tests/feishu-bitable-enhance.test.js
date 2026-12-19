@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.13.0 Phase 3 features and preserves hub update URLs', () => {
+test('metadata defines v0.14.0 Phase 4 features and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.13.0');
+    assert.equal(meta.version, '0.14.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -175,8 +175,16 @@ test('metadata defines v0.13.0 Phase 3 features and preserves hub update URLs', 
         'navFavorites',
         'fieldAliases',
         'workStateSnapshots',
+        'devToolbox',
+        'schemaExport',
+        'schemaDiff',
     ]);
-    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'personal', 'plugins', 'tools']);
+    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'personal', 'plugins', 'tools', 'pro']);
+    assert.equal(helpers.DEFAULT_SETTINGS.devToolbox, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.schemaExport, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.schemaDiff, true);
+    assert.match(source, /fbe-pro-card/);
+    assert.match(source, /fbe-schema-diff-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.navFavorites, true);
     assert.equal(helpers.DEFAULT_SETTINGS.fieldAliases, true);
     assert.equal(helpers.DEFAULT_SETTINGS.workStateSnapshots, true);
@@ -662,6 +670,53 @@ test('Phase 3 helpers: nav favorites, field aliases, and work state snapshots', 
     const normWs = helpers.normalizeWorkStateSnapshots({ 'b|t': [{ id: 'ws1', name: '复盘', state: st }] });
     assert.equal(normWs['b|t'].length, 1);
     assert.equal(normWs['b|t'][0].name, '复盘');
+});
+
+test('Phase 4 helpers: schema type labels, markdown/TSV export, schema diff, and curl example', () => {
+    assert.equal(helpers.getFieldTypeLabel(1), '文本');
+    assert.equal(helpers.getFieldTypeLabel(19), '查找引用');
+    assert.equal(helpers.getFieldTypeLabel(20), '公式');
+    assert.equal(helpers.extractFieldDescriptionText({ content: [{ text: '说明' }, '文字'] }), '说明文字');
+    assert.equal(helpers.extractFieldDescriptionText({}), '');
+
+    const schemaA = {
+        baseToken: 'app123',
+        tableId: 'tbl123',
+        tableName: '客户表',
+        viewId: 'vew123',
+        viewName: '全部',
+        fields: [
+            { fieldId: 'f1', name: '名称', type: 1, typeLabel: '文本', visibleInView: true, options: [], formula: '', linkTableId: '', description: '客户全称' },
+            { fieldId: 'f2', name: '状态', type: 3, typeLabel: '单选', visibleInView: true, options: ['待跟进', '成交'], formula: '', linkTableId: '', description: '' },
+            { fieldId: 'f3', name: '旧备注', type: 1, typeLabel: '文本', visibleInView: false, options: [], formula: '', linkTableId: '', description: '' },
+        ],
+        views: [{ viewId: 'vew123', name: '全部', filterCount: 1, sortCount: 0, groupCount: 0 }],
+    };
+    const md = helpers.formatSchemaAsMarkdown(schemaA);
+    assert.match(md, /客户表 — 字段字典/);
+    assert.match(md, /待跟进 \/ 成交/);
+    const tsv = helpers.formatSchemaAsTsv(schemaA);
+    assert.equal(tsv.split('\n').length, 4);
+
+    const schemaB = {
+        ...schemaA,
+        fields: [
+            schemaA.fields[0],
+            { ...schemaA.fields[1], options: ['待跟进', '赢单', '丢单'] },
+            { fieldId: 'f4', name: '公式列', type: 20, typeLabel: '公式', visibleInView: true, options: [], formula: '1+1', linkTableId: '', description: '' },
+        ],
+    };
+    const diff = helpers.diffTableSchemas(schemaA, schemaB);
+    assert.equal(diff.added.length, 1);
+    assert.equal(diff.added[0].fieldId, 'f4');
+    assert.equal(diff.missing.length, 1);
+    assert.equal(diff.missing[0].fieldId, 'f3');
+    assert.equal(diff.changed.length, 1);
+    assert.ok(diff.changed[0].diffs.some(d => d.includes('赢单')));
+
+    const curl = helpers.buildBitableCurlExample(schemaA);
+    assert.match(curl, /apps\/app123\/tables\/tbl123\/records/);
+    assert.match(curl, /<TOKEN>/);
 });
 
 test('view guard only exists on Save click and has no non-save popup triggers', () => {

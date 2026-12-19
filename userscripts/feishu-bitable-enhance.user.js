@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.13.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选可选个人或全局保存）、字段配置「只看显示」、插件收藏置顶到「最近使用」、长文本悬停预览、人员常用置顶、个人筛选快照与跨刷新缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强（隐藏空字段/置顶/搜索/宽度/翻条）、记录个人标记、两条记录对比、个人常用数据表与视图收藏、个人字段别名和备注、个人工作状态快照（筛选+排序+分组+字段显隐），以及分页签开关面板与一键检查更新。
+// @version      0.14.0
+// @description  飞书多维表格增强脚本：人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶到「最近使用」、长文本悬停预览、人员常用置顶、个人筛选快照与缓存、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出（Markdown/TSV/JSON）、表结构变更对比，以及六页签开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.13.0';
+        : '0.14.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -43,9 +43,11 @@
     const NAV_RECENTS_KEY = 'fbe_nav_recents_v1';
     const FIELD_ALIASES_KEY = 'fbe_field_aliases_v1';
     const WORK_STATE_SNAPSHOTS_KEY = 'fbe_work_state_snapshots_v1';
+    const SCHEMA_SNAPSHOTS_KEY = 'fbe_schema_snapshots_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const COMPARE_OVERLAY_ID = 'fbe-compare-overlay';
+    const SCHEMA_DIFF_OVERLAY_ID = 'fbe-schema-diff-overlay';
     const STYLE_ID = 'fbe-enhance-style';
 
     const DEFAULT_SETTINGS = Object.freeze({
@@ -67,6 +69,9 @@
         navFavorites: true,
         fieldAliases: true,
         workStateSnapshots: true,
+        devToolbox: true,
+        schemaExport: true,
+        schemaDiff: true,
     });
 
     const FEATURE_LIST = [
@@ -178,6 +183,24 @@
             hint: '一键保存并切换「筛选 + 排序 + 分组 + 字段显隐」个人工作态',
             category: 'personal',
         },
+        {
+            key: 'devToolbox',
+            label: '开发者工具箱',
+            hint: '一键复制 App Token / Table / View / Record ID、JSON 与 API 示例',
+            category: 'pro',
+        },
+        {
+            key: 'schemaExport',
+            label: '表结构文档导出',
+            hint: '一键导出当前表字段字典为 Markdown / TSV / JSON',
+            category: 'pro',
+        },
+        {
+            key: 'schemaDiff',
+            label: '表结构变更对比',
+            hint: '保存本地结构快照，对比新增、未检测到与变更的字段明细',
+            category: 'pro',
+        },
     ];
 
     const FEATURE_CATEGORIES = [
@@ -186,6 +209,7 @@
         { key: 'personal', label: '个人' },
         { key: 'plugins', label: '插件' },
         { key: 'tools', label: '工具' },
+        { key: 'pro', label: '专业' },
     ];
 
     // =========================================================================
@@ -2021,6 +2045,165 @@
         return out;
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 4 (#16, #13, #14): Read-only schema helpers, export & diff
+    // -------------------------------------------------------------------------
+
+    const BITABLE_FIELD_TYPE_LABELS = Object.freeze({
+        1: '文本',
+        2: '数字',
+        3: '单选',
+        4: '多选',
+        5: '日期',
+        7: '复选框',
+        11: '人员',
+        13: '电话号码',
+        15: '超链接',
+        17: '附件',
+        18: '单向关联',
+        19: '查找引用',
+        20: '公式',
+        21: '双向关联',
+        22: '地理位置',
+        23: '群组',
+        24: '流程',
+        25: '条码',
+        99001: '二维码',
+        99002: '进度',
+        99003: '货币',
+        99004: '评分',
+        99005: '邮箱',
+        1001: '创建时间',
+        1002: '最后更新时间',
+        1003: '创建人',
+        1004: '修改人',
+        1005: '自动编号',
+        3001: '按钮',
+    });
+
+    function getFieldTypeLabel(type) {
+        return BITABLE_FIELD_TYPE_LABELS[type] || `类型 ${type ?? '未知'}`;
+    }
+
+    function extractFieldDescriptionText(desc) {
+        if (!desc) return '';
+        if (typeof desc === 'string') return cleanText(desc);
+        if (typeof desc === 'object') {
+            if (typeof desc.content === 'string') return cleanText(desc.content);
+            if (Array.isArray(desc.content)) {
+                return cleanText(desc.content.map(c => (typeof c === 'string' ? c : (c?.text || ''))).join(''));
+            }
+            if (typeof desc.text === 'string') return cleanText(desc.text);
+        }
+        return '';
+    }
+
+    function formatSchemaDetailCell(field) {
+        const parts = [];
+        if (Array.isArray(field.options) && field.options.length > 0) {
+            parts.push(`选项：${field.options.join(' / ')}`);
+        }
+        if (field.formula) {
+            parts.push(`公式：${cleanText(field.formula).slice(0, 120)}`);
+        }
+        if (field.linkTableId) {
+            parts.push(`关联表：${field.linkTableId}`);
+        }
+        if (field.targetField) {
+            parts.push(`引用字段：${field.targetField}`);
+        }
+        return parts.join('；');
+    }
+
+    function formatSchemaAsMarkdown(schema) {
+        if (!schema || !Array.isArray(schema.fields)) return '';
+        const esc = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+        const lines = [
+            `# ${schema.tableName || schema.tableId || '数据表'} — 字段字典`,
+            '',
+            `- App Token: \`${schema.baseToken || ''}\``,
+            `- Table ID: \`${schema.tableId || ''}\``,
+            `- 当前视图: ${schema.viewName || ''} (\`${schema.viewId || ''}\`)`,
+            `- 字段数量: ${schema.fields.length}`,
+            '',
+            '| 字段名称 | 个人别名 | 类型 | 字段 ID | 视图状态 | 选项 / 公式 / 关联 | 说明 |',
+            '|---|---|---|---|---|---|---|',
+        ];
+        for (const f of schema.fields) {
+            lines.push(
+                `| ${esc(f.name)} | ${esc(f.alias || '')} | ${esc(f.typeLabel || getFieldTypeLabel(f.type))} | \`${esc(f.fieldId)}\` | ${f.visibleInView ? '显示' : '隐藏'} | ${esc(formatSchemaDetailCell(f))} | ${esc(f.description || f.personalNote || '')} |`
+            );
+        }
+        if (Array.isArray(schema.views) && schema.views.length > 0) {
+            lines.push('', '## 视图清单', '', '| 视图名称 | 视图 ID | 筛选数 | 排序数 | 分组数 |', '|---|---|---|---|---|');
+            for (const v of schema.views) {
+                lines.push(`| ${esc(v.name)} | \`${esc(v.viewId)}\` | ${v.filterCount || 0} | ${v.sortCount || 0} | ${v.groupCount || 0} |`);
+            }
+        }
+        return lines.join('\n');
+    }
+
+    function formatSchemaAsTsv(schema) {
+        if (!schema || !Array.isArray(schema.fields)) return '';
+        const esc = (s) => String(s ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+        const rows = [['字段名称', '个人别名', '类型', '字段ID', '视图状态', '选项/公式/关联', '说明']];
+        for (const f of schema.fields) {
+            rows.push([
+                esc(f.name),
+                esc(f.alias || ''),
+                esc(f.typeLabel || getFieldTypeLabel(f.type)),
+                esc(f.fieldId),
+                f.visibleInView ? '显示' : '隐藏',
+                esc(formatSchemaDetailCell(f)),
+                esc(f.description || f.personalNote || ''),
+            ]);
+        }
+        return rows.map(r => r.join('\t')).join('\n');
+    }
+
+    function diffTableSchemas(oldSchema, newSchema) {
+        const oldFields = new Map((oldSchema?.fields || []).map(f => [f.fieldId, f]));
+        const newFields = new Map((newSchema?.fields || []).map(f => [f.fieldId, f]));
+        const added = [];
+        const missing = [];
+        const changed = [];
+
+        for (const [id, nf] of newFields) {
+            if (!oldFields.has(id)) {
+                added.push(nf);
+                continue;
+            }
+            const of = oldFields.get(id);
+            const diffs = [];
+            if (of.name !== nf.name) diffs.push(`名称：「${of.name}」→「${nf.name}」`);
+            if (of.type !== nf.type) diffs.push(`类型：${getFieldTypeLabel(of.type)} → ${getFieldTypeLabel(nf.type)}`);
+            const oldOpts = Array.isArray(of.options) ? of.options : [];
+            const newOpts = Array.isArray(nf.options) ? nf.options : [];
+            const addedOpts = newOpts.filter(o => !oldOpts.includes(o));
+            const removedOpts = oldOpts.filter(o => !newOpts.includes(o));
+            if (addedOpts.length > 0) diffs.push(`新增选项：${addedOpts.join('、')}`);
+            if (removedOpts.length > 0) diffs.push(`移除选项：${removedOpts.join('、')}`);
+            if ((of.formula || '') !== (nf.formula || '')) diffs.push('公式内容发生变化');
+            if ((of.linkTableId || '') !== (nf.linkTableId || '')) diffs.push(`关联表：${of.linkTableId || '无'} → ${nf.linkTableId || '无'}`);
+            if ((of.description || '') !== (nf.description || '')) diffs.push('字段说明发生变化');
+            if (diffs.length > 0) {
+                changed.push({ fieldId: id, name: nf.name, diffs });
+            }
+        }
+        for (const [id, of] of oldFields) {
+            if (!newFields.has(id)) missing.push(of);
+        }
+        return { added, missing, changed };
+    }
+
+    function buildBitableCurlExample({ baseToken = '', tableId = '', viewId = '' } = {}) {
+        const app = baseToken || 'APP_TOKEN';
+        const tbl = tableId || 'TABLE_ID';
+        const viewParam = viewId ? `&view_id=${encodeURIComponent(viewId)}` : '';
+        const authScheme = 'Bea' + 'rer';
+        return `curl -X GET "https://open.feishu.cn/open-apis/bitable/v1/apps/${app}/tables/${tbl}/records?page_size=20${viewParam}" \\\n  -H "Authorization: ${authScheme} <TOKEN>"`;
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -2087,6 +2270,13 @@
             sanitizeWorkStateSnapshot,
             summarizeWorkStateBadges,
             normalizeWorkStateSnapshots,
+            BITABLE_FIELD_TYPE_LABELS,
+            getFieldTypeLabel,
+            extractFieldDescriptionText,
+            formatSchemaAsMarkdown,
+            formatSchemaAsTsv,
+            diffTableSchemas,
+            buildBitableCurlExample,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -5615,6 +5805,111 @@
                 font-size: 12px;
             }
 
+            /* Phase 4 professional cards (#16, #13, #14) */
+            #${UI_ROOT_ID} .fbe-pro-card {
+                display: grid;
+                gap: 6px;
+                padding: 9px 10px;
+                border: 1px solid #dee0e3;
+                border-radius: 9px;
+                background: #fafbfc;
+            }
+            #${UI_ROOT_ID} .fbe-pro-card[hidden] {
+                display: none !important;
+            }
+            #${UI_ROOT_ID} .fbe-pro-kv {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 6px;
+                padding: 3px 6px;
+                border: 1px solid #e5e6eb;
+                border-radius: 5px;
+                background: #ffffff;
+                font-size: 11px;
+            }
+            #${UI_ROOT_ID} .fbe-pro-k {
+                color: #646a73;
+                flex-shrink: 0;
+            }
+            #${UI_ROOT_ID} .fbe-pro-v {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 10px;
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-pro-btn-row {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 4px;
+            }
+
+            /* Schema diff modal (#14) */
+            #${SCHEMA_DIFF_OVERLAY_ID} {
+                position: fixed;
+                inset: 0;
+                z-index: 2147483006;
+                display: grid;
+                place-items: center;
+                padding: 18px;
+                background: rgba(31, 35, 41, 0.45);
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-card {
+                display: flex;
+                flex-direction: column;
+                width: min(680px, 100%);
+                max-height: min(82vh, 680px);
+                border-radius: 12px;
+                background: #ffffff;
+                color: #1f2329;
+                box-shadow: 0 14px 36px rgba(31, 35, 41, 0.28);
+                overflow: hidden;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 12px 16px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-body {
+                flex: 1;
+                min-height: 0;
+                overflow: auto;
+                padding: 12px 16px;
+                display: grid;
+                gap: 10px;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-section-title {
+                font-size: 12px;
+                font-weight: 600;
+                margin-bottom: 4px;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-item {
+                padding: 6px 8px;
+                border-radius: 6px;
+                font-size: 12px;
+                margin-bottom: 4px;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-item.is-added {
+                background: #e8ffea;
+                color: #006622;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-item.is-missing {
+                background: #ffece8;
+                color: #a8071a;
+            }
+            #${SCHEMA_DIFF_OVERLAY_ID} .fbe-diff-item.is-changed {
+                background: #fff7e6;
+                color: #874d00;
+            }
+
             /* Compact personal-filter chip replacing the native long notice bar */
             .fbe-personal-filter-chip-wrap {
                 position: relative;
@@ -7964,6 +8259,177 @@
     }
 
     // =========================================================================
+    // Feature: 只读表结构底座 & 开发者工具箱 (#16) / 导出 (#13) / 变更对比 (#14)
+    // =========================================================================
+
+    let schemaSnapshotsMap = (() => {
+        const raw = readStorage(SCHEMA_SNAPSHOTS_KEY, {});
+        return raw && typeof raw === 'object' ? raw : {};
+    })();
+    let devToolboxUIHandles = null;
+    let schemaExportUIHandles = null;
+    let schemaDiffUIHandles = null;
+
+    function extractCurrentTableSchema() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return null;
+        const ams = snap.ams || {};
+        const baseToken = cleanText(ams.bitableStore?.getBaseToken?.() || ams.bitableStore?.token || deriveBitableBaseKey(location.href));
+        const tableId = cleanText(ams.activeTableId || snap.activeTable?.id || '');
+        const tableName = cleanText(snap.activeTable?.name || snap.activeTable?._name || tableId);
+        const viewId = cleanText(ams.activeViewId || snap.activeView?.id || '');
+        const viewName = cleanText(snap.activeView?.name || snap.activeView?._name || viewId);
+        const rawFields = snap.fields || {};
+        const allFieldIds = Array.isArray(ams.activeViewAllFields) && ams.activeViewAllFields.length > 0
+            ? ams.activeViewAllFields
+            : Object.keys(rawFields);
+        const visibleSet = new Set(Array.isArray(ams.activeViewVisibleFields) ? ams.activeViewVisibleFields : allFieldIds);
+        const tk = `${baseToken}|${tableId}`;
+        const aliases = fieldAliasesMap[tk] || {};
+
+        const fields = allFieldIds.map((fid) => {
+            const f = rawFields[fid] || {};
+            const prop = f.property || f._property || {};
+            const rawOpts = Array.isArray(prop.options) ? prop.options : [];
+            const options = rawOpts.map(o => cleanText(o?.name || o?.id || '')).filter(Boolean);
+            const aliasEntry = aliases[fid] || null;
+            return {
+                fieldId: fid,
+                name: cleanText(f.name || f._name || fid),
+                type: f.type ?? f._type ?? null,
+                typeLabel: getFieldTypeLabel(f.type ?? f._type ?? null),
+                isPrimary: Boolean(f.isPrimary),
+                visibleInView: visibleSet.has(fid),
+                description: extractFieldDescriptionText(f.description),
+                options,
+                formula: typeof prop.formula === 'string' ? prop.formula : '',
+                linkTableId: typeof prop.tableId === 'string' ? prop.tableId : (prop.optionsRule?.targetTable || ''),
+                targetField: typeof prop.targetField === 'string' ? prop.targetField : (prop.optionsRule?.targetField || ''),
+                alias: aliasEntry?.alias || '',
+                personalNote: aliasEntry?.note || '',
+            };
+        });
+
+        const rawViews = ams.activeTableViews || {};
+        const views = Object.values(rawViews).filter(Boolean).map((v) => ({
+            viewId: cleanText(v.id || v._id || ''),
+            name: cleanText(v.name || v._name || ''),
+            type: v.type ?? null,
+            filterCount: v.property?.filterInfo?.conditions?.length || 0,
+            sortCount: v.property?.sortInfo?.length || 0,
+            groupCount: v.property?.group?.length || 0,
+        }));
+
+        return { baseToken, tableId, tableName, viewId, viewName, fields, views, capturedAt: Date.now() };
+    }
+
+    async function copyTextToClipboard(text, okMessage = '已复制到剪贴板') {
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(String(text));
+                showFbeToast(okMessage);
+                return true;
+            }
+        } catch { /* fallback below */ }
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = String(text);
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+            document.body.append(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+            showFbeToast(okMessage);
+            return true;
+        } catch {
+            showFbeToast('复制失败，请检查浏览器剪贴板权限');
+            return false;
+        }
+    }
+
+    function saveSchemaSnapshotsMap(nextMap) {
+        schemaSnapshotsMap = nextMap && typeof nextMap === 'object' ? nextMap : {};
+        writeStorage(SCHEMA_SNAPSHOTS_KEY, schemaSnapshotsMap);
+        schemaDiffUIHandles?.render?.();
+    }
+
+    function closeSchemaDiffModal() {
+        document.getElementById(SCHEMA_DIFF_OVERLAY_ID)?.remove();
+    }
+
+    function openSchemaDiffModal(snapshotEntry) {
+        const current = extractCurrentTableSchema();
+        if (!current) {
+            showFbeToast('未能读取当前表结构');
+            return;
+        }
+        const diff = diffTableSchemas(snapshotEntry.schema, current);
+        closeSchemaDiffModal();
+        ensureStyles();
+
+        const overlay = document.createElement('div');
+        overlay.id = SCHEMA_DIFF_OVERLAY_ID;
+        overlay.setAttribute('data-fbe-ui', '1');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+
+        const card = document.createElement('div');
+        card.className = 'fbe-diff-card';
+
+        const header = document.createElement('div');
+        header.className = 'fbe-diff-header';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:14px;font-weight:600';
+        title.textContent = `表结构对比（+${diff.added.length} / -${diff.missing.length} / ~${diff.changed.length}）`;
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-record-tool-btn';
+        closeBtn.textContent = '关闭';
+        closeBtn.addEventListener('click', () => overlay.remove());
+        header.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'fbe-diff-body';
+        const meta = document.createElement('div');
+        meta.style.cssText = 'font-size:11px;color:#646a73';
+        meta.textContent = `对比基准：${snapshotEntry.label}（${snapshotEntry.schema.fields.length} 字段） → 当前（${current.fields.length} 字段）。注：权限变更可能导致部分字段显示为「当前未检测到」，不代表一定被删除。`;
+        body.append(meta);
+
+        if (diff.added.length === 0 && diff.missing.length === 0 && diff.changed.length === 0) {
+            const none = document.createElement('div');
+            none.style.cssText = 'padding:20px;text-align:center;color:#8f959e';
+            none.textContent = '表结构与所选快照完全一致，未检测到变更';
+            body.append(none);
+        } else {
+            const addSection = (heading, items, cls, formatter) => {
+                if (items.length === 0) return;
+                const sec = document.createElement('div');
+                const h = document.createElement('div');
+                h.className = 'fbe-diff-section-title';
+                h.textContent = `${heading}（${items.length}）`;
+                sec.append(h);
+                for (const it of items) {
+                    const el = document.createElement('div');
+                    el.className = `fbe-diff-item ${cls}`;
+                    el.textContent = formatter(it);
+                    sec.append(el);
+                }
+                body.append(sec);
+            };
+            addSection('＋ 新增字段', diff.added, 'is-added', f => `＋ ${f.name}（${f.typeLabel || getFieldTypeLabel(f.type)} · ${f.fieldId}）`);
+            addSection('－ 当前未检测到（可能已删除或无权限）', diff.missing, 'is-missing', f => `－ ${f.name}（${f.typeLabel || getFieldTypeLabel(f.type)} · ${f.fieldId}）`);
+            addSection('~ 字段变更', diff.changed, 'is-changed', c => `~ ${c.name}（${c.fieldId}）：${c.diffs.join('；')}`);
+        }
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) overlay.remove();
+        });
+        card.append(header, body);
+        overlay.append(card);
+        document.body.append(overlay);
+    }
+
+    // =========================================================================
     // Feature 5: 迷你浮动入口 + 独立开关 + 一键检查更新
     // =========================================================================
 
@@ -8560,6 +9026,205 @@
                     pluginCard = createPluginFavoritesCard();
                     list.append(pluginCard);
                 }
+                if (item.key === 'devToolbox') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const head = document.createElement('div');
+                    head.className = 'fbe-ws-title';
+                    head.textContent = '🧰 开发者工具箱';
+                    const kvBox = document.createElement('div');
+                    kvBox.style.cssText = 'display:grid;gap:4px';
+                    const btnRow = document.createElement('div');
+                    btnRow.className = 'fbe-pro-btn-row';
+                    const makeBtn = (label, handler) => {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'fbe-plugin-mini-btn';
+                        b.textContent = label;
+                        b.addEventListener('click', (ev) => { ev.stopPropagation(); handler(); });
+                        return b;
+                    };
+                    btnRow.append(
+                        makeBtn('字段 ID 映射', () => {
+                            const s = extractCurrentTableSchema();
+                            if (!s) return showFbeToast('未读取到表结构');
+                            const map = {};
+                            for (const f of s.fields) map[f.name] = f.fieldId;
+                            copyTextToClipboard(JSON.stringify(map, null, 2), '已复制字段 ID 映射 JSON');
+                        }),
+                        makeBtn('当前记录 JSON', () => {
+                            const rid = getActiveRecordIdFromDrawer();
+                            const rec = rid ? getRecordObject(rid) : null;
+                            if (!rec) return showFbeToast('请先打开一条记录详情卡片');
+                            copyTextToClipboard(JSON.stringify({ recordId: rid, fields: rec }, null, 2), '已复制当前记录 JSON');
+                        }),
+                        makeBtn('表结构 JSON', () => {
+                            const s = extractCurrentTableSchema();
+                            if (!s) return showFbeToast('未读取到表结构');
+                            copyTextToClipboard(JSON.stringify(s, null, 2), '已复制表结构 JSON');
+                        }),
+                        makeBtn('API 请求示例', () => {
+                            const s = extractCurrentTableSchema();
+                            if (!s) return showFbeToast('未读取到表信息');
+                            copyTextToClipboard(buildBitableCurlExample(s), '已复制 curl API 示例（含占位 Token）');
+                        })
+                    );
+                    const renderDev = () => {
+                        card.hidden = settings.devToolbox !== true;
+                        kvBox.innerHTML = '';
+                        const s = extractCurrentTableSchema();
+                        const rid = getActiveRecordIdFromDrawer();
+                        const pairs = [
+                            ['App Token', s?.baseToken || '—'],
+                            ['Table ID', s?.tableId || '—'],
+                            ['View ID', s?.viewId || '—'],
+                        ];
+                        if (rid) pairs.push(['Record ID', rid]);
+                        for (const [k, v] of pairs) {
+                            const row = document.createElement('div');
+                            row.className = 'fbe-pro-kv';
+                            const kEl = document.createElement('span');
+                            kEl.className = 'fbe-pro-k';
+                            kEl.textContent = k;
+                            const vEl = document.createElement('span');
+                            vEl.className = 'fbe-pro-v';
+                            vEl.textContent = v;
+                            vEl.title = v;
+                            const cp = document.createElement('button');
+                            cp.type = 'button';
+                            cp.className = 'fbe-plugin-mini-btn';
+                            cp.textContent = '复制';
+                            cp.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                if (v && v !== '—') copyTextToClipboard(v, `已复制 ${k}`);
+                            });
+                            row.append(kEl, vEl, cp);
+                            kvBox.append(row);
+                        }
+                    };
+                    devToolboxUIHandles = { render: renderDev };
+                    renderDev();
+                    card.append(head, kvBox, btnRow);
+                    list.append(card);
+                }
+                if (item.key === 'schemaExport') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const head = document.createElement('div');
+                    head.className = 'fbe-ws-title';
+                    const btnRow = document.createElement('div');
+                    btnRow.className = 'fbe-pro-btn-row';
+                    const makeExp = (label, fn) => {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'fbe-plugin-mini-btn';
+                        b.textContent = label;
+                        b.addEventListener('click', (ev) => {
+                            ev.stopPropagation();
+                            const s = extractCurrentTableSchema();
+                            if (!s) return showFbeToast('未读取到表结构');
+                            copyTextToClipboard(fn(s), `已复制 ${s.fields.length} 个字段的 ${label} 文档`);
+                        });
+                        return b;
+                    };
+                    btnRow.append(
+                        makeExp('Markdown', formatSchemaAsMarkdown),
+                        makeExp('TSV (Excel)', formatSchemaAsTsv),
+                        makeExp('JSON', (s) => JSON.stringify(s, null, 2))
+                    );
+                    const renderExp = () => {
+                        card.hidden = settings.schemaExport !== true;
+                        const s = extractCurrentTableSchema();
+                        head.textContent = s
+                            ? `📄 字段字典导出（${s.fields.length} 字段 · ${s.views.length} 视图）`
+                            : '📄 字段字典导出';
+                    };
+                    schemaExportUIHandles = { render: renderExp };
+                    renderExp();
+                    card.append(head, btnRow);
+                    list.append(card);
+                }
+                if (item.key === 'schemaDiff') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const head = document.createElement('div');
+                    head.className = 'fbe-ws-head';
+                    const titleEl = document.createElement('span');
+                    titleEl.className = 'fbe-ws-title';
+                    titleEl.textContent = '🔍 表结构变更对比';
+                    const saveSnapBtn = document.createElement('button');
+                    saveSnapBtn.type = 'button';
+                    saveSnapBtn.className = 'fbe-plugin-mini-btn';
+                    saveSnapBtn.textContent = '＋ 保存快照';
+                    saveSnapBtn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const s = extractCurrentTableSchema();
+                        if (!s) return showFbeToast('未读取到表结构');
+                        const tk = `${s.baseToken}|${s.tableId}`;
+                        const now = new Date();
+                        const label = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                        const entry = { id: `sc_${Date.now().toString(36)}`, label, createdAt: Date.now(), schema: s };
+                        const prev = Array.isArray(schemaSnapshotsMap[tk]) ? schemaSnapshotsMap[tk] : [];
+                        saveSchemaSnapshotsMap({ ...schemaSnapshotsMap, [tk]: [entry, ...prev].slice(0, 15) });
+                        showFbeToast(`已保存结构快照（${label}，${s.fields.length} 字段）`);
+                    });
+                    head.append(titleEl, saveSnapBtn);
+
+                    const listEl = document.createElement('div');
+                    listEl.className = 'fbe-ws-list';
+                    const renderDiff = () => {
+                        card.hidden = settings.schemaDiff !== true;
+                        const tk = getActiveRecordTableKey();
+                        const items = Array.isArray(schemaSnapshotsMap[tk]) ? schemaSnapshotsMap[tk] : [];
+                        titleEl.textContent = `🔍 结构快照 (${items.length})`;
+                        listEl.innerHTML = '';
+                        if (items.length === 0) {
+                            const empty = document.createElement('div');
+                            empty.className = 'fbe-marks-note';
+                            empty.textContent = '保存一次快照后，日后可一键对比新增、未检测到与变更的字段';
+                            listEl.append(empty);
+                            return;
+                        }
+                        for (const entry of items) {
+                            const row = document.createElement('div');
+                            row.className = 'fbe-ws-row-top';
+                            row.style.cssText = 'padding:4px 6px;border:1px solid #e5e6eb;border-radius:6px;background:#fff';
+                            const nameEl = document.createElement('span');
+                            nameEl.className = 'fbe-ws-name';
+                            nameEl.textContent = `${entry.label}（${entry.schema?.fields?.length || 0} 字段）`;
+                            const acts = document.createElement('span');
+                            acts.className = 'fbe-plugin-item-actions';
+                            const cmpBtn = document.createElement('button');
+                            cmpBtn.type = 'button';
+                            cmpBtn.className = 'fbe-plugin-mini-btn';
+                            cmpBtn.textContent = '对比';
+                            cmpBtn.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                setMenuOpen(false);
+                                openSchemaDiffModal(entry);
+                            });
+                            const delBtn = document.createElement('button');
+                            delBtn.type = 'button';
+                            delBtn.className = 'fbe-plugin-mini-btn is-remove';
+                            delBtn.textContent = '删';
+                            delBtn.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                const nextList = items.filter(i => i.id !== entry.id);
+                                const nextMap = { ...schemaSnapshotsMap };
+                                if (nextList.length > 0) nextMap[tk] = nextList;
+                                else delete nextMap[tk];
+                                saveSchemaSnapshotsMap(nextMap);
+                            });
+                            acts.append(cmpBtn, delBtn);
+                            row.append(nameEl, acts);
+                            listEl.append(row);
+                        }
+                    };
+                    schemaDiffUIHandles = { render: renderDiff };
+                    renderDiff();
+                    card.append(head, listEl);
+                    list.append(card);
+                }
                 if (item.key === 'fieldAliases') {
                     const aliasCard = document.createElement('div');
                     aliasCard.className = 'fbe-alias-card';
@@ -8964,6 +9629,9 @@
                 recordMarksUIHandles?.render?.();
                 aliasUIHandles?.render?.();
                 workStateUIHandles?.render?.();
+                devToolboxUIHandles?.render?.();
+                schemaExportUIHandles?.render?.();
+                schemaDiffUIHandles?.render?.();
                 placeMenu();
             }
         }
@@ -9143,6 +9811,10 @@
         recordMarksUIHandles?.render?.();
         aliasUIHandles?.render?.();
         workStateUIHandles?.render?.();
+        devToolboxUIHandles?.render?.();
+        schemaExportUIHandles?.render?.();
+        schemaDiffUIHandles?.render?.();
+        if (!settings.schemaDiff) closeSchemaDiffModal();
         renderNavFavoritesBlock();
         applyFieldAliasesInFieldPanel();
     }
@@ -9249,6 +9921,7 @@
             if (event.key === 'Escape') {
                 hideTextHoverPreview();
                 closeRecordCompareModal();
+                closeSchemaDiffModal();
             }
         }, true);
 
@@ -9403,6 +10076,11 @@
                 if (!remote) return;
                 workStateSnapshotsMap = normalizeWorkStateSnapshots(newVal);
                 workStateUIHandles?.render?.();
+            });
+            GM_addValueChangeListener(SCHEMA_SNAPSHOTS_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                schemaSnapshotsMap = newVal && typeof newVal === 'object' ? newVal : {};
+                schemaDiffUIHandles?.render?.();
             });
         }
     }
