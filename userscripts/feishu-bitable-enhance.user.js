@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.21.0
-// @description  飞书多维表格增强脚本（v0.21.0，共 19 项功能）：新增「表格颜色标记」（类似 Excel，右键即可给单元格 / 整行 / 整列填色，本地半透明叠加层不改原数据、支持 JSON 备份）；包含工作状态快照外置快捷按钮、精简结构快照卡片与表头复制双场景框。
+// @version      0.21.1
+// @description  飞书多维表格增强脚本（v0.21.1，共 19 项功能）：修复「表格颜色标记」填色区域超出单元格范围（不再溢出到 + 新增行、底部汇总栏或右侧空白区）；基于 _leftTable/_rightTable 精确裁切冻结列与表体边界。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.21.0';
+        : '0.21.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -2820,6 +2820,55 @@
         return { left, width: right - left };
     }
 
+    function computeGridDataBounds({
+        headerHeight = 36,
+        canvasWidth = 0,
+        canvasHeight = 0,
+        rowHeaderWidth = 0,
+        fallbackFrozenRight = 0,
+        leftTableRect = null,
+        rightTableRect = null,
+        lastRowRect = null,
+        lastColRect = null,
+        hasRows = true,
+        hasCols = true,
+    } = {}) {
+        const dataTop = Number.isFinite(rightTableRect?.y)
+            ? Math.max(0, rightTableRect.y)
+            : Number.isFinite(leftTableRect?.y)
+                ? Math.max(0, leftTableRect.y)
+                : Math.max(0, headerHeight);
+        const viewportBottom = Number.isFinite(rightTableRect?.h) && rightTableRect.h > 0
+            ? Math.min(canvasHeight, dataTop + rightTableRect.h)
+            : Number.isFinite(leftTableRect?.h) && leftTableRect.h > 0
+                ? Math.min(canvasHeight, dataTop + leftTableRect.h)
+                : canvasHeight;
+        const viewportRight = Number.isFinite(rightTableRect?.x) && Number.isFinite(rightTableRect?.w) && rightTableRect.w > 0
+            ? Math.min(canvasWidth, rightTableRect.x + rightTableRect.w)
+            : canvasWidth;
+        const frozenRight = Number.isFinite(leftTableRect?.x) && Number.isFinite(leftTableRect?.w) && leftTableRect.w >= 0
+            ? leftTableRect.x + leftTableRect.w
+            : fallbackFrozenRight;
+        const dataBottom = !hasRows
+            ? dataTop
+            : lastRowRect && Number.isFinite(lastRowRect.y) && Number.isFinite(lastRowRect.height)
+                ? Math.max(dataTop, Math.min(viewportBottom, lastRowRect.y + lastRowRect.height))
+                : viewportBottom;
+        const dataRight = !hasCols
+            ? rowHeaderWidth
+            : lastColRect && Number.isFinite(lastColRect.x) && Number.isFinite(lastColRect.width)
+                ? Math.max(rowHeaderWidth, Math.min(viewportRight, lastColRect.x + lastColRect.width))
+                : viewportRight;
+        return {
+            dataTop,
+            dataBottom,
+            dataRight,
+            viewportBottom,
+            viewportRight,
+            frozenRight: Math.max(rowHeaderWidth, Math.min(dataRight, frozenRight)),
+        };
+    }
+
     // v0.18.0 pure helpers: 表头复制 & 表结构变更自动 10 + 手动长期快照
     function escapeHtmlCellText(str) {
         return String(str ?? '')
@@ -3054,6 +3103,7 @@
             clearTableColorMarks,
             countTableColorMarks,
             computeClippedHorizontalSpan,
+            computeGridDataBounds,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -8623,9 +8673,50 @@
         for (let i = 0; i < frozenCount && i < visibleFields.length; i += 1) {
             frozenWidth += Number(snap.activeView.getColumnWidth?.(visibleFields[i]) || 0);
         }
-        const frozenRight = rowHeaderWidth + frozenWidth;
+        const leftTable = grid._leftTable;
+        const rightTable = grid._rightTable;
+        const leftTableRect = leftTable && Number.isFinite(leftTable.width)
+            ? { x: Number(leftTable.x || 0), y: Number(leftTable.y || headerHeight), w: Number(leftTable.width), h: Number(leftTable.height || 0) }
+            : null;
+        const rightTableRect = rightTable && Number.isFinite(rightTable.width)
+            ? { x: Number(rightTable.x || 0), y: Number(rightTable.y || headerHeight), w: Number(rightTable.width), h: Number(rightTable.height || 0) }
+            : null;
+        let lastRowRect = null;
+        if (visibleRecords.length > 0) {
+            try { lastRowRect = grid.getCellRect({ row: visibleRecords.length - 1, col: 0 }); } catch { lastRowRect = null; }
+        }
+        let lastColRect = null;
+        if (visibleFields.length > 0 && visibleRecords.length > 0) {
+            try { lastColRect = grid.getCellRect({ row: 0, col: visibleFields.length - 1 }); } catch { lastColRect = null; }
+        }
+        const bounds = computeGridDataBounds({
+            headerHeight,
+            canvasWidth: cr.width,
+            canvasHeight: cr.height,
+            rowHeaderWidth,
+            fallbackFrozenRight: rowHeaderWidth + frozenWidth,
+            leftTableRect,
+            rightTableRect,
+            lastRowRect,
+            lastColRect,
+            hasRows: visibleRecords.length > 0,
+            hasCols: visibleFields.length > 0,
+        });
         const rowHeight = Number(src.getRealRowHeight?.(0) || 32);
-        return { grid, src, cr, headerHeight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, rowHeight };
+        return {
+            grid,
+            src,
+            cr,
+            headerHeight: bounds.dataTop,
+            dataBottom: bounds.dataBottom,
+            dataRight: bounds.dataRight,
+            rowHeaderWidth,
+            visibleRecords,
+            visibleFields,
+            frozenCount,
+            frozenRight: bounds.frozenRight,
+            rowHeight,
+        };
     }
 
     function resolveCanvasCellAtPoint(canvas, clientX, clientY) {
@@ -8633,10 +8724,10 @@
         const snap = getInternalBitableSnapshot();
         const geo = getActiveGridGeometry(canvas, snap);
         if (!geo) return null;
-        const { grid, src, cr, headerHeight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, rowHeight } = geo;
+        const { grid, src, cr, headerHeight, dataBottom, dataRight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, rowHeight } = geo;
         const x = clientX - cr.left;
         const y = clientY - cr.top;
-        if (x < 0 || y < 0 || x > cr.width || y > cr.height) return null;
+        if (x < 0 || y < 0 || x > dataRight || y > dataBottom) return null;
 
         let matchedRow = -1;
         let recordId = null;
@@ -8662,7 +8753,7 @@
                 let cellRect;
                 try { cellRect = grid.getCellRect({ row: sampleRow, col }); } catch { continue; }
                 if (!cellRect) continue;
-                const span = computeClippedHorizontalSpan(cellRect.x, cellRect.width, col, frozenCount, rowHeaderWidth, frozenRight, cr.width);
+                const span = computeClippedHorizontalSpan(cellRect.x, cellRect.width, col, frozenCount, rowHeaderWidth, frozenRight, dataRight);
                 if (!span) continue;
                 if (x >= span.left && x < span.left + span.width) {
                     matchedCol = col;
@@ -8711,13 +8802,13 @@
             lastColorOverlaySig = '';
             return;
         }
-        const { grid, cr, headerHeight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight } = geo;
+        const { grid, cr, headerHeight, dataBottom, dataRight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight } = geo;
         let r0 = null;
         try { r0 = grid.getCellRect({ row: 0, col: 0 }); } catch { r0 = null; }
         let c0 = null;
         const scrollColIdx = frozenCount < visibleFields.length ? frozenCount : 0;
         try { c0 = visibleFields.length > 0 ? grid.getCellRect({ row: 0, col: scrollColIdx }) : null; } catch { c0 = null; }
-        const sig = `${tk}|${Math.round(cr.left)},${Math.round(cr.top)},${Math.round(cr.width)},${Math.round(cr.height)}|${Math.round(r0?.y ?? -9999)},${Math.round(c0?.x ?? -9999)}|${visibleRecords.length}|${visibleFields.length}|${frozenCount}|${counts.rows},${counts.cols},${counts.cells}`;
+        const sig = `${tk}|${Math.round(cr.left)},${Math.round(cr.top)},${Math.round(cr.width)},${Math.round(cr.height)}|${Math.round(headerHeight)},${Math.round(dataBottom)},${Math.round(dataRight)},${Math.round(frozenRight)}|${Math.round(r0?.y ?? -9999)},${Math.round(c0?.x ?? -9999)}|${visibleRecords.length}|${visibleFields.length}|${frozenCount}|${counts.rows},${counts.cols},${counts.cells}`;
         if (!force && existing && sig === lastColorOverlaySig) return;
         lastColorOverlaySig = sig;
 
@@ -8734,8 +8825,13 @@
         overlay.style.width = `${Math.round(cr.width)}px`;
         overlay.style.height = `${Math.round(cr.height)}px`;
 
+        if (dataBottom <= headerHeight || dataRight <= rowHeaderWidth) {
+            overlay.innerHTML = '';
+            return;
+        }
+
         const frag = document.createDocumentFragment();
-        const dataHeight = Math.max(0, cr.height - headerHeight);
+        const dataHeight = Math.max(0, dataBottom - headerHeight);
         const rowIndexById = new Map();
         const rowRectById = new Map();
         const colIndexById = new Map();
@@ -8765,14 +8861,14 @@
             if (cIdx !== undefined) {
                 try {
                     const rect = grid.getCellRect({ row: 0, col: cIdx });
-                    span = computeClippedHorizontalSpan(rect?.x, rect?.width, cIdx, frozenCount, rowHeaderWidth, frozenRight, cr.width);
+                    span = computeClippedHorizontalSpan(rect?.x, rect?.width, cIdx, frozenCount, rowHeaderWidth, frozenRight, dataRight);
                 } catch { span = null; }
             }
             colSpanById.set(fid, span);
             return span;
         };
 
-        // Layer 1: Columns (subtle full-height fill + crisp 3px bar under header)
+        // Layer 1: Columns (clipped strictly to dataTop..dataBottom and rowHeaderWidth..dataRight)
         for (const [fid, colorKey] of Object.entries(bucket.cols || {})) {
             const cMeta = EXCEL_COLOR_MAP.get(colorKey);
             if (!cMeta) continue;
@@ -8785,22 +8881,22 @@
             frag.append(band, bar);
         }
 
-        // Layer 2: Rows
-        const dataWidth = Math.max(0, cr.width - rowHeaderWidth);
+        // Layer 2: Rows (clipped strictly to rowHeaderWidth..dataRight and dataTop..dataBottom)
+        const dataWidth = Math.max(0, dataRight - rowHeaderWidth);
         for (const [rid, colorKey] of Object.entries(bucket.rows || {})) {
             const cMeta = EXCEL_COLOR_MAP.get(colorKey);
             if (!cMeta) continue;
             const rect = getRowRect(rid);
             if (!rect || !Number.isFinite(rect.y)) continue;
             const top = Math.max(headerHeight, rect.y);
-            const bottom = Math.min(cr.height, rect.y + rect.height);
+            const bottom = Math.min(dataBottom, rect.y + rect.height);
             if (bottom <= top) continue;
             const rowBand = document.createElement('div');
             rowBand.style.cssText = `position:absolute;left:${Math.round(rowHeaderWidth)}px;top:${Math.round(top)}px;width:${Math.round(dataWidth)}px;height:${Math.round(bottom - top)}px;background:${cMeta.fillRow};`;
             frag.append(rowBand);
         }
 
-        // Layer 3: Individual cells (crispest tint + subtle border)
+        // Layer 3: Individual cells (crispest tint + subtle border, strictly inside cell bounds)
         for (const [cellKey, colorKey] of Object.entries(bucket.cells || {})) {
             const cMeta = EXCEL_COLOR_MAP.get(colorKey);
             if (!cMeta) continue;
@@ -8811,7 +8907,7 @@
             const rect = getRowRect(rid);
             if (!rect || !Number.isFinite(rect.y)) continue;
             const top = Math.max(headerHeight, rect.y);
-            const bottom = Math.min(cr.height, rect.y + rect.height);
+            const bottom = Math.min(dataBottom, rect.y + rect.height);
             if (bottom <= top) continue;
             const span = getColSpan(fid);
             if (!span) continue;

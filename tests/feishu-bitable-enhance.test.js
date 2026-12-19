@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.21.0 release and preserves hub update URLs', () => {
+test('metadata defines v0.21.1 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.21.0');
+    assert.equal(meta.version, '0.21.1');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -759,6 +759,53 @@ test('v0.21.0 Excel-style cellColorMarks helpers normalize, update, clear, merge
         helpers.computeClippedHorizontalSpan(750, 120, 3, 1, 40, 160, 800),
         { left: 750, width: 50 }
     );
+
+    // Exact table body clipping (no overflow into + add row, footer summary bar, or right blank area)
+    const shortBounds = helpers.computeGridDataBounds({
+        headerHeight: 36,
+        canvasWidth: 1040,
+        canvasHeight: 652,
+        rowHeaderWidth: 58,
+        fallbackFrozenRight: 277,
+        leftTableRect: { x: 0, y: 36, w: 277, h: 580 },
+        rightTableRect: { x: 277, y: 36, w: 763, h: 580 },
+        lastRowRect: { x: 58, y: 500, width: 219, height: 32 },
+        lastColRect: { x: 700, y: 36, width: 200, height: 32 },
+    });
+    assert.deepEqual(shortBounds, {
+        dataTop: 36,
+        dataBottom: 532,
+        dataRight: 900,
+        viewportBottom: 616,
+        viewportRight: 1040,
+        frozenRight: 277,
+    });
+
+    const tallWideBounds = helpers.computeGridDataBounds({
+        headerHeight: 36,
+        canvasWidth: 1040,
+        canvasHeight: 652,
+        rowHeaderWidth: 58,
+        fallbackFrozenRight: 200,
+        leftTableRect: { x: 0, y: 36, w: 277, h: 580 },
+        rightTableRect: { x: 277, y: 36, w: 763, h: 580 },
+        lastRowRect: { x: 58, y: 836, width: 219, height: 32 },
+        lastColRect: { x: 1648, y: 36, width: 420, height: 32 },
+    });
+    assert.equal(tallWideBounds.dataBottom, 616);
+    assert.equal(tallWideBounds.dataRight, 1040);
+    assert.equal(tallWideBounds.frozenRight, 277);
+
+    const emptyBounds = helpers.computeGridDataBounds({
+        headerHeight: 36,
+        canvasWidth: 1040,
+        canvasHeight: 652,
+        rowHeaderWidth: 58,
+        hasRows: false,
+        hasCols: false,
+    });
+    assert.equal(emptyBounds.dataBottom, 36);
+    assert.equal(emptyBounds.dataRight, 58);
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {
