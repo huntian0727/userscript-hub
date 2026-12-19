@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.20.0 release and preserves hub update URLs', () => {
+test('metadata defines v0.21.0 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.20.0');
+    assert.equal(meta.version, '0.21.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -174,6 +174,7 @@ test('metadata defines v0.20.0 release and preserves hub update URLs', () => {
         'fieldTypeAssistant',
         'recordDetailEnhance',
         'recordMarks',
+        'cellColorMarks',
         'workStateSnapshots',
         'schemaExport',
         'schemaDiff',
@@ -193,6 +194,9 @@ test('metadata defines v0.20.0 release and preserves hub update URLs', () => {
     assert.match(source, /fbe-ws-card/);
     assert.equal(helpers.DEFAULT_SETTINGS.recordDetailEnhance, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recordMarks, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.cellColorMarks, true);
+    assert.match(source, /fbe-grid-color-overlay/);
+    assert.match(source, /fbe-grid-color-menu/);
     assert.match(source, /fbe-grid-mark-rail/);
     assert.match(source, /fbe-grid-mark-menu/);
     assert.match(source, /fbe-record-toolbar/);
@@ -596,7 +600,7 @@ test('v0.16.0 #18 filterGlobalCommands ranks prefix, substring, keyword, and ali
 });
 
 test('v0.17.0 #24 config backup helpers build, validate, strip unknown keys, summarize, and merge safely', () => {
-    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 13);
+    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 14);
     const store = {
         fbe_settings_v1: { viewGuard: false, configBackup: true },
         fbe_plugin_favorites_v1: [{ id: 'p1', name: '开发工具' }],
@@ -713,6 +717,48 @@ test('v0.18.0 header copy (Bitable + Excel) and schemaDiff auto-10 / manual long
     const declIdx = source.indexOf('let workStateQuickHandles = null;');
     const useIdx = source.indexOf('workStateQuickHandles?.render?.();');
     assert.ok(declIdx > 0 && useIdx > declIdx, 'workStateQuickHandles must be declared before use in mountLauncherUI');
+});
+
+test('v0.21.0 Excel-style cellColorMarks helpers normalize, update, clear, merge, and clip frozen columns', () => {
+    assert.ok(helpers.EXCEL_COLOR_PALETTE.length >= 6);
+    let map = {};
+    map = helpers.setCellColorMark(map, 'b|t', 'row', 'rec1', 'yellow');
+    map = helpers.setCellColorMark(map, 'b|t', 'col', 'fld2', 'blue');
+    map = helpers.setCellColorMark(map, 'b|t', 'cell', 'rec1|fld2', 'green');
+    map = helpers.setCellColorMark(map, 'b|t', 'row', 'recBad', 'not-a-color');
+    assert.deepEqual(helpers.countTableColorMarks(map, 'b|t'), { rows: 1, cols: 1, cells: 1, total: 3 });
+
+    // Merge backup preserves both existing and incoming row/col/cell entries
+    const incoming = helpers.setCellColorMark({}, 'b|t', 'row', 'rec2', 'red');
+    const merged = helpers.mergeConfigBackupValue('fbe_cell_color_marks_v1', map, incoming);
+    assert.equal(merged['b|t'].rows.rec1, 'yellow');
+    assert.equal(merged['b|t'].rows.rec2, 'red');
+    assert.equal(merged['b|t'].cols.fld2, 'blue');
+    assert.equal(merged['b|t'].cells['rec1|fld2'], 'green');
+
+    // Removing single entry and clearing table prunes empty buckets
+    map = helpers.setCellColorMark(map, 'b|t', 'cell', 'rec1|fld2', '');
+    assert.equal(helpers.countTableColorMarks(map, 'b|t').cells, 0);
+    map = helpers.clearTableColorMarks(map, 'b|t');
+    assert.equal(Object.keys(map).length, 0);
+
+    // Frozen column clipping math
+    assert.deepEqual(
+        helpers.computeClippedHorizontalSpan(20, 120, 0, 1, 40, 160, 800),
+        { left: 40, width: 100 }
+    );
+    assert.equal(
+        helpers.computeClippedHorizontalSpan(50, 100, 1, 1, 40, 160, 800),
+        null
+    );
+    assert.deepEqual(
+        helpers.computeClippedHorizontalSpan(120, 120, 1, 1, 40, 160, 800),
+        { left: 160, width: 80 }
+    );
+    assert.deepEqual(
+        helpers.computeClippedHorizontalSpan(750, 120, 3, 1, 40, 160, 800),
+        { left: 750, width: 50 }
+    );
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {

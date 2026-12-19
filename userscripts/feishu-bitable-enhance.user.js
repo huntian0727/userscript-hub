@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.20.0
-// @description  飞书多维表格增强脚本（v0.20.0，共 18 项功能）：将「工作状态快照」外置到右下角悬浮按钮（🎛），点击即弹出快捷面板一键保存/切换筛选+排序+分组+显隐组合；包含 v0.19.2 精简结构快照卡片与 v0.19.1 表头复制双场景框。
+// @version      0.21.0
+// @description  飞书多维表格增强脚本（v0.21.0，共 19 项功能）：新增「表格颜色标记」（类似 Excel，右键即可给单元格 / 整行 / 整列填色，本地半透明叠加层不改原数据、支持 JSON 备份）；包含工作状态快照外置快捷按钮、精简结构快照卡片与表头复制双场景框。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.20.0';
+        : '0.21.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -39,6 +39,7 @@
     const RECORD_DRAWER_WIDTH_KEY = 'fbe_record_drawer_width_v1';
     const RECORD_PINNED_FIELDS_KEY = 'fbe_record_pinned_fields_v1';
     const RECORD_MARKS_KEY = 'fbe_record_marks_v1';
+    const CELL_COLOR_MARKS_KEY = 'fbe_cell_color_marks_v1';
     const NAV_FAVORITES_KEY = 'fbe_nav_favorites_v1';
     const NAV_RECENTS_KEY = 'fbe_nav_recents_v1';
     const FIELD_ALIASES_KEY = 'fbe_field_aliases_v1';
@@ -71,6 +72,7 @@
         fieldTypeAssistant: true,
         recordDetailEnhance: true,
         recordMarks: true,
+        cellColorMarks: true,
         workStateSnapshots: true,
         schemaExport: true,
         schemaDiff: true,
@@ -155,6 +157,12 @@
             key: 'recordMarks',
             label: '记录个人标记',
             hint: '在表格行上右键即可直接打 ⭐/🚩/❓/📝 标记（也支持在详情顶部标记），行左侧实时显示徽标',
+            category: 'personal',
+        },
+        {
+            key: 'cellColorMarks',
+            label: '表格颜色标记',
+            hint: '类似 Excel：右键单元格/行号/列头即可给单元格、整行或整列填色（仅本地半透明高亮，不改原数据）',
             category: 'personal',
         },
         {
@@ -2584,6 +2592,7 @@
         { key: RECORD_DRAWER_WIDTH_KEY, label: '抽屉宽度记忆' },
         { key: RECORD_PINNED_FIELDS_KEY, label: '记录置顶字段' },
         { key: RECORD_MARKS_KEY, label: '记录个人标记' },
+        { key: CELL_COLOR_MARKS_KEY, label: '表格颜色标记' },
         { key: WORK_STATE_SNAPSHOTS_KEY, label: '工作状态快照' },
         { key: SCHEMA_SNAPSHOTS_KEY, label: '表结构快照' },
     ]);
@@ -2690,6 +2699,20 @@
             }
             return out;
         }
+        // Nested row/col/cell color marks map per tableKey
+        if (key === CELL_COLOR_MARKS_KEY && typeof currentVal === 'object' && typeof incomingVal === 'object' && !Array.isArray(currentVal) && !Array.isArray(incomingVal)) {
+            const out = { ...currentVal };
+            for (const [tk, bucket] of Object.entries(incomingVal)) {
+                if (!bucket || typeof bucket !== 'object') continue;
+                const cur = out[tk] && typeof out[tk] === 'object' ? out[tk] : { rows: {}, cols: {}, cells: {} };
+                out[tk] = {
+                    rows: { ...(cur.rows || {}), ...(bucket.rows || {}) },
+                    cols: { ...(cur.cols || {}), ...(bucket.cols || {}) },
+                    cells: { ...(cur.cells || {}), ...(bucket.cells || {}) },
+                };
+            }
+            return normalizeCellColorMarks(out);
+        }
         // Maps of arrays or maps of objects (marks, navFavorites, workState, schemaSnapshots, aliases, peopleUsage, pinnedFields)
         if (typeof currentVal === 'object' && typeof incomingVal === 'object' && !Array.isArray(currentVal) && !Array.isArray(incomingVal)) {
             const out = { ...currentVal };
@@ -2707,6 +2730,94 @@
             return out;
         }
         return incomingVal;
+    }
+
+    // v0.21.0 pure helpers: Excel-style local row / col / cell color highlights
+    const EXCEL_COLOR_PALETTE = Object.freeze([
+        { key: 'yellow', label: '柔黄', swatch: '#ffe042', fillRow: 'rgba(255, 224, 66, 0.24)', fillCol: 'rgba(255, 224, 66, 0.18)', fillCell: 'rgba(255, 224, 66, 0.38)', border: '#e0b400' },
+        { key: 'green', label: '浅绿', swatch: '#73d13d', fillRow: 'rgba(82, 196, 26, 0.18)', fillCol: 'rgba(82, 196, 26, 0.13)', fillCell: 'rgba(82, 196, 26, 0.30)', border: '#52c41a' },
+        { key: 'blue', label: '浅蓝', swatch: '#69a7ff', fillRow: 'rgba(51, 112, 255, 0.16)', fillCol: 'rgba(51, 112, 255, 0.12)', fillCell: 'rgba(51, 112, 255, 0.28)', border: '#3370ff' },
+        { key: 'red', label: '浅红', swatch: '#ff7875', fillRow: 'rgba(245, 74, 69, 0.17)', fillCol: 'rgba(245, 74, 69, 0.12)', fillCell: 'rgba(245, 74, 69, 0.29)', border: '#f54a45' },
+        { key: 'purple', label: '浅紫', swatch: '#b37feb', fillRow: 'rgba(146, 84, 222, 0.17)', fillCol: 'rgba(146, 84, 222, 0.12)', fillCell: 'rgba(146, 84, 222, 0.29)', border: '#9254de' },
+        { key: 'orange', label: '浅橙', swatch: '#ffc069', fillRow: 'rgba(250, 140, 22, 0.19)', fillCol: 'rgba(250, 140, 22, 0.14)', fillCell: 'rgba(250, 140, 22, 0.32)', border: '#fa8c16' },
+    ]);
+    const EXCEL_COLOR_MAP = new Map(EXCEL_COLOR_PALETTE.map(c => [c.key, c]));
+
+    function normalizeCellColorMarks(raw) {
+        const out = {};
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+        const sanitizeBucket = (obj) => {
+            const clean = {};
+            if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return clean;
+            for (const [k, v] of Object.entries(obj)) {
+                if (!k) continue;
+                const colorKey = String(v || '');
+                if (EXCEL_COLOR_MAP.has(colorKey)) clean[k] = colorKey;
+            }
+            return clean;
+        };
+        for (const [tk, bucket] of Object.entries(raw)) {
+            if (!tk || !bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+            const rows = sanitizeBucket(bucket.rows);
+            const cols = sanitizeBucket(bucket.cols);
+            const cells = sanitizeBucket(bucket.cells);
+            if (Object.keys(rows).length || Object.keys(cols).length || Object.keys(cells).length) {
+                out[tk] = { rows, cols, cells };
+            }
+        }
+        return out;
+    }
+
+    function setCellColorMark(rawMap, tableKey, scope, targetKey, colorKey) {
+        const next = normalizeCellColorMarks(rawMap);
+        if (!tableKey || !targetKey) return next;
+        const field = scope === 'row' ? 'rows' : scope === 'col' ? 'cols' : scope === 'cell' ? 'cells' : '';
+        if (!field) return next;
+        const cur = next[tableKey]
+            ? { rows: { ...next[tableKey].rows }, cols: { ...next[tableKey].cols }, cells: { ...next[tableKey].cells } }
+            : { rows: {}, cols: {}, cells: {} };
+        if (colorKey && EXCEL_COLOR_MAP.has(colorKey)) {
+            cur[field][targetKey] = colorKey;
+        } else {
+            delete cur[field][targetKey];
+        }
+        if (Object.keys(cur.rows).length || Object.keys(cur.cols).length || Object.keys(cur.cells).length) {
+            next[tableKey] = cur;
+        } else {
+            delete next[tableKey];
+        }
+        return next;
+    }
+
+    function clearTableColorMarks(rawMap, tableKey) {
+        const next = normalizeCellColorMarks(rawMap);
+        if (tableKey) delete next[tableKey];
+        return next;
+    }
+
+    function countTableColorMarks(rawMap, tableKey) {
+        const bucket = rawMap && tableKey ? rawMap[tableKey] : null;
+        if (!bucket || typeof bucket !== 'object') return { rows: 0, cols: 0, cells: 0, total: 0 };
+        const rows = bucket.rows ? Object.keys(bucket.rows).length : 0;
+        const cols = bucket.cols ? Object.keys(bucket.cols).length : 0;
+        const cells = bucket.cells ? Object.keys(bucket.cells).length : 0;
+        return { rows, cols, cells, total: rows + cols + cells };
+    }
+
+    function computeClippedHorizontalSpan(cellX, cellWidth, colIndex, frozenCount, rowHeaderWidth, frozenRight, canvasWidth) {
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellWidth) || cellWidth <= 0) return null;
+        let left = cellX;
+        let right = cellX + cellWidth;
+        if (colIndex < frozenCount) {
+            left = Math.max(left, rowHeaderWidth);
+            right = Math.min(right, frozenRight, canvasWidth);
+        } else {
+            if (right <= frozenRight) return null;
+            left = Math.max(left, frozenRight);
+            right = Math.min(right, canvasWidth);
+        }
+        if (right <= left) return null;
+        return { left, width: right - left };
     }
 
     // v0.18.0 pure helpers: 表头复制 & 表结构变更自动 10 + 手动长期快照
@@ -2937,6 +3048,12 @@
             computeSchemaFingerprint,
             normalizeSchemaSnapshotsV2,
             recordSchemaSnapshotEntry,
+            EXCEL_COLOR_PALETTE,
+            normalizeCellColorMarks,
+            setCellColorMark,
+            clearTableColorMarks,
+            countTableColorMarks,
+            computeClippedHorizontalSpan,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -7859,6 +7976,9 @@
         if (nextKey !== lastSeenViewKey) {
             lastSeenViewKey = nextKey;
             closeActiveModal();
+            lastColorOverlaySig = '';
+            renderGridColorOverlay(true);
+            cellColorUIHandles?.render?.();
         }
     }
 
@@ -8396,6 +8516,12 @@
         return raw && typeof raw === 'object' ? raw : {};
     })();
     let recordMarksMap = normalizeRecordMarks(readStorage(RECORD_MARKS_KEY, {}));
+    let cellColorMarksMap = normalizeCellColorMarks(readStorage(CELL_COLOR_MARKS_KEY, {}));
+    let cellColorUIHandles = null;
+    let lastGridContextTarget = null;
+    let lastGridColorScope = 'cell';
+    let lastColorOverlaySig = '';
+    let colorOverlayRaf = 0;
     let recordHideEmpty = false;
     let recordFieldQuery = '';
     let compareRecordA = null; // { recordId, title, tableKey }
@@ -8464,6 +8590,370 @@
         }
         showFbeToast('未能直接打开该记录，请确认当前处于对应数据表');
         return false;
+    }
+
+    function saveCellColorMarksMap(nextMap) {
+        cellColorMarksMap = normalizeCellColorMarks(nextMap);
+        writeStorage(CELL_COLOR_MARKS_KEY, cellColorMarksMap);
+        lastColorOverlaySig = '';
+        renderGridColorOverlay(true);
+        cellColorUIHandles?.render?.();
+    }
+
+    function getActiveGridGeometry(canvas, snap) {
+        if (!canvas || !snap?.grid) return null;
+        const grid = snap.grid;
+        const src = grid.source;
+        if (!src) return null;
+        try {
+            if (src.isGrouped || src.isHierarchyValid?.()) return null;
+        } catch { /* ignore */ }
+        const cr = canvas.getBoundingClientRect();
+        if (cr.width < 100 || cr.height < 60) return null;
+        const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
+        const rowHeaderWidth = Number(grid.rowHeaderWidth || grid.getRowHeaderWidth?.() || 0);
+        const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
+        const visibleFields = snap.activeView.getVisibleFields?.() || [];
+        const frozenCount = Math.max(0, Number(
+            src.visibleFrozenCount
+            ?? snap.activeView.getVisibleFrozenColumnCount?.()
+            ?? 0
+        ));
+        let frozenWidth = 0;
+        for (let i = 0; i < frozenCount && i < visibleFields.length; i += 1) {
+            frozenWidth += Number(snap.activeView.getColumnWidth?.(visibleFields[i]) || 0);
+        }
+        const frozenRight = rowHeaderWidth + frozenWidth;
+        const rowHeight = Number(src.getRealRowHeight?.(0) || 32);
+        return { grid, src, cr, headerHeight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, rowHeight };
+    }
+
+    function resolveCanvasCellAtPoint(canvas, clientX, clientY) {
+        if (!canvas || typeof canvas.getBoundingClientRect !== 'function') return null;
+        const snap = getInternalBitableSnapshot();
+        const geo = getActiveGridGeometry(canvas, snap);
+        if (!geo) return null;
+        const { grid, src, cr, headerHeight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, rowHeight } = geo;
+        const x = clientX - cr.left;
+        const y = clientY - cr.top;
+        if (x < 0 || y < 0 || x > cr.width || y > cr.height) return null;
+
+        let matchedRow = -1;
+        let recordId = null;
+        if (y >= headerHeight) {
+            matchedRow = resolveCanvasScrolledRow(
+                y,
+                headerHeight,
+                visibleRecords.length,
+                rowHeight,
+                (r) => grid.getCellRect({ row: r, col: 0 })
+            );
+            if (matchedRow >= 0 && matchedRow < visibleRecords.length) {
+                recordId = visibleRecords[matchedRow] || src.getRecordIdByIndex?.(matchedRow) || null;
+            }
+        }
+
+        let matchedCol = -1;
+        let fieldId = null;
+        let fieldName = '';
+        if (x >= rowHeaderWidth && visibleFields.length > 0 && visibleRecords.length > 0) {
+            const sampleRow = matchedRow >= 0 ? matchedRow : 0;
+            for (let col = 0; col < visibleFields.length; col += 1) {
+                let cellRect;
+                try { cellRect = grid.getCellRect({ row: sampleRow, col }); } catch { continue; }
+                if (!cellRect) continue;
+                const span = computeClippedHorizontalSpan(cellRect.x, cellRect.width, col, frozenCount, rowHeaderWidth, frozenRight, cr.width);
+                if (!span) continue;
+                if (x >= span.left && x < span.left + span.width) {
+                    matchedCol = col;
+                    fieldId = visibleFields[col];
+                    fieldName = cleanText(snap.fields?.[fieldId]?.name || fieldId);
+                    break;
+                }
+            }
+        }
+
+        if (!recordId && !fieldId) return null;
+        const area = y < headerHeight ? 'col' : x < rowHeaderWidth ? 'row' : (recordId && fieldId ? 'cell' : recordId ? 'row' : 'col');
+        return {
+            area,
+            row: matchedRow,
+            col: matchedCol,
+            recordId,
+            rowTitle: recordId ? getRecordDisplayTitle(recordId) : '',
+            fieldId,
+            fieldName,
+        };
+    }
+
+    const GRID_COLOR_OVERLAY_ID = 'fbe-grid-color-overlay';
+
+    function renderGridColorOverlay(force = false) {
+        const existing = document.getElementById(GRID_COLOR_OVERLAY_ID);
+        if (!settings.cellColorMarks) {
+            existing?.remove();
+            lastColorOverlaySig = '';
+            return;
+        }
+        const tk = getActiveRecordTableKey();
+        const bucket = tk ? cellColorMarksMap[tk] : null;
+        const counts = countTableColorMarks(cellColorMarksMap, tk);
+        if (!bucket || counts.total === 0) {
+            existing?.remove();
+            lastColorOverlaySig = '';
+            return;
+        }
+        const canvas = document.querySelector('.faster-view canvas, #bitable-container canvas');
+        const snap = getInternalBitableSnapshot();
+        const geo = getActiveGridGeometry(canvas, snap);
+        if (!geo) {
+            existing?.remove();
+            lastColorOverlaySig = '';
+            return;
+        }
+        const { grid, cr, headerHeight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight } = geo;
+        let r0 = null;
+        try { r0 = grid.getCellRect({ row: 0, col: 0 }); } catch { r0 = null; }
+        let c0 = null;
+        const scrollColIdx = frozenCount < visibleFields.length ? frozenCount : 0;
+        try { c0 = visibleFields.length > 0 ? grid.getCellRect({ row: 0, col: scrollColIdx }) : null; } catch { c0 = null; }
+        const sig = `${tk}|${Math.round(cr.left)},${Math.round(cr.top)},${Math.round(cr.width)},${Math.round(cr.height)}|${Math.round(r0?.y ?? -9999)},${Math.round(c0?.x ?? -9999)}|${visibleRecords.length}|${visibleFields.length}|${frozenCount}|${counts.rows},${counts.cols},${counts.cells}`;
+        if (!force && existing && sig === lastColorOverlaySig) return;
+        lastColorOverlaySig = sig;
+
+        let overlay = existing;
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = GRID_COLOR_OVERLAY_ID;
+            overlay.dataset.fbeUi = '1';
+            overlay.style.cssText = 'position:fixed;z-index:2147481999;pointer-events:none;overflow:hidden;';
+            document.body.append(overlay);
+        }
+        overlay.style.left = `${Math.round(cr.left)}px`;
+        overlay.style.top = `${Math.round(cr.top)}px`;
+        overlay.style.width = `${Math.round(cr.width)}px`;
+        overlay.style.height = `${Math.round(cr.height)}px`;
+
+        const frag = document.createDocumentFragment();
+        const dataHeight = Math.max(0, cr.height - headerHeight);
+        const rowIndexById = new Map();
+        const rowRectById = new Map();
+        const colIndexById = new Map();
+        const colSpanById = new Map();
+
+        const getRowRect = (rid) => {
+            if (rowRectById.has(rid)) return rowRectById.get(rid);
+            if (!rowIndexById.size) {
+                for (let r = 0; r < visibleRecords.length; r += 1) rowIndexById.set(visibleRecords[r], r);
+            }
+            const rIdx = rowIndexById.get(rid);
+            let rect = null;
+            if (rIdx !== undefined) {
+                try { rect = grid.getCellRect({ row: rIdx, col: 0 }); } catch { rect = null; }
+            }
+            rowRectById.set(rid, rect);
+            return rect;
+        };
+
+        const getColSpan = (fid) => {
+            if (colSpanById.has(fid)) return colSpanById.get(fid);
+            if (!colIndexById.size) {
+                for (let c = 0; c < visibleFields.length; c += 1) colIndexById.set(visibleFields[c], c);
+            }
+            const cIdx = colIndexById.get(fid);
+            let span = null;
+            if (cIdx !== undefined) {
+                try {
+                    const rect = grid.getCellRect({ row: 0, col: cIdx });
+                    span = computeClippedHorizontalSpan(rect?.x, rect?.width, cIdx, frozenCount, rowHeaderWidth, frozenRight, cr.width);
+                } catch { span = null; }
+            }
+            colSpanById.set(fid, span);
+            return span;
+        };
+
+        // Layer 1: Columns (subtle full-height fill + crisp 3px bar under header)
+        for (const [fid, colorKey] of Object.entries(bucket.cols || {})) {
+            const cMeta = EXCEL_COLOR_MAP.get(colorKey);
+            if (!cMeta) continue;
+            const span = getColSpan(fid);
+            if (!span) continue;
+            const bar = document.createElement('div');
+            bar.style.cssText = `position:absolute;left:${Math.round(span.left)}px;top:${Math.max(0, Math.round(headerHeight - 3))}px;width:${Math.round(span.width)}px;height:3px;background:${cMeta.border};opacity:0.85;`;
+            const band = document.createElement('div');
+            band.style.cssText = `position:absolute;left:${Math.round(span.left)}px;top:${Math.round(headerHeight)}px;width:${Math.round(span.width)}px;height:${Math.round(dataHeight)}px;background:${cMeta.fillCol};`;
+            frag.append(band, bar);
+        }
+
+        // Layer 2: Rows
+        const dataWidth = Math.max(0, cr.width - rowHeaderWidth);
+        for (const [rid, colorKey] of Object.entries(bucket.rows || {})) {
+            const cMeta = EXCEL_COLOR_MAP.get(colorKey);
+            if (!cMeta) continue;
+            const rect = getRowRect(rid);
+            if (!rect || !Number.isFinite(rect.y)) continue;
+            const top = Math.max(headerHeight, rect.y);
+            const bottom = Math.min(cr.height, rect.y + rect.height);
+            if (bottom <= top) continue;
+            const rowBand = document.createElement('div');
+            rowBand.style.cssText = `position:absolute;left:${Math.round(rowHeaderWidth)}px;top:${Math.round(top)}px;width:${Math.round(dataWidth)}px;height:${Math.round(bottom - top)}px;background:${cMeta.fillRow};`;
+            frag.append(rowBand);
+        }
+
+        // Layer 3: Individual cells (crispest tint + subtle border)
+        for (const [cellKey, colorKey] of Object.entries(bucket.cells || {})) {
+            const cMeta = EXCEL_COLOR_MAP.get(colorKey);
+            if (!cMeta) continue;
+            const sep = cellKey.indexOf('|');
+            if (sep <= 0) continue;
+            const rid = cellKey.slice(0, sep);
+            const fid = cellKey.slice(sep + 1);
+            const rect = getRowRect(rid);
+            if (!rect || !Number.isFinite(rect.y)) continue;
+            const top = Math.max(headerHeight, rect.y);
+            const bottom = Math.min(cr.height, rect.y + rect.height);
+            if (bottom <= top) continue;
+            const span = getColSpan(fid);
+            if (!span) continue;
+            const cellBox = document.createElement('div');
+            cellBox.style.cssText = `position:absolute;left:${Math.round(span.left)}px;top:${Math.round(top)}px;width:${Math.round(span.width)}px;height:${Math.round(bottom - top)}px;background:${cMeta.fillCell};box-shadow:inset 0 0 0 1px ${cMeta.border};`;
+            frag.append(cellBox);
+        }
+
+        overlay.innerHTML = '';
+        overlay.append(frag);
+    }
+
+    function scheduleGridColorOverlaySync() {
+        if (!settings.cellColorMarks || colorOverlayRaf) return;
+        colorOverlayRaf = requestAnimationFrame(() => {
+            colorOverlayRaf = 0;
+            renderGridColorOverlay(false);
+        });
+    }
+
+    function injectGridColorMenuRow() {
+        if (!settings.cellColorMarks || !lastGridContextTarget) return;
+        const target = lastGridContextTarget;
+        const menus = Array.from(document.querySelectorAll('.ud__menu[role="menu"], [role="menu"], .ud__dropdown-menu'))
+            .filter(m => !isFbeUiElement(m) && isElementVisible(m));
+        if (menus.length === 0) return;
+        const menu = menus[menus.length - 1];
+        if (menu.querySelector(':scope > .fbe-grid-color-menu')) return;
+
+        const tk = getActiveRecordTableKey();
+        if (!tk) return;
+        const availScopes = [];
+        if (target.recordId && target.fieldId) availScopes.push({ key: 'cell', label: '单元格' });
+        if (target.recordId) availScopes.push({ key: 'row', label: '整行' });
+        if (target.fieldId) availScopes.push({ key: 'col', label: '整列' });
+        if (availScopes.length === 0) return;
+
+        let activeScope = target.area === 'col' && target.fieldId
+            ? 'col'
+            : target.area === 'row' && target.recordId
+                ? 'row'
+                : (availScopes.some(s => s.key === lastGridColorScope) ? lastGridColorScope : availScopes[0].key);
+
+        const getScopeTargetKey = (scope) => {
+            if (scope === 'row') return target.recordId;
+            if (scope === 'col') return target.fieldId;
+            return `${target.recordId}|${target.fieldId}`;
+        };
+        const getCurrentColor = (scope) => {
+            const b = cellColorMarksMap[tk];
+            if (!b) return '';
+            const field = scope === 'row' ? 'rows' : scope === 'col' ? 'cols' : 'cells';
+            return b[field]?.[getScopeTargetKey(scope)] || '';
+        };
+        const closeMenu = () => {
+            const host = menu.parentElement || document.body;
+            host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        };
+
+        const wrap = document.createElement('div');
+        wrap.className = 'fbe-grid-color-menu';
+        wrap.dataset.fbeUi = '1';
+        wrap.style.cssText = 'display:grid;gap:5px;padding:6px 10px;border-bottom:1px solid #eff0f1;background:#fafbfc;font-size:12px;';
+
+        const topRow = document.createElement('div');
+        topRow.style.cssText = 'display:flex;align-items:center;gap:4px;flex-wrap:nowrap;';
+        const lbl = document.createElement('span');
+        lbl.textContent = '🎨 填色：';
+        lbl.style.cssText = 'color:#646a73;font-size:11px;white-space:nowrap;flex-shrink:0;';
+        topRow.append(lbl);
+
+        const scopeBtns = new Map();
+        const swatchRow = document.createElement('div');
+        swatchRow.style.cssText = 'display:flex;align-items:center;gap:5px;flex-wrap:nowrap;';
+
+        const renderSwatches = () => {
+            for (const [sk, sb] of scopeBtns) {
+                const active = sk === activeScope;
+                sb.style.background = active ? '#eef3ff' : '#fff';
+                sb.style.borderColor = active ? '#3370ff' : '#d0d3d6';
+                sb.style.color = active ? '#3370ff' : '#4e5969';
+                sb.style.fontWeight = active ? '600' : '400';
+            }
+            const curColor = getCurrentColor(activeScope);
+            swatchRow.innerHTML = '';
+            for (const c of EXCEL_COLOR_PALETTE) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                const isCur = curColor === c.key;
+                btn.title = `${c.label}${isCur ? '（再点取消）' : ''}`;
+                btn.style.cssText = `width:18px;height:18px;padding:0;border-radius:50%;background:${c.swatch};border:2px solid ${isCur ? '#1f2329' : 'rgba(0,0,0,0.12)'};cursor:pointer;flex-shrink:0;box-sizing:border-box;`;
+                btn.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const tKey = getScopeTargetKey(activeScope);
+                    const nextColor = isCur ? '' : c.key;
+                    saveCellColorMarksMap(setCellColorMark(cellColorMarksMap, tk, activeScope, tKey, nextColor));
+                    const scopeName = activeScope === 'row' ? '整行' : activeScope === 'col' ? `整列「${target.fieldName}」` : '单元格';
+                    showFbeToast(nextColor ? `已将${scopeName}标为${c.label}（本地视图）` : `已清除${scopeName}颜色`);
+                    closeMenu();
+                });
+                swatchRow.append(btn);
+            }
+            if (curColor) {
+                const clr = document.createElement('button');
+                clr.type = 'button';
+                clr.textContent = '清';
+                clr.title = '清除当前范围颜色';
+                clr.style.cssText = 'padding:1px 6px;border-radius:5px;border:1px solid #f5c2c0;background:#fff;color:#d83931;cursor:pointer;font-size:11px;margin-left:auto;white-space:nowrap;';
+                clr.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    saveCellColorMarksMap(setCellColorMark(cellColorMarksMap, tk, activeScope, getScopeTargetKey(activeScope), ''));
+                    showFbeToast('已清除颜色标记');
+                    closeMenu();
+                });
+                swatchRow.append(clr);
+            }
+        };
+
+        for (const sc of availScopes) {
+            const sb = document.createElement('button');
+            sb.type = 'button';
+            sb.textContent = sc.label;
+            sb.style.cssText = 'padding:1px 6px;border-radius:5px;border:1px solid #d0d3d6;background:#fff;font-size:11px;line-height:1.4;cursor:pointer;white-space:nowrap;flex-shrink:0;';
+            sb.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                activeScope = sc.key;
+                if (availScopes.length === 3) lastGridColorScope = sc.key;
+                renderSwatches();
+            });
+            scopeBtns.set(sc.key, sb);
+            topRow.append(sb);
+        }
+
+        renderSwatches();
+        wrap.append(topRow, swatchRow);
+
+        const markBar = menu.querySelector(':scope > .fbe-grid-mark-menu');
+        if (markBar) markBar.insertAdjacentElement('afterend', wrap);
+        else menu.prepend(wrap);
     }
 
     function saveRecordMarksMap(nextMap) {
@@ -10626,6 +11116,7 @@
         filterSnapshots = normalizeFilterSnapshots(readStorage(FILTER_SNAPSHOTS_KEY, []));
         filterCache = normalizeFilterCache(readStorage(FILTER_CACHE_KEY, {}));
         recordMarksMap = normalizeRecordMarks(readStorage(RECORD_MARKS_KEY, {}));
+        cellColorMarksMap = normalizeCellColorMarks(readStorage(CELL_COLOR_MARKS_KEY, {}));
         const pinnedRaw = readStorage(RECORD_PINNED_FIELDS_KEY, {});
         recordPinnedFieldsMap = (pinnedRaw && typeof pinnedRaw === 'object' && !Array.isArray(pinnedRaw)) ? pinnedRaw : {};
         recordDrawerWidth = Number(readStorage(RECORD_DRAWER_WIDTH_KEY, 0)) || 0;
@@ -12177,6 +12668,97 @@
                     renderMarksCard();
                     list.append(marksCard);
                 }
+                if (item.key === 'cellColorMarks') {
+                    const colorCard = document.createElement('div');
+                    colorCard.className = 'fbe-ws-card';
+                    const head = document.createElement('div');
+                    head.className = 'fbe-ws-head';
+                    const titleEl = document.createElement('span');
+                    titleEl.className = 'fbe-ws-title';
+                    titleEl.textContent = '🎨 表格颜色标记';
+                    const clearAllBtn = document.createElement('button');
+                    clearAllBtn.type = 'button';
+                    clearAllBtn.className = 'fbe-plugin-mini-btn is-remove';
+                    clearAllBtn.textContent = '清空本表';
+                    clearAllBtn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const tk = getActiveRecordTableKey();
+                        const counts = countTableColorMarks(cellColorMarksMap, tk);
+                        if (!counts.total) return showFbeToast('当前表暂无颜色标记');
+                        if (!window.confirm(`确定清空当前表的全部 ${counts.total} 处颜色标记吗？`)) return;
+                        saveCellColorMarksMap(clearTableColorMarks(cellColorMarksMap, tk));
+                        showFbeToast('已清空本表颜色标记');
+                    });
+                    head.append(titleEl, clearAllBtn);
+
+                    const noteEl = document.createElement('div');
+                    noteEl.className = 'fbe-marks-note';
+                    noteEl.textContent = '右键表格单元格 / 行号 / 列头 → 顶部「🎨 填色」选择颜色。仅保存在本地半透明高亮显示（支持 JSON 备份），不影响原数据与协作者。';
+
+                    const cList = document.createElement('div');
+                    cList.className = 'fbe-ws-list';
+                    const renderColorCard = () => {
+                        colorCard.hidden = settings.cellColorMarks !== true;
+                        const tk = getActiveRecordTableKey();
+                        const bucket = tk ? cellColorMarksMap[tk] : null;
+                        const counts = countTableColorMarks(cellColorMarksMap, tk);
+                        titleEl.textContent = `🎨 颜色标记（行${counts.rows}/列${counts.cols}/格${counts.cells}）`;
+                        clearAllBtn.hidden = counts.total === 0;
+                        cList.innerHTML = '';
+                        if (!bucket || counts.total === 0) return;
+                        const snap = getInternalBitableSnapshot();
+                        const entries = [];
+                        for (const [rid, ck] of Object.entries(bucket.rows || {})) {
+                            entries.push({ scope: 'row', key: rid, ck, label: `整行 · ${getRecordDisplayTitle(rid)}` });
+                        }
+                        for (const [fid, ck] of Object.entries(bucket.cols || {})) {
+                            const fn = cleanText(snap?.fields?.[fid]?.name || fid);
+                            entries.push({ scope: 'col', key: fid, ck, label: `整列 · ${fn}` });
+                        }
+                        for (const [cellKey, ck] of Object.entries(bucket.cells || {})) {
+                            const sep = cellKey.indexOf('|');
+                            const rid = sep > 0 ? cellKey.slice(0, sep) : cellKey;
+                            const fid = sep > 0 ? cellKey.slice(sep + 1) : '';
+                            const fn = cleanText(snap?.fields?.[fid]?.name || fid);
+                            entries.push({ scope: 'cell', key: cellKey, ck, label: `格 · ${getRecordDisplayTitle(rid)} / ${fn}` });
+                        }
+                        for (const e of entries.slice(0, 60)) {
+                            const cMeta = EXCEL_COLOR_MAP.get(e.ck);
+                            const row = document.createElement('div');
+                            row.className = 'fbe-snap-row';
+                            const info = document.createElement('div');
+                            info.className = 'fbe-snap-info';
+                            const dot = document.createElement('span');
+                            dot.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:50%;background:${cMeta?.swatch || '#ccc'};border:1px solid ${cMeta?.border || '#999'};flex-shrink:0;`;
+                            const lbl = document.createElement('span');
+                            lbl.className = 'fbe-snap-label';
+                            lbl.textContent = e.label;
+                            lbl.title = e.label;
+                            info.append(dot, lbl);
+                            const rm = document.createElement('button');
+                            rm.type = 'button';
+                            rm.className = 'fbe-plugin-mini-btn is-remove';
+                            rm.textContent = '×';
+                            rm.title = '移除该标记';
+                            rm.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                saveCellColorMarksMap(setCellColorMark(cellColorMarksMap, tk, e.scope, e.key, ''));
+                            });
+                            row.append(info, rm);
+                            cList.append(row);
+                        }
+                        if (entries.length > 60) {
+                            const more = document.createElement('div');
+                            more.className = 'fbe-marks-note';
+                            more.textContent = `仅展示前 60 项，共 ${entries.length} 处颜色标记`;
+                            cList.append(more);
+                        }
+                    };
+                    cellColorUIHandles = { render: renderColorCard };
+                    renderColorCard();
+                    colorCard.append(head, noteEl, cList);
+                    list.append(colorCard);
+                }
             }
             panel.append(list);
             tabPanels.set(category.key, panel);
@@ -12349,6 +12931,7 @@
                 shortcutHandles?.close?.();
                 workStateQuickHandles?.close?.();
                 recordMarksUIHandles?.render?.();
+                cellColorUIHandles?.render?.();
                 aliasUIHandles?.render?.();
                 workStateUIHandles?.render?.();
                 devToolboxUIHandles?.render?.();
@@ -12544,6 +13127,8 @@
         }
         recordMarksUIHandles?.render?.();
         renderGridMarkRail();
+        cellColorUIHandles?.render?.();
+        renderGridColorOverlay(true);
         aliasUIHandles?.render?.();
         workStateUIHandles?.render?.();
         devToolboxUIHandles?.render?.();
@@ -12746,18 +13331,29 @@
         }, true);
 
         document.addEventListener('contextmenu', (event) => {
-            if (settings.recordMarks) {
+            if (settings.recordMarks || settings.cellColorMarks) {
                 const target = event.target;
                 const cvs = target?.matches?.('canvas') ? target : target?.closest?.('.faster-view canvas, #bitable-container canvas');
                 if (cvs) {
-                    lastGridContextRecord = resolveCanvasRecordAtPoint(cvs, event.clientX, event.clientY);
-                    if (lastGridContextRecord) {
-                        setTimeout(injectGridMarkMenuRow, 90);
-                        setTimeout(injectGridMarkMenuRow, 260);
-                        setTimeout(injectGridMarkMenuRow, 500);
+                    if (settings.recordMarks) {
+                        lastGridContextRecord = resolveCanvasRecordAtPoint(cvs, event.clientX, event.clientY);
+                        if (lastGridContextRecord) {
+                            setTimeout(injectGridMarkMenuRow, 90);
+                            setTimeout(injectGridMarkMenuRow, 260);
+                            setTimeout(injectGridMarkMenuRow, 500);
+                        }
+                    }
+                    if (settings.cellColorMarks) {
+                        lastGridContextTarget = resolveCanvasCellAtPoint(cvs, event.clientX, event.clientY);
+                        if (lastGridContextTarget) {
+                            setTimeout(injectGridColorMenuRow, 95);
+                            setTimeout(injectGridColorMenuRow, 265);
+                            setTimeout(injectGridColorMenuRow, 505);
+                        }
                     }
                 } else {
                     lastGridContextRecord = null;
+                    lastGridContextTarget = null;
                 }
             }
             if (settings.impactScopeHints) {
@@ -12768,24 +13364,40 @@
 
         document.addEventListener('scroll', () => {
             if (settings.recordMarks) requestAnimationFrame(renderGridMarkRail);
+            if (settings.cellColorMarks) scheduleGridColorOverlaySync();
         }, true);
+        document.addEventListener('wheel', () => {
+            if (!settings.cellColorMarks) return;
+            scheduleGridColorOverlaySync();
+            setTimeout(scheduleGridColorOverlaySync, 80);
+            setTimeout(scheduleGridColorOverlaySync, 220);
+        }, { passive: true, capture: true });
         window.addEventListener('resize', () => {
             if (settings.recordMarks) requestAnimationFrame(renderGridMarkRail);
+            if (settings.cellColorMarks) renderGridColorOverlay(true);
         });
 
         window.addEventListener('popstate', checkViewChanged);
         window.addEventListener('hashchange', checkViewChanged);
-        setTimeout(() => { autoRecordSchemaSnapshotTick(true); renderGridMarkRail(); }, 1500);
+        setTimeout(() => { autoRecordSchemaSnapshotTick(true); renderGridMarkRail(); renderGridColorOverlay(true); }, 1500);
         setInterval(() => {
             if (document.hidden) return;
             checkViewChanged();
             runFilterCacheTick();
             autoRecordSchemaSnapshotTick();
             renderGridMarkRail();
+            renderGridColorOverlay(false);
             if (document.querySelector('.bitable-drawer-card')) {
                 scheduleRecordDrawerScan();
             }
         }, 1000);
+        // Lightweight virtual-scroll sync strictly while active table has color marks
+        setInterval(() => {
+            if (document.hidden || !settings.cellColorMarks) return;
+            const tk = getActiveRecordTableKey();
+            if (!tk || !cellColorMarksMap[tk]) return;
+            scheduleGridColorOverlaySync();
+        }, 160);
 
         if (typeof GM_addValueChangeListener === 'function') {
             GM_addValueChangeListener(SETTINGS_KEY, (_key, _oldVal, newVal, remote) => {
@@ -12826,6 +13438,13 @@
                 recordMarksMap = normalizeRecordMarks(newVal);
                 recordMarksUIHandles?.render?.();
                 updateRecordToolbarMarkState();
+            });
+            GM_addValueChangeListener(CELL_COLOR_MARKS_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                cellColorMarksMap = normalizeCellColorMarks(newVal);
+                lastColorOverlaySig = '';
+                renderGridColorOverlay(true);
+                cellColorUIHandles?.render?.();
             });
             GM_addValueChangeListener(RECORD_PINNED_FIELDS_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;
