@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.17.0 release with local JSON config backup and preserves hub update URLs', () => {
+test('metadata defines v0.18.0 trimmed & optimized release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.17.0');
+    assert.equal(meta.version, '0.18.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -156,6 +156,10 @@ test('metadata defines v0.17.0 release with local JSON config backup and preserv
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'dangerConfirm'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'columnAutoFit'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, 'pluginAutoLoad'), false);
+    // Removed in v0.18.0 per user audit
+    for (const removedKey of ['filterSummaryText', 'navFavorites', 'recordCompare', 'devToolbox', 'formulaEnhancer', 'fieldDependencyAnalysis', 'dataQualityCheck']) {
+        assert.equal(Object.prototype.hasOwnProperty.call(helpers.DEFAULT_SETTINGS, removedKey), false, `${removedKey} should be removed`);
+    }
     assert.deepEqual(helpers.FEATURE_LIST.map(f => f.key), [
         'disableMentionNotify',
         'viewGuard',
@@ -168,19 +172,12 @@ test('metadata defines v0.17.0 release with local JSON config backup and preserv
         'excelMappingGuide',
         'impactScopeHints',
         'fieldTypeAssistant',
-        'filterSummaryText',
         'recordDetailEnhance',
         'recordMarks',
-        'recordCompare',
-        'navFavorites',
         'fieldAliases',
         'workStateSnapshots',
-        'devToolbox',
         'schemaExport',
         'schemaDiff',
-        'formulaEnhancer',
-        'fieldDependencyAnalysis',
-        'dataQualityCheck',
         'globalCommandSearch',
         'configBackup',
     ]);
@@ -189,28 +186,16 @@ test('metadata defines v0.17.0 release with local JSON config backup and preserv
     assert.match(source, /fbe-backup-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.globalCommandSearch, true);
     assert.match(source, /fbe-cmd-overlay/);
-    assert.equal(helpers.DEFAULT_SETTINGS.formulaEnhancer, true);
-    assert.equal(helpers.DEFAULT_SETTINGS.fieldDependencyAnalysis, true);
-    assert.equal(helpers.DEFAULT_SETTINGS.dataQualityCheck, true);
-    assert.match(source, /fbe-formula-overlay/);
-    assert.match(source, /fbe-dep-overlay/);
-    assert.match(source, /fbe-dq-overlay/);
-    assert.equal(helpers.DEFAULT_SETTINGS.devToolbox, true);
     assert.equal(helpers.DEFAULT_SETTINGS.schemaExport, true);
     assert.equal(helpers.DEFAULT_SETTINGS.schemaDiff, true);
     assert.match(source, /fbe-pro-card/);
     assert.match(source, /fbe-schema-diff-overlay/);
-    assert.equal(helpers.DEFAULT_SETTINGS.navFavorites, true);
     assert.equal(helpers.DEFAULT_SETTINGS.fieldAliases, true);
     assert.equal(helpers.DEFAULT_SETTINGS.workStateSnapshots, true);
-    assert.match(source, /fbe-nav-fav-block/);
     assert.match(source, /fbe-alias-card/);
     assert.match(source, /fbe-ws-card/);
-    assert.equal(helpers.DEFAULT_SETTINGS.filterSummaryText, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recordDetailEnhance, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recordMarks, true);
-    assert.equal(helpers.DEFAULT_SETTINGS.recordCompare, true);
-    assert.match(source, /fbe-filter-summary-box/);
     assert.match(source, /fbe-record-toolbar/);
     assert.match(source, /fbe-marks-card/);
     assert.match(source, /fbe-compare-overlay/);
@@ -612,7 +597,7 @@ test('v0.16.0 #18 filterGlobalCommands ranks prefix, substring, keyword, and ali
 });
 
 test('v0.17.0 #24 config backup helpers build, validate, strip unknown keys, summarize, and merge safely', () => {
-    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 18);
+    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 14);
     const store = {
         fbe_settings_v1: { viewGuard: false, configBackup: true },
         fbe_plugin_favorites_v1: [{ id: 'p1', name: '开发工具' }],
@@ -660,6 +645,52 @@ test('v0.17.0 #24 config backup helpers build, validate, strip unknown keys, sum
     );
     assert.equal(mergedSettings.viewGuard, false);
     assert.equal(mergedSettings.configBackup, true);
+});
+
+test('v0.18.0 header copy (Bitable + Excel) and schemaDiff auto-10 / manual long-term retention', () => {
+    const schema = {
+        tableName: '测试表',
+        fields: [
+            { fieldId: 'f1', name: '项目<名>', type: 1, visibleInView: true, options: [], description: 'desc' },
+            { fieldId: 'f2', name: '状态', type: 3, visibleInView: true, options: ['进行中', '已完成'], description: '' },
+            { fieldId: 'f3', name: '隐藏列', type: 1, visibleInView: false, options: [], description: '' },
+        ],
+    };
+    const bPayload = helpers.buildBitableHeaderClipboardPayload(schema, false);
+    assert.equal(bPayload.format, 'fbe-bitable-schema-v1');
+    assert.equal(bPayload.fields.length, 3);
+    const bParsed = helpers.parseBitableHeaderClipboardPayload(JSON.stringify(bPayload));
+    assert.equal(bParsed.ok, true);
+    assert.equal(bParsed.fields[1].options.length, 2);
+    assert.equal(helpers.parseBitableHeaderClipboardPayload('{"bad":1}').ok, false);
+
+    const xl = helpers.buildExcelHeaderClipboardData(schema, true);
+    assert.equal(xl.fieldCount, 2);
+    assert.equal(xl.tsv, '项目<名>\t状态');
+    assert.match(xl.html, /项目&lt;名&gt;/);
+    assert.match(xl.html, /background-color:#eef3ff/);
+
+    // Manual snapshot must stay long-term even after 15 auto changes
+    let map = {};
+    const mRes = helpers.recordSchemaSnapshotEntry(map, 'b|t', schema, 'manual', '上线基线', 10, 1000);
+    assert.equal(mRes.saved, true);
+    map = mRes.map;
+    // Duplicate auto snapshot ignored
+    const dup = helpers.recordSchemaSnapshotEntry(map, 'b|t', schema, 'auto', '', 10, 1500);
+    assert.equal(dup.saved, true); // first auto saves
+    map = dup.map;
+    const dup2 = helpers.recordSchemaSnapshotEntry(map, 'b|t', schema, 'auto', '', 10, 1600);
+    assert.equal(dup2.saved, false);
+    for (let i = 1; i <= 14; i++) {
+        const changed = { ...schema, fields: [...schema.fields, { fieldId: `fx${i}`, name: `列${i}`, type: 1, options: [] }] };
+        const r = helpers.recordSchemaSnapshotEntry(map, 'b|t', changed, 'auto', '', 10, 2000 + i * 100);
+        assert.equal(r.saved, true);
+        map = r.map;
+    }
+    const list = map['b|t'];
+    assert.equal(list.filter(x => x.kind === 'manual').length, 1);
+    assert.equal(list.filter(x => x.kind === 'manual')[0].label, '上线基线');
+    assert.equal(list.filter(x => x.kind === 'auto').length, 10);
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {

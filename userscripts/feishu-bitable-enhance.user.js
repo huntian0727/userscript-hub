@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.17.0
-// @description  飞书多维表格增强脚本（含 #18 全局命令搜索 Alt+K 与 #24 本地 JSON 配置导入导出）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签共 26 项功能，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查、全局命令搜索、本地 JSON 配置导入导出，以及一键检查更新。
+// @version      0.18.0
+// @description  飞书多维表格增强脚本（v0.18.0 精简优化版，共 19 项功能）：基于人工核验反馈移除 7 项低频/重复功能，升级「表头复制（多维表带结构/Excel 带格式）」、「表结构变更对比（自动最近 10 次 + 手动长期保存）」、「字段别名与备注」与「记录个人标记」引导与生效反馈。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.17.0';
+        : '0.18.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -65,23 +65,16 @@
         textHoverPreview: true,
         recentPeopleFirst: true,
         filterSnapshots: true,
-        filterSummaryText: true,
         shortcutCheatSheet: true,
         excelMappingGuide: true,
         impactScopeHints: true,
         fieldTypeAssistant: true,
         recordDetailEnhance: true,
         recordMarks: true,
-        recordCompare: true,
-        navFavorites: true,
         fieldAliases: true,
         workStateSnapshots: true,
-        devToolbox: true,
         schemaExport: true,
         schemaDiff: true,
-        formulaEnhancer: true,
-        fieldDependencyAnalysis: true,
-        dataQualityCheck: true,
         globalCommandSearch: true,
         configBackup: true,
     });
@@ -154,12 +147,6 @@
             category: 'field',
         },
         {
-            key: 'filterSummaryText',
-            label: '筛选条件文字摘要',
-            hint: '把当前筛选条件转成易读的自然语言展示在筛选面板与徽标中',
-            category: 'view',
-        },
-        {
             key: 'recordDetailEnhance',
             label: '记录详情增强',
             hint: '记录抽屉支持隐藏空字段、常用字段置顶、搜索、记住宽度与上下翻条',
@@ -168,25 +155,13 @@
         {
             key: 'recordMarks',
             label: '记录个人标记',
-            hint: '本地给记录打 ⭐重要 / 🚩待处理 / ❓有疑问 / 📝备注，不改共享表',
-            category: 'personal',
-        },
-        {
-            key: 'recordCompare',
-            label: '两条记录对比',
-            hint: '在记录详情中设为对比 A/B，并排查看两条记录的差异字段',
-            category: 'tools',
-        },
-        {
-            key: 'navFavorites',
-            label: '表/视图收藏',
-            hint: '在左侧导航顶部固定个人常用数据表与视图，支持别名和最近访问',
+            hint: '打开任意记录行 → 点顶部 ⭐/🚩/❓/📝 标记，自动汇总到「个人 → 我的标记」',
             category: 'personal',
         },
         {
             key: 'fieldAliases',
             label: '字段别名与备注',
-            hint: '给易混字段设置仅自己可见的别名和悬浮备注，不改原字段名',
+            hint: '给易混字段设置仅自己可见的别名/备注，保存后显示在字段配置与记录详情',
             category: 'field',
         },
         {
@@ -196,39 +171,15 @@
             category: 'personal',
         },
         {
-            key: 'devToolbox',
-            label: '开发者工具箱',
-            hint: '一键复制 App Token / Table / View / Record ID、JSON 与 API 示例',
-            category: 'pro',
-        },
-        {
             key: 'schemaExport',
-            label: '表结构文档导出',
-            hint: '一键导出当前表字段字典为 Markdown / TSV / JSON',
+            label: '表头复制',
+            hint: '复制表头到多维表（带完整字段结构，可粘贴导入）或 Excel（尝试携带格式）',
             category: 'pro',
         },
         {
             key: 'schemaDiff',
             label: '表结构变更对比',
-            hint: '保存本地结构快照，对比新增、未检测到与变更的字段明细',
-            category: 'pro',
-        },
-        {
-            key: 'formulaEnhancer',
-            label: '公式工作台增强',
-            hint: '公式自动格式化、括号校验、引用提取、历史版本与常用收藏',
-            category: 'pro',
-        },
-        {
-            key: 'fieldDependencyAnalysis',
-            label: '字段依赖关系分析',
-            hint: '查看公式、查找引用与视图筛选间的正反向依赖（标注未覆盖范围）',
-            category: 'pro',
-        },
-        {
-            key: 'dataQualityCheck',
-            label: '数据质量检查',
-            hint: '扫描重复、空值、首尾空格、手机号异常、公式错误与失效快照',
+            hint: '自动记录最近 10 次结构调整；手动保存的快照将长期保留不被覆盖',
             category: 'pro',
         },
         {
@@ -2640,13 +2591,9 @@
         { key: RECORD_DRAWER_WIDTH_KEY, label: '抽屉宽度记忆' },
         { key: RECORD_PINNED_FIELDS_KEY, label: '记录置顶字段' },
         { key: RECORD_MARKS_KEY, label: '记录个人标记' },
-        { key: NAV_FAVORITES_KEY, label: '表/视图收藏' },
-        { key: NAV_RECENTS_KEY, label: '最近访问表/视图' },
         { key: FIELD_ALIASES_KEY, label: '字段别名与备注' },
         { key: WORK_STATE_SNAPSHOTS_KEY, label: '工作状态快照' },
         { key: SCHEMA_SNAPSHOTS_KEY, label: '表结构快照' },
-        { key: FORMULA_HISTORY_KEY, label: '公式历史版本' },
-        { key: FORMULA_FAVORITES_KEY, label: '常用公式收藏' },
     ]);
 
     const BACKUP_KEY_SET = new Set(BACKUP_STORAGE_KEYS.map(item => item.key));
@@ -2770,6 +2717,146 @@
         return incomingVal;
     }
 
+    // v0.18.0 pure helpers: 表头复制 & 表结构变更自动 10 + 手动长期快照
+    function escapeHtmlCellText(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function buildBitableHeaderClipboardPayload(schema, onlyVisible = false) {
+        const fields = (schema?.fields || [])
+            .filter(f => !onlyVisible || f.visibleInView !== false)
+            .map(f => ({
+                name: cleanText(f.name || ''),
+                type: f.type,
+                typeLabel: f.typeLabel || getFieldTypeLabel(f.type),
+                options: Array.isArray(f.options) ? f.options.slice(0, 200) : [],
+                description: cleanText(f.description || ''),
+                formula: typeof f.formula === 'string' ? f.formula : '',
+                linkTableId: typeof f.linkTableId === 'string' ? f.linkTableId : '',
+                targetField: typeof f.targetField === 'string' ? f.targetField : '',
+                visibleInView: f.visibleInView !== false,
+            }))
+            .filter(f => f.name);
+        return {
+            format: 'fbe-bitable-schema-v1',
+            sourceTable: cleanText(schema?.tableName || ''),
+            exportedAt: new Date().toISOString(),
+            fields,
+        };
+    }
+
+    function parseBitableHeaderClipboardPayload(rawText) {
+        let parsed = null;
+        try { parsed = JSON.parse(String(rawText || '')); } catch {
+            return { ok: false, error: '剪贴板内容不是有效的表头结构 JSON，请先在源表点「复制到多维表」' };
+        }
+        if (!parsed || parsed.format !== 'fbe-bitable-schema-v1' || !Array.isArray(parsed.fields)) {
+            return { ok: false, error: '未识别到多维表表头结构格式（fbe-bitable-schema-v1）' };
+        }
+        const fields = parsed.fields
+            .filter(f => f && typeof f === 'object' && cleanText(f.name))
+            .map(f => ({
+                name: cleanText(f.name).slice(0, 80),
+                type: Number.isFinite(Number(f.type)) ? Number(f.type) : 1,
+                options: Array.isArray(f.options) ? f.options.map(o => cleanText(o)).filter(Boolean).slice(0, 200) : [],
+                description: cleanText(f.description || ''),
+                formula: typeof f.formula === 'string' ? f.formula : '',
+            }));
+        if (fields.length === 0) return { ok: false, error: '结构中没有可导入的字段' };
+        return { ok: true, sourceTable: cleanText(parsed.sourceTable || ''), fields };
+    }
+
+    function buildExcelHeaderClipboardData(schema, onlyVisible = true) {
+        const fields = (schema?.fields || []).filter(f => !onlyVisible || f.visibleInView !== false);
+        const names = fields.map(f => cleanText(f.name || '')).filter(Boolean);
+        const tsv = names.join('\t');
+        const cells = names
+            .map(n => `<th style="background-color:#eef3ff;color:#1f2329;font-weight:bold;border:1px solid #d0d7de;padding:6px 10px;text-align:left;">${escapeHtmlCellText(n)}</th>`)
+            .join('');
+        const html = `<table><thead><tr>${cells}</tr></thead></table>`;
+        return { html, tsv, fieldCount: names.length };
+    }
+
+    function computeSchemaFingerprint(schema) {
+        const fields = (schema?.fields || []).map(f => ({
+            id: f.fieldId || f.id || '',
+            n: cleanText(f.name || ''),
+            t: f.type ?? '',
+            o: Array.isArray(f.options) ? f.options : [],
+            fm: f.formula || '',
+            lk: f.linkTableId || '',
+            tf: f.targetField || '',
+            d: cleanText(f.description || ''),
+        })).sort((a, b) => a.id.localeCompare(b.id) || a.n.localeCompare(b.n));
+        return JSON.stringify(fields);
+    }
+
+    function normalizeSchemaSnapshotsV2(raw) {
+        const out = {};
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+        for (const [tk, list] of Object.entries(raw)) {
+            if (!Array.isArray(list)) continue;
+            const cleaned = list
+                .filter(e => e && typeof e === 'object' && e.schema && Array.isArray(e.schema.fields))
+                .map(e => ({
+                    id: String(e.id || `sc_${e.createdAt || Date.now()}`),
+                    kind: e.kind === 'manual' ? 'manual' : 'auto',
+                    label: cleanText(e.label || ''),
+                    createdAt: Number(e.createdAt) || 0,
+                    fingerprint: typeof e.fingerprint === 'string' && e.fingerprint ? e.fingerprint : computeSchemaFingerprint(e.schema),
+                    schema: e.schema,
+                }));
+            if (cleaned.length > 0) out[tk] = cleaned;
+        }
+        return out;
+    }
+
+    function recordSchemaSnapshotEntry(rawMap, tableKey, schema, kind = 'auto', customLabel = '', maxAuto = 10, nowMs = Date.now()) {
+        const map = normalizeSchemaSnapshotsV2(rawMap);
+        if (!tableKey || !schema || !Array.isArray(schema.fields)) return { map, saved: false, entry: null };
+        const list = Array.isArray(map[tableKey]) ? map[tableKey] : [];
+        const fingerprint = computeSchemaFingerprint(schema);
+        const manualList = list.filter(i => i.kind === 'manual');
+        const autoList = list.filter(i => i.kind !== 'manual');
+
+        if (kind === 'auto') {
+            // Skip duplicate if latest auto snapshot already matches current structure
+            if (autoList.length > 0 && autoList[0].fingerprint === fingerprint) {
+                return { map, saved: false, entry: null };
+            }
+            const d = new Date(nowMs);
+            const ts = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+            const entry = {
+                id: `sca_${nowMs.toString(36)}`,
+                kind: 'auto',
+                label: customLabel || `自动记录 ${ts}`,
+                createdAt: nowMs,
+                fingerprint,
+                schema,
+            };
+            const nextAuto = [entry, ...autoList].slice(0, Math.max(1, maxAuto));
+            map[tableKey] = [...manualList, ...nextAuto];
+            return { map, saved: true, entry };
+        }
+
+        const d = new Date(nowMs);
+        const ts = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const entry = {
+            id: `scm_${nowMs.toString(36)}`,
+            kind: 'manual',
+            label: cleanText(customLabel || '') || `手动基线 ${ts}`,
+            createdAt: nowMs,
+            fingerprint,
+            schema,
+        };
+        map[tableKey] = [entry, ...manualList, ...autoList];
+        return { map, saved: true, entry };
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             compareScriptVersions,
@@ -2852,6 +2939,12 @@
             parseConfigBackupPayload,
             summarizeConfigBackup,
             mergeConfigBackupValue,
+            buildBitableHeaderClipboardPayload,
+            parseBitableHeaderClipboardPayload,
+            buildExcelHeaderClipboardData,
+            computeSchemaFingerprint,
+            normalizeSchemaSnapshotsV2,
+            recordSchemaSnapshotEntry,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -4936,9 +5029,7 @@
         const baseStatus = matchingSnapshot
             ? `当前：个人快照「${matchingSnapshot.name}」`
             : '当前：个人筛选缓存（仅本地）';
-        const readable = settings.filterSummaryText
-            ? `\n${formatFilterReadableSummary(current, getFieldNameMap(snap.fields))}`
-            : '';
+        const readable = '';
         ensurePersonalFilterChip(`${baseStatus}${readable}`);
     }
 
@@ -5056,7 +5147,7 @@
     }
 
     function scanAndInjectFilterSnapshotPanel() {
-        if ((!settings.filterSnapshots && !settings.filterSummaryText) || !document.body) return;
+        if (!settings.filterSnapshots || !document.body) return;
         const panels = Array.from(document.querySelectorAll('.bitable-intelligent-filter')).filter(isElementVisible);
         for (const panel of panels) {
             const content = panel.querySelector('.bitable-intelligent-filter__content');
@@ -5064,7 +5155,7 @@
 
             // #22 Filter condition readable natural-language summary
             let summaryBox = content.querySelector(':scope > .fbe-filter-summary-box');
-            if (settings.filterSummaryText) {
+            if (false) {
                 const snap = getInternalBitableSnapshot();
                 const filterInfo = sanitizeFilterInfoSnapshot(snap?.activeView?.property?.filterInfo);
                 if (filterInfo.conditions.length > 0) {
@@ -8654,7 +8745,7 @@
                     row1.append(hideBtn, searchInput, prevBtn, nextBtn, widthBtn);
                 }
 
-                if (settings.recordCompare) {
+                if (false && settings.recordCompare) {
                     const setABtn = document.createElement('button');
                     setABtn.type = 'button';
                     setABtn.className = 'fbe-record-tool-btn fbe-record-compare-set';
@@ -8722,7 +8813,7 @@
                                 title: getRecordDisplayTitle(rid),
                                 note: noteVal,
                             }));
-                            showFbeToast(`已标记为「${tag.label}」（仅本地）`);
+                            showFbeToast(`已标记为「${tag.label}」（已在「个人 → 我的标记」生效）`);
                         }
                     });
                     row2.append(btn);
@@ -8854,7 +8945,8 @@
         workStateUIHandles?.render?.();
     }
 
-    function recordCurrentNavVisit() {
+    function recordCurrentNavVisit() { /* removed in v0.18.0 */ }
+    function _unusedRecordNavVisit() {
         if (!settings.navFavorites) return;
         const meta = getCurrentNavMeta();
         if (!meta.baseKey || !meta.tableId) return;
@@ -8895,6 +8987,9 @@
     }
 
     function renderNavFavoritesBlock() {
+        document.querySelectorAll('.fbe-nav-fav-block').forEach(el => el.remove());
+    }
+    function _unusedNavFavStart() {
         if (!settings.navFavorites) {
             document.querySelectorAll('.fbe-nav-fav-block').forEach(el => el.remove());
             return;
@@ -9118,10 +9213,21 @@
     // Feature: 只读表结构底座 & 开发者工具箱 (#16) / 导出 (#13) / 变更对比 (#14)
     // =========================================================================
 
-    let schemaSnapshotsMap = (() => {
-        const raw = readStorage(SCHEMA_SNAPSHOTS_KEY, {});
-        return raw && typeof raw === 'object' ? raw : {};
-    })();
+    let schemaSnapshotsMap = normalizeSchemaSnapshotsV2(readStorage(SCHEMA_SNAPSHOTS_KEY, {}));
+    let lastAutoSchemaCheckAt = 0;
+    function autoRecordSchemaSnapshotTick() {
+        if (!settings.schemaDiff) return;
+        const now = Date.now();
+        if (now - lastAutoSchemaCheckAt < 5000) return;
+        lastAutoSchemaCheckAt = now;
+        const s = extractCurrentTableSchema();
+        if (!s || !s.baseToken || !s.tableId || !s.fields?.length) return;
+        const tk = `${s.baseToken}|${s.tableId}`;
+        const res = recordSchemaSnapshotEntry(schemaSnapshotsMap, tk, s, 'auto', '', 10, now);
+        if (res.saved) {
+            saveSchemaSnapshotsMap(res.map);
+        }
+    }
     let devToolboxUIHandles = null;
     let schemaExportUIHandles = null;
     let schemaDiffUIHandles = null;
@@ -9204,9 +9310,86 @@
     }
 
     function saveSchemaSnapshotsMap(nextMap) {
-        schemaSnapshotsMap = nextMap && typeof nextMap === 'object' ? nextMap : {};
+        schemaSnapshotsMap = normalizeSchemaSnapshotsV2(nextMap);
         writeStorage(SCHEMA_SNAPSHOTS_KEY, schemaSnapshotsMap);
         schemaDiffUIHandles?.render?.();
+    }
+
+    async function copyExcelHeadersWithFormat(schema) {
+        const { html, tsv, fieldCount } = buildExcelHeaderClipboardData(schema, true);
+        if (!fieldCount) {
+            showFbeToast('当前视图没有可复制的显示字段');
+            return;
+        }
+        try {
+            if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                await navigator.clipboard.write([
+                    new ClipboardItem({
+                        'text/html': new Blob([html], { type: 'text/html' }),
+                        'text/plain': new Blob([tsv], { type: 'text/plain' }),
+                    }),
+                ]);
+                showFbeToast(`已复制 ${fieldCount} 个表头到 Excel（含样式格式 + 纯文本）`);
+                return;
+            }
+        } catch { /* fallback to plain text TSV */ }
+        copyTextToClipboard(tsv, `已复制 ${fieldCount} 个表头到 Excel（纯文本格式）`);
+    }
+
+    async function pasteImportBitableHeadersToActiveTable() {
+        const snap = getInternalBitableSnapshot();
+        const cm = snap?.commandManager;
+        const tableId = snap?.ams?.activeTableId;
+        const viewId = snap?.ams?.activeViewId;
+        if (!cm || !tableId || !viewId) {
+            showFbeToast('未检测到当前可编辑的数据表');
+            return;
+        }
+        let raw = '';
+        try {
+            raw = await navigator.clipboard.readText();
+        } catch { /* prompt fallback */ }
+        if (!raw) {
+            raw = window.prompt('请粘贴从源表「复制到多维表」复制出的表头结构 JSON：', '') || '';
+        }
+        if (!raw.trim()) return;
+        const parsed = parseBitableHeaderClipboardPayload(raw);
+        if (!parsed.ok) {
+            showFbeToast(parsed.error);
+            return;
+        }
+        const existingNames = new Set(Object.values(snap.fields || {}).map(f => cleanText(f?.name || '')));
+        let created = 0;
+        let skipped = 0;
+        let failed = 0;
+        for (const f of parsed.fields) {
+            if (existingNames.has(f.name)) {
+                skipped += 1;
+                continue;
+            }
+            const data = { name: f.name, type: f.type, property: {} };
+            if ((f.type === 3 || f.type === 4) && f.options.length > 0) {
+                data.property.options = f.options.map((optName, idx) => ({
+                    name: optName,
+                    color: idx % 10,
+                }));
+            }
+            if (f.description) data.description = { text: f.description };
+            try {
+                const res = cm.execute({ cmd: 'AddField', tableId, viewId, data });
+                if (res && res.result === 2) {
+                    created += 1;
+                    existingNames.add(f.name);
+                } else {
+                    failed += 1;
+                }
+            } catch {
+                failed += 1;
+            }
+        }
+        showFbeToast(`表头结构导入完成：新增 ${created} 个，跳过同名 ${skipped} 个${failed ? `，失败 ${failed} 个（关联/公式等需手动复核）` : ''}`);
+        schemaDiffUIHandles?.render?.();
+        schemaExportUIHandles?.render?.();
     }
 
     function closeSchemaDiffModal() {
@@ -9771,24 +9954,27 @@
         const items = [];
         const add = (item) => items.push(item);
 
-        // 1. Direct tool modals & actions
+        // 1. Direct tool modals & actions (v0.18.0 trimmed removed features)
         add({
-            id: 'act:formula', categoryLabel: '专业', label: '打开公式工作台',
-            subtitle: '格式化 / 括号校验 / 引用提取 / 历史版本 / 收藏',
-            keywords: 'formula gongshi 工作台 历史 格式化 校验',
-            run: () => openFormulaWorkbenchModal(),
+            id: 'act:header-bitable', categoryLabel: '专业', label: '复制表头到多维表（带字段结构）',
+            subtitle: '含字段名、类型、选项、公式与说明，可在目标表粘贴导入',
+            keywords: 'header copy bitable 表头 复制 多维表',
+            run: () => {
+                const s = extractCurrentTableSchema();
+                if (!s) return showFbeToast('未读取到表结构');
+                const payload = buildBitableHeaderClipboardPayload(s, false);
+                copyTextToClipboard(JSON.stringify(payload, null, 2), `已复制 ${payload.fields.length} 个字段结构（可到目标表粘贴导入）`);
+            },
         });
         add({
-            id: 'act:dep', categoryLabel: '专业', label: '分析字段依赖关系',
-            subtitle: '正反向依赖树（标注未覆盖范围）',
-            keywords: 'dependency yilai 依赖 影响 删除字段',
-            run: () => openFieldDependencyModal(),
-        });
-        add({
-            id: 'act:dq', categoryLabel: '专业', label: '发起数据质量检查',
-            subtitle: '重复 / 空值 / 空格 / 电话格式 / 公式错误 / 失效快照',
-            keywords: 'quality zhijian 质检 重复 空值 空格',
-            run: () => openDataQualityModal(),
+            id: 'act:header-excel', categoryLabel: '专业', label: '复制表头到 Excel（尝试带格式）',
+            subtitle: '优先写入加粗浅蓝底 HTML 表头，不支持时自动退回纯文本',
+            keywords: 'header copy excel 表头 复制 tsv',
+            run: () => {
+                const s = extractCurrentTableSchema();
+                if (!s) return showFbeToast('未读取到表结构');
+                copyExcelHeadersWithFormat(s);
+            },
         });
         add({
             id: 'act:shortcut', categoryLabel: '工具', label: '打开快捷键速查 & Excel 对照',
@@ -9807,46 +9993,6 @@
             subtitle: '支持选择文件或粘贴 JSON（可选合并/覆盖）',
             keywords: 'backup import json 恢复 导入 配置',
             run: () => openConfigBackupImportModal(),
-        });
-        add({
-            id: 'act:export-md', categoryLabel: '导出', label: '复制表结构 Markdown 文档',
-            subtitle: '含字段名、别名、类型、ID、显隐、选项与公式',
-            keywords: 'export markdown schema 导出 文档 字段字典',
-            run: () => {
-                const s = extractCurrentTableSchema();
-                if (!s) return showFbeToast('未读取到表结构');
-                copyTextToClipboard(formatSchemaAsMarkdown(s), '已复制 Markdown 字段字典');
-            },
-        });
-        add({
-            id: 'act:export-tsv', categoryLabel: '导出', label: '复制表结构 TSV（可粘贴 Excel）',
-            subtitle: '字段字典表格格式',
-            keywords: 'export tsv excel 导出',
-            run: () => {
-                const s = extractCurrentTableSchema();
-                if (!s) return showFbeToast('未读取到表结构');
-                copyTextToClipboard(formatSchemaAsTsv(s), '已复制 TSV 字段字典');
-            },
-        });
-        add({
-            id: 'act:copy-schema-json', categoryLabel: '开发', label: '复制表结构 JSON',
-            subtitle: 'App Token / Table / View / Fields',
-            keywords: 'json schema api dev 开发',
-            run: () => {
-                const s = extractCurrentTableSchema();
-                if (!s) return showFbeToast('未读取到表结构');
-                copyTextToClipboard(JSON.stringify(s, null, 2), '已复制表结构 JSON');
-            },
-        });
-        add({
-            id: 'act:copy-curl', categoryLabel: '开发', label: '复制 API curl 请求示例',
-            subtitle: '仅含 <TOKEN> 占位符，不含真实密钥',
-            keywords: 'curl api token 开发',
-            run: () => {
-                const s = extractCurrentTableSchema();
-                if (!s) return showFbeToast('未读取到表信息');
-                copyTextToClipboard(buildBitableCurlExample(s), '已复制 curl API 示例（含占位 Token）');
-            },
         });
 
         // 2. Open menu tabs
@@ -10966,36 +11112,56 @@
                     card.className = 'fbe-pro-card';
                     const head = document.createElement('div');
                     head.className = 'fbe-ws-title';
+                    const tip = document.createElement('div');
+                    tip.className = 'fbe-marks-note';
+                    tip.textContent = '复制到多维表会携带字段类型、选项、说明等完整结构，切到目标表点「粘贴导入」即可批量建列；复制到 Excel 优先携带表头格式，不支持时自动降级纯文本。';
                     const btnRow = document.createElement('div');
                     btnRow.className = 'fbe-pro-btn-row';
-                    const makeExp = (label, fn) => {
-                        const b = document.createElement('button');
-                        b.type = 'button';
-                        b.className = 'fbe-plugin-mini-btn';
-                        b.textContent = label;
-                        b.addEventListener('click', (ev) => {
-                            ev.stopPropagation();
-                            const s = extractCurrentTableSchema();
-                            if (!s) return showFbeToast('未读取到表结构');
-                            copyTextToClipboard(fn(s), `已复制 ${s.fields.length} 个字段的 ${label} 文档`);
-                        });
-                        return b;
-                    };
-                    btnRow.append(
-                        makeExp('Markdown', formatSchemaAsMarkdown),
-                        makeExp('TSV (Excel)', formatSchemaAsTsv),
-                        makeExp('JSON', (s) => JSON.stringify(s, null, 2))
-                    );
+
+                    const cpBitableBtn = document.createElement('button');
+                    cpBitableBtn.type = 'button';
+                    cpBitableBtn.className = 'fbe-plugin-mini-btn';
+                    cpBitableBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;';
+                    cpBitableBtn.textContent = '复制到多维表（带结构）';
+                    cpBitableBtn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const s = extractCurrentTableSchema();
+                        if (!s) return showFbeToast('未读取到表结构');
+                        const payload = buildBitableHeaderClipboardPayload(s, false);
+                        copyTextToClipboard(JSON.stringify(payload, null, 2), `已复制 ${payload.fields.length} 个字段结构，可到目标多维表点「粘贴导入」`);
+                    });
+
+                    const pasteBitableBtn = document.createElement('button');
+                    pasteBitableBtn.type = 'button';
+                    pasteBitableBtn.className = 'fbe-plugin-mini-btn';
+                    pasteBitableBtn.textContent = '粘贴导入到当前表';
+                    pasteBitableBtn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        pasteImportBitableHeadersToActiveTable();
+                    });
+
+                    const cpExcelBtn = document.createElement('button');
+                    cpExcelBtn.type = 'button';
+                    cpExcelBtn.className = 'fbe-plugin-mini-btn';
+                    cpExcelBtn.textContent = '复制到 Excel（带格式）';
+                    cpExcelBtn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const s = extractCurrentTableSchema();
+                        if (!s) return showFbeToast('未读取到表结构');
+                        copyExcelHeadersWithFormat(s);
+                    });
+
+                    btnRow.append(cpBitableBtn, pasteBitableBtn, cpExcelBtn);
                     const renderExp = () => {
                         card.hidden = settings.schemaExport !== true;
                         const s = extractCurrentTableSchema();
                         head.textContent = s
-                            ? `📄 字段字典导出（${s.fields.length} 字段 · ${s.views.length} 视图）`
-                            : '📄 字段字典导出';
+                            ? `📋 表头复制（当前表 ${s.fields.length} 字段）`
+                            : '📋 表头复制';
                     };
                     schemaExportUIHandles = { render: renderExp };
                     renderExp();
-                    card.append(head, btnRow);
+                    card.append(head, tip, btnRow);
                     list.append(card);
                 }
                 if (item.key === 'schemaDiff') {
@@ -11009,20 +11175,24 @@
                     const saveSnapBtn = document.createElement('button');
                     saveSnapBtn.type = 'button';
                     saveSnapBtn.className = 'fbe-plugin-mini-btn';
-                    saveSnapBtn.textContent = '＋ 保存快照';
+                    saveSnapBtn.textContent = '＋ 手动保存（长期）';
                     saveSnapBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         const s = extractCurrentTableSchema();
                         if (!s) return showFbeToast('未读取到表结构');
+                        const name = window.prompt('给长期保留的结构基线起个名字（留空使用时间戳）', '') || '';
                         const tk = `${s.baseToken}|${s.tableId}`;
-                        const now = new Date();
-                        const label = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-                        const entry = { id: `sc_${Date.now().toString(36)}`, label, createdAt: Date.now(), schema: s };
-                        const prev = Array.isArray(schemaSnapshotsMap[tk]) ? schemaSnapshotsMap[tk] : [];
-                        saveSchemaSnapshotsMap({ ...schemaSnapshotsMap, [tk]: [entry, ...prev].slice(0, 15) });
-                        showFbeToast(`已保存结构快照（${label}，${s.fields.length} 字段）`);
+                        const res = recordSchemaSnapshotEntry(schemaSnapshotsMap, tk, s, 'manual', name, 10, Date.now());
+                        if (res.saved) {
+                            saveSchemaSnapshotsMap(res.map);
+                            showFbeToast(`已长期保存「${res.entry.label}」（${s.fields.length} 字段）`);
+                        }
                     });
                     head.append(titleEl, saveSnapBtn);
+
+                    const tip = document.createElement('div');
+                    tip.className = 'fbe-marks-note';
+                    tip.textContent = '默认自动记录最近 10 次结构调整（不重复刷屏）；手动保存的快照为长期基线，不会被自动记录覆盖。';
 
                     const listEl = document.createElement('div');
                     listEl.className = 'fbe-ws-list';
@@ -11030,53 +11200,67 @@
                         card.hidden = settings.schemaDiff !== true;
                         const tk = getActiveRecordTableKey();
                         const items = Array.isArray(schemaSnapshotsMap[tk]) ? schemaSnapshotsMap[tk] : [];
-                        titleEl.textContent = `🔍 结构快照 (${items.length})`;
+                        const manualItems = items.filter(i => i.kind === 'manual');
+                        const autoItems = items.filter(i => i.kind !== 'manual');
+                        titleEl.textContent = `🔍 快照（长期 ${manualItems.length} / 自动 ${autoItems.length}/10）`;
                         listEl.innerHTML = '';
                         if (items.length === 0) {
                             const empty = document.createElement('div');
                             empty.className = 'fbe-marks-note';
-                            empty.textContent = '保存一次快照后，日后可一键对比新增、未检测到与变更的字段';
+                            empty.textContent = '等待自动检测或点上方「手动保存（长期）」';
                             listEl.append(empty);
                             return;
                         }
-                        for (const entry of items) {
-                            const row = document.createElement('div');
-                            row.className = 'fbe-ws-row-top';
-                            row.style.cssText = 'padding:4px 6px;border:1px solid #e5e6eb;border-radius:6px;background:#fff';
-                            const nameEl = document.createElement('span');
-                            nameEl.className = 'fbe-ws-name';
-                            nameEl.textContent = `${entry.label}（${entry.schema?.fields?.length || 0} 字段）`;
-                            const acts = document.createElement('span');
-                            acts.className = 'fbe-plugin-item-actions';
-                            const cmpBtn = document.createElement('button');
-                            cmpBtn.type = 'button';
-                            cmpBtn.className = 'fbe-plugin-mini-btn';
-                            cmpBtn.textContent = '对比';
-                            cmpBtn.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                setMenuOpen(false);
-                                openSchemaDiffModal(entry);
-                            });
-                            const delBtn = document.createElement('button');
-                            delBtn.type = 'button';
-                            delBtn.className = 'fbe-plugin-mini-btn is-remove';
-                            delBtn.textContent = '删';
-                            delBtn.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                const nextList = items.filter(i => i.id !== entry.id);
-                                const nextMap = { ...schemaSnapshotsMap };
-                                if (nextList.length > 0) nextMap[tk] = nextList;
-                                else delete nextMap[tk];
-                                saveSchemaSnapshotsMap(nextMap);
-                            });
-                            acts.append(cmpBtn, delBtn);
-                            row.append(nameEl, acts);
-                            listEl.append(row);
-                        }
+                        const renderGroup = (labelText, groupItems, badgeText, badgeStyle) => {
+                            if (groupItems.length === 0) return;
+                            const sub = document.createElement('div');
+                            sub.style.cssText = 'font-size:11px;font-weight:600;color:#646a73;margin-top:4px;';
+                            sub.textContent = labelText;
+                            listEl.append(sub);
+                            for (const entry of groupItems) {
+                                const row = document.createElement('div');
+                                row.className = 'fbe-ws-row-top';
+                                row.style.cssText = 'padding:4px 6px;border:1px solid #e5e6eb;border-radius:6px;background:#fff;gap:6px;';
+                                const nameEl = document.createElement('span');
+                                nameEl.className = 'fbe-ws-name';
+                                const tag = document.createElement('span');
+                                tag.textContent = badgeText;
+                                tag.style.cssText = badgeStyle;
+                                nameEl.append(tag, document.createTextNode(` ${entry.label}（${entry.schema?.fields?.length || 0} 字段）`));
+                                const acts = document.createElement('span');
+                                acts.className = 'fbe-plugin-item-actions';
+                                const cmpBtn = document.createElement('button');
+                                cmpBtn.type = 'button';
+                                cmpBtn.className = 'fbe-plugin-mini-btn';
+                                cmpBtn.textContent = '对比';
+                                cmpBtn.addEventListener('click', (ev) => {
+                                    ev.stopPropagation();
+                                    setMenuOpen(false);
+                                    openSchemaDiffModal(entry);
+                                });
+                                const delBtn = document.createElement('button');
+                                delBtn.type = 'button';
+                                delBtn.className = 'fbe-plugin-mini-btn is-remove';
+                                delBtn.textContent = '删';
+                                delBtn.addEventListener('click', (ev) => {
+                                    ev.stopPropagation();
+                                    const nextList = items.filter(i => i.id !== entry.id);
+                                    const nextMap = { ...schemaSnapshotsMap };
+                                    if (nextList.length > 0) nextMap[tk] = nextList;
+                                    else delete nextMap[tk];
+                                    saveSchemaSnapshotsMap(nextMap);
+                                });
+                                acts.append(cmpBtn, delBtn);
+                                row.append(nameEl, acts);
+                                listEl.append(row);
+                            }
+                        };
+                        renderGroup('📌 手动保存（长期保留）', manualItems, '长期', 'display:inline-block;padding:0 5px;border-radius:4px;background:#eef3ff;color:#3370ff;font-size:10px;font-weight:600;');
+                        renderGroup('⏱ 自动记录（最近 10 次）', autoItems, '自动', 'display:inline-block;padding:0 5px;border-radius:4px;background:#f2f3f5;color:#646a73;font-size:10px;font-weight:600;');
                     };
                     schemaDiffUIHandles = { render: renderDiff };
                     renderDiff();
-                    card.append(head, listEl);
+                    card.append(head, tip, listEl);
                     list.append(card);
                 }
                 if (item.key === 'formulaEnhancer') {
@@ -11141,6 +11325,9 @@
                     const aTitle = document.createElement('div');
                     aTitle.className = 'fbe-ws-title';
                     aTitle.textContent = '🏷 个人字段别名与备注';
+                    const aGuide = document.createElement('div');
+                    aGuide.className = 'fbe-marks-note';
+                    aGuide.textContent = '用法：在下方输入别名/备注并点「存」。保存后立即生效，会自动显示在「字段配置」面板和「记录详情抽屉」中（仅自己可见，不改飞书原字段名）。';
                     const aSearch = document.createElement('input');
                     aSearch.type = 'search';
                     aSearch.className = 'fbe-alias-input';
@@ -11152,9 +11339,12 @@
                         const snap = getInternalBitableSnapshot();
                         const tk = getActiveRecordTableKey();
                         const fields = snap?.fields || {};
+                        const activeAliasMap = fieldAliasesMap[tk] || {};
+                        const activeCount = Object.values(activeAliasMap).filter(v => v && (v.alias || v.note)).length;
+                        aTitle.textContent = `🏷 个人字段别名与备注（已生效 ${activeCount} 个）`;
                         const q = cleanText(aSearch.value || '').toLowerCase();
                         const entries = Object.entries(fields)
-                            .map(([id, f]) => ({ id, name: cleanText(f?.name || id), meta: fieldAliasesMap[tk]?.[id] || { alias: '', note: '' } }))
+                            .map(([id, f]) => ({ id, name: cleanText(f?.name || id), meta: activeAliasMap[id] || { alias: '', note: '' } }))
                             .filter(e => !q || e.name.toLowerCase().includes(q) || e.meta.alias.toLowerCase().includes(q));
                         aList.innerHTML = '';
                         if (entries.length === 0) {
@@ -11165,11 +11355,18 @@
                             return;
                         }
                         for (const entry of entries.slice(0, 25)) {
+                            const hasSet = Boolean(entry.meta.alias || entry.meta.note);
                             const row = document.createElement('div');
                             row.className = 'fbe-alias-row';
                             const nameEl = document.createElement('div');
                             nameEl.className = 'fbe-ws-name';
                             nameEl.textContent = entry.meta.alias ? `${entry.name} → ${entry.meta.alias}` : entry.name;
+                            if (hasSet) {
+                                const okBadge = document.createElement('span');
+                                okBadge.textContent = '已生效';
+                                okBadge.style.cssText = 'margin-left:6px;padding:0 5px;border-radius:4px;background:#e7f6ee;color:#078a52;font-size:10px;font-weight:600;';
+                                nameEl.append(okBadge);
+                            }
                             const pair = document.createElement('div');
                             pair.className = 'fbe-alias-pair';
                             const aliasInp = document.createElement('input');
@@ -11189,9 +11386,21 @@
                             saveBtn.addEventListener('click', (ev) => {
                                 ev.stopPropagation();
                                 saveFieldAliasesMap(setFieldAliasEntry(fieldAliasesMap, tk, entry.id, aliasInp.value, noteInp.value));
-                                showFbeToast(`已更新字段「${entry.name}」的个人别名/备注`);
+                                showFbeToast(`已生效：字段「${entry.name}」的别名/备注已更新`);
                             });
                             pair.append(aliasInp, noteInp, saveBtn);
+                            if (hasSet) {
+                                const clearBtn = document.createElement('button');
+                                clearBtn.type = 'button';
+                                clearBtn.className = 'fbe-plugin-mini-btn is-remove';
+                                clearBtn.textContent = '清';
+                                clearBtn.addEventListener('click', (ev) => {
+                                    ev.stopPropagation();
+                                    saveFieldAliasesMap(setFieldAliasEntry(fieldAliasesMap, tk, entry.id, '', ''));
+                                    showFbeToast(`已清除字段「${entry.name}」的别名/备注`);
+                                });
+                                pair.append(clearBtn);
+                            }
                             row.append(nameEl, pair);
                             aList.append(row);
                         }
@@ -11199,7 +11408,7 @@
                     aSearch.addEventListener('input', renderAliasCard);
                     aliasUIHandles = { render: renderAliasCard };
                     renderAliasCard();
-                    aliasCard.append(aTitle, aSearch, aList);
+                    aliasCard.append(aTitle, aGuide, aSearch, aList);
                     list.append(aliasCard);
                 }
                 if (item.key === 'workStateSnapshots') {
@@ -11360,7 +11569,7 @@
                         if (items.length === 0) {
                             const empty = document.createElement('div');
                             empty.className = 'fbe-marks-note';
-                            empty.textContent = '在任意记录详情顶部点击标签即可标记（仅本地保存）';
+                            empty.textContent = '使用步骤：① 点开任意记录行展开右侧详情 → ② 点顶部「⭐重要 / 🚩待处理 / ❓有疑问」或填备注回车 → ③ 自动汇总到这里，点「跳转」一键打开（仅本地保存）。';
                             mList.append(empty);
                             return;
                         }
@@ -11977,8 +12186,7 @@
             if (document.hidden) return;
             checkViewChanged();
             runFilterCacheTick();
-            recordCurrentNavVisit();
-            if (settings.navFavorites && !document.querySelector('.fbe-nav-fav-block')) renderNavFavoritesBlock();
+            autoRecordSchemaSnapshotTick();
             if (settings.fieldAliases && document.querySelector('.bitable-field-panel-v2-container')) applyFieldAliasesInFieldPanel();
             if (document.querySelector('.bitable-drawer-card')) {
                 scheduleRecordDrawerScan();
