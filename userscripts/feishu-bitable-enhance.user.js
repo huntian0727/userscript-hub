@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.11.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，个人筛选状态跨刷新缓存，并折叠原生未保存提示条为小徽标）、多维表格快捷键速查与 Excel 功能对照助手、操作影响范围提示、字段类型选择助手，以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.12.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，跨刷新缓存，小徽标收纳，筛选条件文字摘要）、多维表格快捷键速查与 Excel 功能对照助手、操作影响范围提示、字段类型选择助手、记录详情增强（隐藏空字段/常用字段置顶/搜索/记住宽度/上一条下一条）、记录个人标记（「我的标记」一键跳回）、两条记录对比，以及分页签的可拖动迷你开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.11.0';
+        : '0.12.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -36,8 +36,12 @@
     const PEOPLE_USAGE_KEY = 'fbe_recent_people_v1';
     const SHORTCUT_PLATFORM_KEY = 'fbe_shortcut_platform_v1';
     const FIELD_HELPER_EXPANDED_KEY = 'fbe_field_helper_expanded_v1';
+    const RECORD_DRAWER_WIDTH_KEY = 'fbe_record_drawer_width_v1';
+    const RECORD_PINNED_FIELDS_KEY = 'fbe_record_pinned_fields_v1';
+    const RECORD_MARKS_KEY = 'fbe_record_marks_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
+    const COMPARE_OVERLAY_ID = 'fbe-compare-overlay';
     const STYLE_ID = 'fbe-enhance-style';
 
     const DEFAULT_SETTINGS = Object.freeze({
@@ -48,10 +52,14 @@
         textHoverPreview: true,
         recentPeopleFirst: true,
         filterSnapshots: true,
+        filterSummaryText: true,
         shortcutCheatSheet: true,
         excelMappingGuide: true,
         impactScopeHints: true,
         fieldTypeAssistant: true,
+        recordDetailEnhance: true,
+        recordMarks: true,
+        recordCompare: true,
     });
 
     const FEATURE_LIST = [
@@ -120,6 +128,30 @@
             label: '字段类型选择助手',
             hint: '在新增字段弹窗中按用途本地推荐合适字段类型',
             category: 'field',
+        },
+        {
+            key: 'filterSummaryText',
+            label: '筛选条件文字摘要',
+            hint: '把当前筛选条件转成易读的自然语言展示在筛选面板与徽标中',
+            category: 'view',
+        },
+        {
+            key: 'recordDetailEnhance',
+            label: '记录详情增强',
+            hint: '记录抽屉支持隐藏空字段、常用字段置顶、搜索、记住宽度与上下翻条',
+            category: 'tools',
+        },
+        {
+            key: 'recordMarks',
+            label: '记录个人标记',
+            hint: '本地给记录打 ⭐重要 / 🚩待处理 / ❓有疑问 / 📝备注，不改共享表',
+            category: 'tools',
+        },
+        {
+            key: 'recordCompare',
+            label: '两条记录对比',
+            hint: '在记录详情中设为对比 A/B，并排查看两条记录的差异字段',
+            category: 'tools',
         },
     ];
 
@@ -1512,6 +1544,233 @@
         return scored.slice(0, limit).map(s => s.item);
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 2 (#22, #7, #11, #23): Filter readable summary, record helpers,
+    // personal marks, and two-record diff
+    // -------------------------------------------------------------------------
+
+    function formatFilterValueReadable(rawValue) {
+        if (rawValue == null) return '';
+        if (Array.isArray(rawValue)) {
+            return rawValue.map(v => {
+                if (v == null) return '';
+                if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.label ?? v.value ?? '');
+                return cleanText(v);
+            }).filter(Boolean).join('、');
+        }
+        if (typeof rawValue === 'object') {
+            return cleanText(rawValue.text ?? rawValue.name ?? rawValue.label ?? rawValue.value ?? '');
+        }
+        return cleanText(rawValue);
+    }
+
+    function formatFilterReadableSummary(filterInfo, fieldNameById = {}) {
+        const sanitized = sanitizeFilterInfoSnapshot(filterInfo);
+        if (sanitized.conditions.length === 0) return '当前无筛选条件';
+        const joinWord = sanitized.conjunction === 'or' ? ' 或 ' : ' 且 ';
+        const prefix = sanitized.conjunction === 'or' ? '满足任一条件：' : '满足全部条件：';
+        const clauses = [];
+        for (const cond of sanitized.conditions) {
+            const fieldName = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '字段');
+            const opLabel = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '匹配');
+            if (cond.operator === 'isEmpty' || cond.operator === 'isNotEmpty') {
+                clauses.push(`「${fieldName}」${opLabel}`);
+            } else {
+                const val = formatFilterValueReadable(cond.value);
+                clauses.push(val ? `「${fieldName}」${opLabel}「${val}」` : `「${fieldName}」${opLabel}`);
+            }
+        }
+        return `${prefix}${clauses.join(joinWord)}`;
+    }
+
+    function isRecordFieldValueEmpty(rawValue, fieldType = null) {
+        // Explicit meaningful falsy values: number 0 and boolean false (e.g., unchecked checkbox)
+        if (rawValue === 0 || rawValue === false) return false;
+        if (rawValue === null || rawValue === undefined) return true;
+        if (typeof rawValue === 'string') return rawValue.trim() === '';
+        if (typeof rawValue === 'number') return Number.isNaN(rawValue);
+        if (typeof rawValue === 'boolean') return false;
+        if (Array.isArray(rawValue)) {
+            if (rawValue.length === 0) return true;
+            return rawValue.every((item) => {
+                if (item === 0 || item === false) return false;
+                if (item === null || item === undefined) return true;
+                if (typeof item === 'string') return item.trim() === '';
+                if (typeof item === 'object') {
+                    if (item.type === 'text' && typeof item.text === 'string') return item.text.trim() === '';
+                    if ('token' in item || 'attachmentToken' in item || 'url' in item || 'link' in item || 'id' in item || 'userId' in item || 'recordIds' in item) {
+                        return false;
+                    }
+                    if ('text' in item && typeof item.text === 'string') return item.text.trim() === '';
+                    if ('value' in item) return isRecordFieldValueEmpty(item.value, fieldType);
+                    return Object.keys(item).length === 0;
+                }
+                return false;
+            });
+        }
+        if (typeof rawValue === 'object') {
+            if ('value' in rawValue) return isRecordFieldValueEmpty(rawValue.value, fieldType);
+            if ('text' in rawValue && typeof rawValue.text === 'string') {
+                return rawValue.text.trim() === '' && !rawValue.link && !rawValue.url;
+            }
+            if ('recordIds' in rawValue && Array.isArray(rawValue.recordIds)) return rawValue.recordIds.length === 0;
+            if ('users' in rawValue && Array.isArray(rawValue.users)) return rawValue.users.length === 0;
+            return Object.keys(rawValue).length === 0;
+        }
+        return false;
+    }
+
+    function formatRecordValueForDisplay(rawValue, fieldMeta = null) {
+        if (rawValue === 0) return '0';
+        if (rawValue === false) return fieldMeta?.type === 7 ? '未勾选' : 'false';
+        if (rawValue === true) return fieldMeta?.type === 7 ? '已勾选' : 'true';
+        if (rawValue === null || rawValue === undefined) return '';
+        if (typeof rawValue === 'string') return rawValue.trim();
+        if (typeof rawValue === 'number') {
+            if (fieldMeta?.type === 5 && rawValue > 100000000) {
+                try {
+                    const d = new Date(rawValue);
+                    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+                } catch { /* fallback below */ }
+            }
+            return String(rawValue);
+        }
+        if (Array.isArray(rawValue)) {
+            const optionMap = new Map();
+            const opts = fieldMeta?.property?.options;
+            if (Array.isArray(opts)) {
+                for (const opt of opts) {
+                    if (opt?.id) optionMap.set(opt.id, cleanText(opt.name || opt.id));
+                }
+            }
+            return rawValue.map((item) => {
+                if (item === 0) return '0';
+                if (item === false) return 'false';
+                if (item == null) return '';
+                if (typeof item === 'string') return optionMap.get(item) || item.trim();
+                if (typeof item === 'number') return String(item);
+                if (typeof item === 'object') {
+                    if (typeof item.text === 'string') return item.text;
+                    if (typeof item.name === 'string') return item.name;
+                    if (typeof item.title === 'string') return item.title;
+                    if (typeof item.fullName === 'string') return item.fullName;
+                    if (item.id && optionMap.has(item.id)) return optionMap.get(item.id);
+                    if (typeof item.link === 'string') return item.link;
+                    return '';
+                }
+                return '';
+            }).filter(Boolean).join(', ').trim();
+        }
+        if (typeof rawValue === 'object') {
+            if (typeof rawValue.value !== 'undefined') return formatRecordValueForDisplay(rawValue.value, fieldMeta);
+            if (typeof rawValue.text === 'string') return rawValue.text.trim();
+            if (typeof rawValue.name === 'string') return rawValue.name.trim();
+            if (typeof rawValue.title === 'string') return rawValue.title.trim();
+            if (typeof rawValue.link === 'string') return rawValue.link.trim();
+            if (Array.isArray(rawValue.recordIds)) return rawValue.recordIds.join(', ');
+            try { return JSON.stringify(rawValue); } catch { return ''; }
+        }
+        return String(rawValue);
+    }
+
+    function togglePinnedRecordField(rawList, fieldId) {
+        const id = cleanText(fieldId);
+        const list = Array.isArray(rawList) ? rawList.map(cleanText).filter(Boolean) : [];
+        if (!id) return { list, pinned: false };
+        const idx = list.indexOf(id);
+        if (idx >= 0) {
+            const next = list.slice();
+            next.splice(idx, 1);
+            return { list: next, pinned: false };
+        }
+        return { list: [...list, id], pinned: true };
+    }
+
+    const RECORD_MARK_TAGS = Object.freeze([
+        { key: 'important', label: '⭐ 重要' },
+        { key: 'todo', label: '🚩 待处理' },
+        { key: 'question', label: '❓ 有疑问' },
+        { key: 'note', label: '📝 备注' },
+    ]);
+
+    const VALID_RECORD_MARK_KEYS = new Set(RECORD_MARK_TAGS.map(t => t.key));
+
+    function normalizeRecordMarks(raw) {
+        const out = {};
+        if (!raw || typeof raw !== 'object') return out;
+        for (const [tableKey, list] of Object.entries(raw)) {
+            if (!tableKey || !Array.isArray(list)) continue;
+            const seen = new Set();
+            const cleaned = [];
+            for (const item of list) {
+                if (!item || typeof item !== 'object') continue;
+                const recordId = cleanText(item.recordId);
+                if (!recordId || seen.has(recordId)) continue;
+                seen.add(recordId);
+                const tag = VALID_RECORD_MARK_KEYS.has(item.tag) ? item.tag : 'todo';
+                cleaned.push({
+                    recordId: recordId.slice(0, 80),
+                    tag,
+                    title: cleanText(item.title || recordId).slice(0, 80),
+                    note: cleanText(item.note || '').slice(0, 200),
+                    updatedAt: Number.isFinite(Number(item.updatedAt)) ? Number(item.updatedAt) : 0,
+                });
+                if (cleaned.length >= 200) break;
+            }
+            if (cleaned.length > 0) out[tableKey] = cleaned;
+        }
+        return out;
+    }
+
+    function upsertRecordMark(rawMap, tableKey, entry, now = Date.now()) {
+        const key = cleanText(tableKey);
+        const map = normalizeRecordMarks(rawMap);
+        if (!key || !entry?.recordId) return map;
+        const recordId = cleanText(entry.recordId).slice(0, 80);
+        const tag = VALID_RECORD_MARK_KEYS.has(entry.tag) ? entry.tag : 'todo';
+        const list = (map[key] || []).filter(item => item.recordId !== recordId);
+        list.unshift({
+            recordId,
+            tag,
+            title: cleanText(entry.title || recordId).slice(0, 80),
+            note: cleanText(entry.note || '').slice(0, 200),
+            updatedAt: now,
+        });
+        map[key] = list.slice(0, 200);
+        return map;
+    }
+
+    function removeRecordMark(rawMap, tableKey, recordId) {
+        const key = cleanText(tableKey);
+        const rid = cleanText(recordId);
+        const map = normalizeRecordMarks(rawMap);
+        if (!key || !map[key]) return map;
+        const next = map[key].filter(item => item.recordId !== rid);
+        if (next.length > 0) map[key] = next;
+        else delete map[key];
+        return map;
+    }
+
+    function diffRecordValues(recA, recB, fieldIds, fieldsMeta = {}) {
+        const rows = [];
+        let diffCount = 0;
+        const orderedIds = Array.isArray(fieldIds) && fieldIds.length > 0
+            ? fieldIds
+            : Array.from(new Set([...Object.keys(recA || {}), ...Object.keys(recB || {})]));
+        for (const fieldId of orderedIds) {
+            const meta = fieldsMeta?.[fieldId] || null;
+            const fieldName = cleanText(meta?.name || meta?._name || fieldId);
+            const rawA = recA && Object.prototype.hasOwnProperty.call(recA, fieldId) ? recA[fieldId] : undefined;
+            const rawB = recB && Object.prototype.hasOwnProperty.call(recB, fieldId) ? recB[fieldId] : undefined;
+            const valueA = formatRecordValueForDisplay(rawA, meta);
+            const valueB = formatRecordValueForDisplay(rawB, meta);
+            const isDiff = valueA !== valueB;
+            if (isDiff) diffCount += 1;
+            rows.push({ fieldId, fieldName, valueA, valueB, isDiff });
+        }
+        return { rows, totalCount: rows.length, diffCount };
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -1558,6 +1817,15 @@
             classifyActionImpact,
             FIELD_TYPE_RECOMMENDATIONS,
             recommendFieldTypes,
+            formatFilterReadableSummary,
+            isRecordFieldValueEmpty,
+            formatRecordValueForDisplay,
+            togglePinnedRecordField,
+            RECORD_MARK_TAGS,
+            normalizeRecordMarks,
+            upsertRecordMark,
+            removeRecordMark,
+            diffRecordValues,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -3634,11 +3902,13 @@
             return;
         }
         collapseFilterBar(barInfo);
-        ensurePersonalFilterChip(
-            matchingSnapshot
-                ? `当前：个人快照「${matchingSnapshot.name}」`
-                : '当前：个人筛选缓存（仅本地）'
-        );
+        const baseStatus = matchingSnapshot
+            ? `当前：个人快照「${matchingSnapshot.name}」`
+            : '当前：个人筛选缓存（仅本地）';
+        const readable = settings.filterSummaryText
+            ? `\n${formatFilterReadableSummary(current, getFieldNameMap(snap.fields))}`
+            : '';
+        ensurePersonalFilterChip(`${baseStatus}${readable}`);
     }
 
     function syncFilterCacheFromCurrentView() {
@@ -3755,21 +4025,53 @@
     }
 
     function scanAndInjectFilterSnapshotPanel() {
-        if (!settings.filterSnapshots || !document.body) return;
+        if ((!settings.filterSnapshots && !settings.filterSummaryText) || !document.body) return;
         const panels = Array.from(document.querySelectorAll('.bitable-intelligent-filter')).filter(isElementVisible);
         for (const panel of panels) {
             const content = panel.querySelector('.bitable-intelligent-filter__content');
             if (!content || isFbeUiElement(content)) continue;
-            let block = content.querySelector(':scope > .fbe-filter-snapshot-panel');
-            if (!block) {
-                block = document.createElement('div');
-                block.className = 'fbe-filter-snapshot-panel';
-                block.setAttribute('data-fbe-ui', '1');
+
+            // #22 Filter condition readable natural-language summary
+            let summaryBox = content.querySelector(':scope > .fbe-filter-summary-box');
+            if (settings.filterSummaryText) {
+                const snap = getInternalBitableSnapshot();
+                const filterInfo = sanitizeFilterInfoSnapshot(snap?.activeView?.property?.filterInfo);
+                if (filterInfo.conditions.length > 0) {
+                    const fieldNames = getFieldNameMap(snap?.fields);
+                    const summaryText = formatFilterReadableSummary(filterInfo, fieldNames);
+                    if (!summaryBox) {
+                        summaryBox = document.createElement('div');
+                        summaryBox.className = 'fbe-filter-summary-box';
+                        summaryBox.setAttribute('data-fbe-ui', '1');
+                        content.insertBefore(summaryBox, content.firstChild);
+                    }
+                    if (summaryBox.dataset.summary !== summaryText) {
+                        summaryBox.dataset.summary = summaryText;
+                        summaryBox.innerHTML = '';
+                        const labelEl = document.createElement('span');
+                        labelEl.className = 'fbe-filter-summary-label';
+                        labelEl.textContent = '筛选摘要：';
+                        summaryBox.append(labelEl, document.createTextNode(summaryText));
+                    }
+                } else if (summaryBox) {
+                    summaryBox.remove();
+                }
+            } else if (summaryBox) {
+                summaryBox.remove();
             }
-            if (content.lastElementChild !== block) {
-                content.append(block);
+
+            if (settings.filterSnapshots) {
+                let block = content.querySelector(':scope > .fbe-filter-snapshot-panel');
+                if (!block) {
+                    block = document.createElement('div');
+                    block.className = 'fbe-filter-snapshot-panel';
+                    block.setAttribute('data-fbe-ui', '1');
+                }
+                if (content.lastElementChild !== block) {
+                    content.append(block);
+                }
+                renderFilterSnapshotPanelBlock(block);
             }
-            renderFilterSnapshotPanelBlock(block);
         }
         applyPersonalFilterCollapse();
     }
@@ -4560,6 +4862,281 @@
                 background: #eaf0ff !important;
                 outline: 1px solid #3370ff !important;
                 border-radius: 6px !important;
+            }
+
+            /* Filter readable summary box (#22) */
+            .fbe-filter-summary-box {
+                margin: 0 0 8px;
+                padding: 7px 10px;
+                border: 1px solid #d6e4ff;
+                border-radius: 7px;
+                background: #f5f8ff;
+                color: #1f2329;
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                word-break: break-word;
+            }
+            .fbe-filter-summary-label {
+                font-weight: 600;
+                color: #245bdb;
+                margin-right: 4px;
+            }
+
+            /* Record detail drawer enhancement toolbar (#7, #11, #23) */
+            .fbe-record-toolbar {
+                display: grid;
+                gap: 6px;
+                padding: 7px 16px;
+                border-bottom: 1px solid #eff0f1;
+                background: #fafbfc;
+                font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                flex-shrink: 0;
+            }
+            .fbe-record-toolbar-row {
+                display: flex;
+                align-items: center;
+                gap: 5px;
+                flex-wrap: wrap;
+            }
+            .fbe-record-tool-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 3px;
+                padding: 3px 8px;
+                border: 1px solid #dee0e3;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #1f2329;
+                font: 500 11px/1.4 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .fbe-record-tool-btn:hover {
+                border-color: #3370ff;
+                color: #245bdb;
+                background: #f5f8ff;
+            }
+            .fbe-record-tool-btn.is-active {
+                background: #3370ff;
+                border-color: #3370ff;
+                color: #ffffff;
+            }
+            .fbe-record-tool-btn.is-mark-active {
+                background: #fff7e6;
+                border-color: #f5a623;
+                color: #b37400;
+            }
+            .fbe-record-search-input {
+                flex: 1;
+                min-width: 110px;
+                max-width: 190px;
+                box-sizing: border-box;
+                padding: 3px 7px;
+                border: 1px solid #dee0e3;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #1f2329;
+                font: 11px/1.4 inherit;
+                outline: none;
+            }
+            .fbe-record-search-input:focus {
+                border-color: #3370ff;
+                box-shadow: 0 0 0 2px rgba(51, 112, 255, 0.12);
+            }
+            .fbe-record-mark-note {
+                flex: 1;
+                min-width: 120px;
+                box-sizing: border-box;
+                padding: 2px 7px;
+                border: 1px solid #dee0e3;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #1f2329;
+                font: 11px/1.4 inherit;
+                outline: none;
+            }
+            .fbe-record-mark-note:focus {
+                border-color: #f5a623;
+            }
+            .fbe-record-fields-flex {
+                display: flex !important;
+                flex-direction: column !important;
+            }
+            .fbe-record-field-hidden {
+                display: none !important;
+            }
+            .fbe-record-field-pinned {
+                order: -1 !important;
+                border-left: 2px solid #3370ff;
+                padding-left: 6px;
+                background: #f8faff;
+                border-radius: 4px;
+            }
+            .fbe-record-pin-btn {
+                margin-left: 4px;
+                padding: 0 4px;
+                border: 0;
+                border-radius: 3px;
+                background: transparent;
+                color: #8f959e;
+                font-size: 11px;
+                line-height: 1.4;
+                cursor: pointer;
+                opacity: 0;
+                transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+                vertical-align: middle;
+                flex-shrink: 0;
+            }
+            .card-field-editor:hover .fbe-record-pin-btn,
+            .fbe-record-pin-btn.is-pinned {
+                opacity: 1;
+            }
+            .fbe-record-pin-btn:hover {
+                background: #eaf0ff;
+                color: #245bdb;
+            }
+            .fbe-record-pin-btn.is-pinned {
+                color: #245bdb;
+                background: #eaf0ff;
+            }
+
+            /* My marked records card inside launcher menu (#11) */
+            #${UI_ROOT_ID} .fbe-marks-card {
+                display: grid;
+                gap: 6px;
+                padding: 9px 10px;
+                border: 1px solid #dee0e3;
+                border-radius: 9px;
+                background: #fafbfc;
+            }
+            #${UI_ROOT_ID} .fbe-marks-card[hidden] {
+                display: none !important;
+            }
+            #${UI_ROOT_ID} .fbe-marks-title {
+                font-size: 12px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-marks-list {
+                display: grid;
+                gap: 4px;
+                max-height: 160px;
+                overflow-y: auto;
+            }
+            #${UI_ROOT_ID} .fbe-marks-item {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 6px;
+                padding: 4px 6px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-marks-main {
+                min-width: 0;
+                flex: 1;
+            }
+            #${UI_ROOT_ID} .fbe-marks-name {
+                font-size: 11px;
+                font-weight: 500;
+                color: #1f2329;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-marks-note {
+                font-size: 10px;
+                color: #646a73;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            /* Two-record comparison modal (#23) */
+            #${COMPARE_OVERLAY_ID} {
+                position: fixed;
+                inset: 0;
+                z-index: 2147483006;
+                display: grid;
+                place-items: center;
+                padding: 18px;
+                background: rgba(31, 35, 41, 0.45);
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-card {
+                display: flex;
+                flex-direction: column;
+                width: min(820px, 100%);
+                max-height: min(82vh, 720px);
+                border-radius: 12px;
+                background: #ffffff;
+                color: #1f2329;
+                box-shadow: 0 14px 36px rgba(31, 35, 41, 0.28);
+                overflow: hidden;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 12px 16px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-title {
+                font-size: 14px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-actions {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                flex-wrap: wrap;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-body {
+                flex: 1;
+                min-height: 0;
+                overflow: auto;
+                padding: 0 16px 14px;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-table {
+                width: 100%;
+                border-collapse: collapse;
+                font-size: 12px;
+                table-layout: fixed;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-table th {
+                position: sticky;
+                top: 0;
+                z-index: 1;
+                padding: 8px 8px;
+                background: #fafbfc;
+                border-bottom: 1px solid #dee0e3;
+                text-align: left;
+                font-weight: 600;
+                color: #1f2329;
+                word-break: break-word;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-table td {
+                padding: 7px 8px;
+                border-bottom: 1px solid #f0f1f3;
+                vertical-align: top;
+                word-break: break-word;
+                white-space: pre-wrap;
+                color: #1f2329;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-table tr.is-diff td {
+                background: #fff9eb;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-field {
+                width: 24%;
+                font-weight: 500;
+                color: #4e5969;
+            }
+            #${COMPARE_OVERLAY_ID} .fbe-compare-empty {
+                padding: 28px 12px;
+                text-align: center;
+                color: #8f959e;
             }
 
             /* Compact personal-filter chip replacing the native long notice bar */
@@ -5935,6 +6512,651 @@
     }
 
     // =========================================================================
+    // Feature: 记录详情增强 (#7)、记录个人标记 (#11)、两条记录对比 (#23)
+    // =========================================================================
+
+    let recordDrawerWidth = Number(readStorage(RECORD_DRAWER_WIDTH_KEY, 0)) || 0;
+    let recordPinnedFieldsMap = (() => {
+        const raw = readStorage(RECORD_PINNED_FIELDS_KEY, {});
+        return raw && typeof raw === 'object' ? raw : {};
+    })();
+    let recordMarksMap = normalizeRecordMarks(readStorage(RECORD_MARKS_KEY, {}));
+    let recordHideEmpty = false;
+    let recordFieldQuery = '';
+    let compareRecordA = null; // { recordId, title, tableKey }
+    let recordMarksUIHandles = null;
+    let recordDrawerObserver = null;
+    let activeDrawerWrapper = null;
+    let lastRecordedDrawerWidth = 0;
+
+    function getActiveRecordTableKey() {
+        return deriveBitableContextKey(location.href);
+    }
+
+    function getActiveRecordIdFromDrawer() {
+        const snap = getInternalBitableSnapshot();
+        const tableId = snap?.ams?.activeTableId || snap?.activeTable?.id;
+        try {
+            const state = snap?.faster?.activeModuleStore?.renderer?.reduxStore?.getState?.();
+            const rid = tableId ? state?.bitable?.Status?.[tableId]?.editingCardEditor?.recordId : '';
+            if (rid) return String(rid);
+        } catch { /* ignore */ }
+        try {
+            const urlRid = new URL(location.href).searchParams.get('record');
+            if (urlRid) return urlRid;
+        } catch { /* ignore */ }
+        return '';
+    }
+
+    function getRecordObject(recordId) {
+        if (!recordId) return null;
+        const snap = getInternalBitableSnapshot();
+        try {
+            return snap?.activeTable?.getRecordById?.(recordId) || snap?.activeTable?.records?.[recordId] || null;
+        } catch {
+            return null;
+        }
+    }
+
+    function getRecordDisplayTitle(recordId) {
+        if (!recordId) return '';
+        const snap = getInternalBitableSnapshot();
+        const rec = getRecordObject(recordId);
+        const fields = snap?.fields || {};
+        const primaryFieldId = Object.keys(fields).find(id => fields[id]?.isPrimary)
+            || snap?.ams?.activeViewAllFields?.[0]
+            || Object.keys(fields)[0];
+        if (rec && primaryFieldId) {
+            const txt = formatRecordValueForDisplay(rec[primaryFieldId], fields[primaryFieldId]);
+            if (txt) return txt.slice(0, 60);
+        }
+        const drawerTitle = document.querySelector('.bitable-drawer-card .bitable-card-modal-header-v2')?.textContent;
+        const cleaned = cleanText(drawerTitle || '').slice(0, 60);
+        return cleaned || recordId;
+    }
+
+    function openRecordCardById(recordId) {
+        if (!recordId) return false;
+        const snap = getInternalBitableSnapshot();
+        const renderer = snap?.ams?.renderer;
+        if (renderer && typeof renderer.showCardModal === 'function') {
+            try {
+                renderer.showCardModal({ record: recordId });
+                setTimeout(scheduleRecordDrawerScan, 250);
+                setTimeout(scheduleRecordDrawerScan, 700);
+                return true;
+            } catch { /* ignore */ }
+        }
+        showFbeToast('未能直接打开该记录，请确认当前处于对应数据表');
+        return false;
+    }
+
+    function saveRecordMarksMap(nextMap) {
+        recordMarksMap = normalizeRecordMarks(nextMap);
+        writeStorage(RECORD_MARKS_KEY, recordMarksMap);
+        recordMarksUIHandles?.render?.();
+        updateRecordToolbarMarkState();
+    }
+
+    function saveRecordPinnedFields(tableKey, list) {
+        recordPinnedFieldsMap = { ...recordPinnedFieldsMap, [tableKey]: list };
+        writeStorage(RECORD_PINNED_FIELDS_KEY, recordPinnedFieldsMap);
+    }
+
+    function closeRecordCompareModal() {
+        document.getElementById(COMPARE_OVERLAY_ID)?.remove();
+    }
+
+    function openRecordCompareModal(recAInfo, recBInfo, onlyDiffDefault = true) {
+        if (!recAInfo?.recordId || !recBInfo?.recordId) {
+            showFbeToast('请先在两条记录详情中分别选择对比对象');
+            return;
+        }
+        const snap = getInternalBitableSnapshot();
+        const recA = getRecordObject(recAInfo.recordId);
+        const recB = getRecordObject(recBInfo.recordId);
+        if (!recA || !recB) {
+            showFbeToast('未能读取到记录数据，请先在当前表打开对应记录后重试');
+            return;
+        }
+        const fields = snap?.fields || {};
+        const orderedIds = Array.isArray(snap?.ams?.activeViewAllFields) && snap.ams.activeViewAllFields.length > 0
+            ? snap.ams.activeViewAllFields
+            : Object.keys(fields);
+
+        let curA = recAInfo;
+        let curB = recBInfo;
+        let curDataA = recA;
+        let curDataB = recB;
+        let onlyDiff = onlyDiffDefault;
+
+        closeRecordCompareModal();
+        ensureStyles();
+
+        const overlay = document.createElement('div');
+        overlay.id = COMPARE_OVERLAY_ID;
+        overlay.setAttribute('data-fbe-ui', '1');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+
+        const card = document.createElement('div');
+        card.className = 'fbe-compare-card';
+
+        const header = document.createElement('div');
+        header.className = 'fbe-compare-header';
+        const titleEl = document.createElement('div');
+        titleEl.className = 'fbe-compare-title';
+        const actions = document.createElement('div');
+        actions.className = 'fbe-compare-actions';
+
+        const diffToggle = document.createElement('button');
+        diffToggle.type = 'button';
+        diffToggle.className = 'fbe-record-tool-btn';
+
+        const swapBtn = document.createElement('button');
+        swapBtn.type = 'button';
+        swapBtn.className = 'fbe-record-tool-btn';
+        swapBtn.textContent = '⇄ 交换';
+
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'fbe-record-tool-btn';
+        clearBtn.textContent = '清除对比';
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-record-tool-btn';
+        closeBtn.textContent = '关闭';
+
+        actions.append(diffToggle, swapBtn, clearBtn, closeBtn);
+        header.append(titleEl, actions);
+
+        const body = document.createElement('div');
+        body.className = 'fbe-compare-body';
+
+        function renderCompare() {
+            const diff = diffRecordValues(curDataA, curDataB, orderedIds, fields);
+            titleEl.textContent = `记录对比（共 ${diff.totalCount} 字段，${diff.diffCount} 项有差异）`;
+            diffToggle.classList.toggle('is-active', onlyDiff);
+            diffToggle.textContent = onlyDiff ? `✓ 仅看差异 (${diff.diffCount})` : '仅看差异';
+
+            const displayRows = onlyDiff ? diff.rows.filter(r => r.isDiff) : diff.rows;
+            body.innerHTML = '';
+            if (displayRows.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'fbe-compare-empty';
+                empty.textContent = '两条记录在当前所有字段上内容完全一致';
+                body.append(empty);
+                return;
+            }
+            const table = document.createElement('table');
+            table.className = 'fbe-compare-table';
+            const thead = document.createElement('thead');
+            const headRow = document.createElement('tr');
+            const thField = document.createElement('th');
+            thField.className = 'fbe-compare-field';
+            thField.textContent = '字段';
+            const thA = document.createElement('th');
+            thA.textContent = `A：${curA.title || curA.recordId}`;
+            const thB = document.createElement('th');
+            thB.textContent = `B：${curB.title || curB.recordId}`;
+            headRow.append(thField, thA, thB);
+            thead.append(headRow);
+
+            const tbody = document.createElement('tbody');
+            for (const row of displayRows) {
+                const tr = document.createElement('tr');
+                if (row.isDiff) tr.className = 'is-diff';
+                const tdF = document.createElement('td');
+                tdF.className = 'fbe-compare-field';
+                tdF.textContent = row.fieldName;
+                const tdA = document.createElement('td');
+                tdA.textContent = row.valueA || '（空）';
+                const tdB = document.createElement('td');
+                tdB.textContent = row.valueB || '（空）';
+                tr.append(tdF, tdA, tdB);
+                tbody.append(tr);
+            }
+            table.append(thead, tbody);
+            body.append(table);
+        }
+
+        diffToggle.addEventListener('click', () => { onlyDiff = !onlyDiff; renderCompare(); });
+        swapBtn.addEventListener('click', () => {
+            [curA, curB] = [curB, curA];
+            [curDataA, curDataB] = [curDataB, curDataA];
+            renderCompare();
+        });
+        clearBtn.addEventListener('click', () => {
+            compareRecordA = null;
+            updateRecordToolbarCompareState();
+            overlay.remove();
+            showFbeToast('已清除对比记录 A');
+        });
+        closeBtn.addEventListener('click', () => overlay.remove());
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) overlay.remove();
+        });
+
+        card.append(header, body);
+        overlay.append(card);
+        document.body.append(overlay);
+        renderCompare();
+    }
+
+    function applyRecordDrawerFiltersAndPins(drawerCard) {
+        if (!drawerCard || !drawerCard.isConnected) return;
+        const firstWrapper = drawerCard.querySelector('.base_record_card_field_editor_wrapper');
+        const listContainer = firstWrapper?.parentElement;
+        if (!listContainer) return;
+
+        const wrappers = Array.from(listContainer.querySelectorAll(':scope > .base_record_card_field_editor_wrapper'));
+        if (wrappers.length === 0) return;
+
+        const tableKey = getActiveRecordTableKey();
+        const pinnedIds = settings.recordDetailEnhance
+            ? (Array.isArray(recordPinnedFieldsMap[tableKey]) ? recordPinnedFieldsMap[tableKey] : [])
+            : [];
+        const pinnedSet = new Set(pinnedIds);
+
+        if (pinnedSet.size > 0) listContainer.classList.add('fbe-record-fields-flex');
+        else listContainer.classList.remove('fbe-record-fields-flex');
+
+        const recordId = getActiveRecordIdFromDrawer();
+        const rec = getRecordObject(recordId);
+        const snap = getInternalBitableSnapshot();
+        const fields = snap?.fields || {};
+        const q = settings.recordDetailEnhance ? cleanText(recordFieldQuery).toLowerCase() : '';
+        let hiddenEmptyCount = 0;
+
+        for (const wrapper of wrappers) {
+            const editor = wrapper.querySelector('.card-field-editor[data-field-id]');
+            const fieldId = editor?.getAttribute('data-field-id') || '';
+            const labelEl = editor?.querySelector('.bitable-card-field-name');
+            const fieldName = cleanText(fields[fieldId]?.name || labelEl?.textContent || '').replace(/📌/g, '').trim();
+
+            // Per-field pin button (only when recordDetailEnhance is ON)
+            if (settings.recordDetailEnhance && labelEl && fieldId) {
+                let pinBtn = labelEl.querySelector(':scope > .fbe-record-pin-btn');
+                if (!pinBtn) {
+                    pinBtn = document.createElement('button');
+                    pinBtn.type = 'button';
+                    pinBtn.className = 'fbe-record-pin-btn';
+                    pinBtn.setAttribute('data-fbe-ui', '1');
+                    pinBtn.textContent = '📌';
+                    pinBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const tk = getActiveRecordTableKey();
+                        const cur = Array.isArray(recordPinnedFieldsMap[tk]) ? recordPinnedFieldsMap[tk] : [];
+                        const res = togglePinnedRecordField(cur, fieldId);
+                        saveRecordPinnedFields(tk, res.list);
+                        applyRecordDrawerFiltersAndPins(drawerCard);
+                        showFbeToast(res.pinned ? `已置顶字段「${fieldName}」` : `已取消置顶「${fieldName}」`);
+                    });
+                    labelEl.append(pinBtn);
+                }
+                const isPinned = pinnedSet.has(fieldId);
+                pinBtn.classList.toggle('is-pinned', isPinned);
+                pinBtn.title = isPinned ? '取消置顶此字段' : '置顶此常用字段（仅本地）';
+                wrapper.classList.toggle('fbe-record-field-pinned', isPinned);
+            } else {
+                wrapper.querySelector('.fbe-record-pin-btn')?.remove();
+                wrapper.classList.remove('fbe-record-field-pinned');
+            }
+
+            // Empty field check (strictly keeps number 0 & unchecked checkbox false!)
+            let isEmpty = false;
+            if (fieldId && rec && Object.prototype.hasOwnProperty.call(rec, fieldId)) {
+                isEmpty = isRecordFieldValueEmpty(rec[fieldId], fields[fieldId]?.type);
+            } else if (fieldId && rec) {
+                isEmpty = true;
+            }
+            if (isEmpty) hiddenEmptyCount += 1;
+
+            const hideByEmpty = settings.recordDetailEnhance && recordHideEmpty && isEmpty && !pinnedSet.has(fieldId);
+            const hideByQuery = Boolean(q) && !fieldName.toLowerCase().includes(q);
+            wrapper.classList.toggle('fbe-record-field-hidden', hideByEmpty || hideByQuery);
+        }
+
+        const hideBtn = drawerCard.querySelector('.fbe-record-hide-empty-btn');
+        if (hideBtn) {
+            hideBtn.classList.toggle('is-active', recordHideEmpty);
+            hideBtn.setAttribute('aria-pressed', String(recordHideEmpty));
+            hideBtn.textContent = recordHideEmpty
+                ? `✓ 已隐藏空 (${hiddenEmptyCount})`
+                : `隐藏空字段 (${hiddenEmptyCount})`;
+        }
+    }
+
+    function applySavedDrawerWidth(drawerCard) {
+        if (!settings.recordDetailEnhance || !drawerCard) return;
+        const wrapper = drawerCard.querySelector('.ud__drawer__content__wrapper');
+        if (!wrapper) return;
+        if (recordDrawerWidth >= 480 && recordDrawerWidth <= 1120) {
+            const clamped = Math.min(recordDrawerWidth, Math.max(480, (window.innerWidth || 1280) - 32));
+            wrapper.style.width = `${Math.round(clamped)}px`;
+        }
+        if (activeDrawerWrapper !== wrapper) {
+            recordDrawerObserver?.disconnect?.();
+            activeDrawerWrapper = wrapper;
+            lastRecordedDrawerWidth = Math.round(wrapper.getBoundingClientRect().width);
+            if (typeof ResizeObserver === 'function') {
+                recordDrawerObserver = new ResizeObserver(() => {
+                    if (!settings.recordDetailEnhance || !wrapper.isConnected) return;
+                    const w = Math.round(wrapper.getBoundingClientRect().width);
+                    if (w >= 480 && w <= 1120 && Math.abs(w - lastRecordedDrawerWidth) >= 8) {
+                        lastRecordedDrawerWidth = w;
+                        recordDrawerWidth = w;
+                        writeStorage(RECORD_DRAWER_WIDTH_KEY, w);
+                    }
+                });
+                recordDrawerObserver.observe(wrapper);
+            }
+        }
+    }
+
+    function updateRecordToolbarMarkState() {
+        const toolbar = document.querySelector('.bitable-drawer-card .fbe-record-toolbar');
+        if (!toolbar || !settings.recordMarks) return;
+        const recordId = getActiveRecordIdFromDrawer();
+        const tableKey = getActiveRecordTableKey();
+        const existing = (recordMarksMap[tableKey] || []).find(item => item.recordId === recordId) || null;
+        for (const btn of toolbar.querySelectorAll('.fbe-record-mark-btn')) {
+            const active = Boolean(existing) && existing.tag === btn.dataset.tagKey;
+            btn.classList.toggle('is-mark-active', active);
+            btn.setAttribute('aria-pressed', String(active));
+        }
+        const noteInput = toolbar.querySelector('.fbe-record-mark-note');
+        if (noteInput && document.activeElement !== noteInput) {
+            noteInput.value = existing?.note || '';
+        }
+        const clearBtn = toolbar.querySelector('.fbe-record-mark-clear');
+        if (clearBtn) clearBtn.hidden = !existing;
+    }
+
+    function updateRecordToolbarCompareState() {
+        const toolbar = document.querySelector('.bitable-drawer-card .fbe-record-toolbar');
+        if (!toolbar || !settings.recordCompare) return;
+        const recordId = getActiveRecordIdFromDrawer();
+        const tableKey = getActiveRecordTableKey();
+        const btnA = toolbar.querySelector('.fbe-record-compare-set');
+        const btnRun = toolbar.querySelector('.fbe-record-compare-run');
+        const sameTableA = compareRecordA && compareRecordA.tableKey === tableKey;
+        if (btnA) {
+            const isSelfA = sameTableA && compareRecordA.recordId === recordId;
+            btnA.classList.toggle('is-active', Boolean(isSelfA));
+            btnA.textContent = isSelfA ? '✓ 已设为 A' : '设为对比 A';
+        }
+        if (btnRun) {
+            const canCompare = Boolean(sameTableA && recordId && compareRecordA.recordId !== recordId);
+            btnRun.hidden = !canCompare;
+            if (canCompare) {
+                btnRun.textContent = `对比 A（${(compareRecordA.title || '').slice(0, 8)}）`;
+            }
+        }
+    }
+
+    function teardownRecordDrawerUI() {
+        document.querySelectorAll('.fbe-record-toolbar').forEach(el => el.remove());
+        document.querySelectorAll('.fbe-record-pin-btn').forEach(el => el.remove());
+        document.querySelectorAll('.fbe-record-field-hidden').forEach(el => el.classList.remove('fbe-record-field-hidden'));
+        document.querySelectorAll('.fbe-record-field-pinned').forEach(el => el.classList.remove('fbe-record-field-pinned'));
+        document.querySelectorAll('.fbe-record-fields-flex').forEach(el => el.classList.remove('fbe-record-fields-flex'));
+        recordDrawerObserver?.disconnect?.();
+        activeDrawerWrapper = null;
+    }
+
+    function mountRecordDrawerToolbar(drawerCard) {
+        if (!drawerCard || !drawerCard.isConnected) return;
+        if (!settings.recordDetailEnhance && !settings.recordMarks && !settings.recordCompare) {
+            teardownRecordDrawerUI();
+            return;
+        }
+        const header = drawerCard.querySelector('.bitable-card-modal-header-v2');
+        if (!header) return;
+
+        let toolbar = drawerCard.querySelector('.fbe-record-toolbar');
+        const sig = `${Number(settings.recordDetailEnhance)}${Number(settings.recordMarks)}${Number(settings.recordCompare)}`;
+        if (toolbar && toolbar.dataset.sig !== sig) {
+            toolbar.remove();
+            toolbar = null;
+        }
+
+        if (!toolbar) {
+            toolbar = document.createElement('div');
+            toolbar.className = 'fbe-record-toolbar';
+            toolbar.setAttribute('data-fbe-ui', '1');
+            toolbar.dataset.sig = sig;
+
+            if (settings.recordDetailEnhance || settings.recordCompare) {
+                const row1 = document.createElement('div');
+                row1.className = 'fbe-record-toolbar-row';
+
+                if (settings.recordDetailEnhance) {
+                    const hideBtn = document.createElement('button');
+                    hideBtn.type = 'button';
+                    hideBtn.className = 'fbe-record-tool-btn fbe-record-hide-empty-btn';
+                    hideBtn.textContent = '隐藏空字段';
+                    hideBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        recordHideEmpty = !recordHideEmpty;
+                        applyRecordDrawerFiltersAndPins(drawerCard);
+                    });
+
+                    const searchInput = document.createElement('input');
+                    searchInput.type = 'search';
+                    searchInput.className = 'fbe-record-search-input';
+                    searchInput.placeholder = '搜索字段…';
+                    searchInput.value = recordFieldQuery;
+                    searchInput.setAttribute('aria-label', '搜索记录详情字段');
+                    searchInput.addEventListener('input', () => {
+                        recordFieldQuery = searchInput.value || '';
+                        applyRecordDrawerFiltersAndPins(drawerCard);
+                    });
+
+                    const prevBtn = document.createElement('button');
+                    prevBtn.type = 'button';
+                    prevBtn.className = 'fbe-record-tool-btn';
+                    prevBtn.textContent = '↑ 上一条';
+                    prevBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const upSvg = drawerCard.querySelector('.bitable-card-modal-header-v2 svg[data-icon="UpOutlined"]');
+                        upSvg?.closest('button, [role="button"]')?.click();
+                        setTimeout(() => scheduleRecordDrawerScan(), 260);
+                    });
+
+                    const nextBtn = document.createElement('button');
+                    nextBtn.type = 'button';
+                    nextBtn.className = 'fbe-record-tool-btn';
+                    nextBtn.textContent = '↓ 下一条';
+                    nextBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const downSvg = drawerCard.querySelector('.bitable-card-modal-header-v2 svg[data-icon="DownOutlined"]');
+                        downSvg?.closest('button, [role="button"]')?.click();
+                        setTimeout(() => scheduleRecordDrawerScan(), 260);
+                    });
+
+                    const widthBtn = document.createElement('button');
+                    widthBtn.type = 'button';
+                    widthBtn.className = 'fbe-record-tool-btn';
+                    const syncWidthBtn = () => {
+                        const isWide = recordDrawerWidth >= 820;
+                        widthBtn.textContent = isWide ? '默认宽度' : '宽屏';
+                    };
+                    syncWidthBtn();
+                    widthBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const targetW = recordDrawerWidth >= 820 ? 640 : Math.min(960, Math.max(760, (window.innerWidth || 1280) - 60));
+                        recordDrawerWidth = targetW;
+                        writeStorage(RECORD_DRAWER_WIDTH_KEY, targetW);
+                        lastRecordedDrawerWidth = targetW;
+                        applySavedDrawerWidth(drawerCard);
+                        syncWidthBtn();
+                    });
+
+                    row1.append(hideBtn, searchInput, prevBtn, nextBtn, widthBtn);
+                }
+
+                if (settings.recordCompare) {
+                    const setABtn = document.createElement('button');
+                    setABtn.type = 'button';
+                    setABtn.className = 'fbe-record-tool-btn fbe-record-compare-set';
+                    setABtn.textContent = '设为对比 A';
+                    setABtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rid = getActiveRecordIdFromDrawer();
+                        if (!rid) {
+                            showFbeToast('未检测到当前记录 ID');
+                            return;
+                        }
+                        const title = getRecordDisplayTitle(rid);
+                        compareRecordA = { recordId: rid, title, tableKey: getActiveRecordTableKey() };
+                        updateRecordToolbarCompareState();
+                        showFbeToast(`已设为对比 A：「${title.slice(0, 20)}」，打开另一条记录即可对比`);
+                    });
+
+                    const runCompareBtn = document.createElement('button');
+                    runCompareBtn.type = 'button';
+                    runCompareBtn.className = 'fbe-record-tool-btn fbe-record-compare-run is-active';
+                    runCompareBtn.hidden = true;
+                    runCompareBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rid = getActiveRecordIdFromDrawer();
+                        if (!rid || !compareRecordA) return;
+                        openRecordCompareModal(compareRecordA, {
+                            recordId: rid,
+                            title: getRecordDisplayTitle(rid),
+                            tableKey: getActiveRecordTableKey(),
+                        }, true);
+                    });
+
+                    row1.append(setABtn, runCompareBtn);
+                }
+
+                toolbar.append(row1);
+            }
+
+            if (settings.recordMarks) {
+                const row2 = document.createElement('div');
+                row2.className = 'fbe-record-toolbar-row';
+                for (const tag of RECORD_MARK_TAGS) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'fbe-record-tool-btn fbe-record-mark-btn';
+                    btn.dataset.tagKey = tag.key;
+                    btn.textContent = tag.label;
+                    btn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rid = getActiveRecordIdFromDrawer();
+                        if (!rid) return;
+                        const tk = getActiveRecordTableKey();
+                        const noteVal = toolbar.querySelector('.fbe-record-mark-note')?.value || '';
+                        const existing = (recordMarksMap[tk] || []).find(i => i.recordId === rid);
+                        if (existing && existing.tag === tag.key) {
+                            saveRecordMarksMap(removeRecordMark(recordMarksMap, tk, rid));
+                            showFbeToast('已取消记录标记');
+                        } else {
+                            saveRecordMarksMap(upsertRecordMark(recordMarksMap, tk, {
+                                recordId: rid,
+                                tag: tag.key,
+                                title: getRecordDisplayTitle(rid),
+                                note: noteVal,
+                            }));
+                            showFbeToast(`已标记为「${tag.label}」（仅本地）`);
+                        }
+                    });
+                    row2.append(btn);
+                }
+
+                const noteInput = document.createElement('input');
+                noteInput.type = 'text';
+                noteInput.className = 'fbe-record-mark-note';
+                noteInput.placeholder = '个人备注（回车保存）…';
+                noteInput.setAttribute('aria-label', '记录个人备注');
+                const saveNote = () => {
+                    const rid = getActiveRecordIdFromDrawer();
+                    if (!rid) return;
+                    const tk = getActiveRecordTableKey();
+                    const noteVal = cleanText(noteInput.value || '');
+                    const existing = (recordMarksMap[tk] || []).find(i => i.recordId === rid);
+                    if (!existing && !noteVal) return;
+                    saveRecordMarksMap(upsertRecordMark(recordMarksMap, tk, {
+                        recordId: rid,
+                        tag: existing?.tag || 'note',
+                        title: getRecordDisplayTitle(rid),
+                        note: noteVal,
+                    }));
+                };
+                noteInput.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter') {
+                        event.preventDefault();
+                        saveNote();
+                        showFbeToast('已保存个人备注');
+                    }
+                });
+                noteInput.addEventListener('blur', saveNote);
+
+                const clearMarkBtn = document.createElement('button');
+                clearMarkBtn.type = 'button';
+                clearMarkBtn.className = 'fbe-record-tool-btn fbe-record-mark-clear';
+                clearMarkBtn.textContent = '清除';
+                clearMarkBtn.hidden = true;
+                clearMarkBtn.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const rid = getActiveRecordIdFromDrawer();
+                    if (!rid) return;
+                    saveRecordMarksMap(removeRecordMark(recordMarksMap, getActiveRecordTableKey(), rid));
+                    showFbeToast('已清除记录标记');
+                });
+
+                row2.append(noteInput, clearMarkBtn);
+                toolbar.append(row2);
+            }
+
+            toolbar.addEventListener('mousedown', (event) => event.stopPropagation());
+            toolbar.addEventListener('click', (event) => event.stopPropagation());
+            header.insertAdjacentElement('afterend', toolbar);
+        }
+
+        applySavedDrawerWidth(drawerCard);
+        applyRecordDrawerFiltersAndPins(drawerCard);
+        updateRecordToolbarMarkState();
+        updateRecordToolbarCompareState();
+    }
+
+    function scanRecordDetailDrawer() {
+        const drawerCard = document.querySelector('.bitable-drawer-card');
+        if (!drawerCard || !isElementVisible(drawerCard)) {
+            if (activeDrawerWrapper) {
+                recordDrawerObserver?.disconnect?.();
+                activeDrawerWrapper = null;
+            }
+            return;
+        }
+        mountRecordDrawerToolbar(drawerCard);
+    }
+
+    let recordDrawerScanScheduled = false;
+    function scheduleRecordDrawerScan() {
+        if (!settings.recordDetailEnhance && !settings.recordMarks && !settings.recordCompare) return;
+        if (recordDrawerScanScheduled) return;
+        recordDrawerScanScheduled = true;
+        requestAnimationFrame(() => {
+            recordDrawerScanScheduled = false;
+            scanRecordDetailDrawer();
+        });
+    }
+
+    // =========================================================================
     // Feature 5: 迷你浮动入口 + 独立开关 + 一键检查更新
     // =========================================================================
 
@@ -6531,6 +7753,71 @@
                     pluginCard = createPluginFavoritesCard();
                     list.append(pluginCard);
                 }
+                if (item.key === 'recordMarks') {
+                    const marksCard = document.createElement('div');
+                    marksCard.className = 'fbe-marks-card';
+                    const mTitle = document.createElement('div');
+                    mTitle.className = 'fbe-marks-title';
+                    const mList = document.createElement('div');
+                    mList.className = 'fbe-marks-list';
+                    marksCard.append(mTitle, mList);
+                    const renderMarksCard = () => {
+                        marksCard.hidden = settings.recordMarks !== true;
+                        const tk = getActiveRecordTableKey();
+                        const items = recordMarksMap[tk] || [];
+                        mTitle.textContent = `📌 我的标记（当前表 ${items.length}）`;
+                        mList.innerHTML = '';
+                        if (items.length === 0) {
+                            const empty = document.createElement('div');
+                            empty.className = 'fbe-marks-note';
+                            empty.textContent = '在任意记录详情顶部点击标签即可标记（仅本地保存）';
+                            mList.append(empty);
+                            return;
+                        }
+                        for (const entry of items) {
+                            const row = document.createElement('div');
+                            row.className = 'fbe-marks-item';
+                            const tagMeta = RECORD_MARK_TAGS.find(t => t.key === entry.tag);
+                            const main = document.createElement('div');
+                            main.className = 'fbe-marks-main';
+                            const nameEl = document.createElement('div');
+                            nameEl.className = 'fbe-marks-name';
+                            nameEl.textContent = `${tagMeta?.label || '🚩'} ${entry.title}`;
+                            main.append(nameEl);
+                            if (entry.note) {
+                                const noteEl = document.createElement('div');
+                                noteEl.className = 'fbe-marks-note';
+                                noteEl.textContent = entry.note;
+                                main.append(noteEl);
+                            }
+                            const acts = document.createElement('span');
+                            acts.className = 'fbe-plugin-item-actions';
+                            const jumpBtn = document.createElement('button');
+                            jumpBtn.type = 'button';
+                            jumpBtn.className = 'fbe-plugin-mini-btn';
+                            jumpBtn.textContent = '跳转';
+                            jumpBtn.addEventListener('click', (event) => {
+                                event.stopPropagation();
+                                setMenuOpen(false);
+                                openRecordCardById(entry.recordId);
+                            });
+                            const delBtn = document.createElement('button');
+                            delBtn.type = 'button';
+                            delBtn.className = 'fbe-plugin-mini-btn is-remove';
+                            delBtn.textContent = '删';
+                            delBtn.addEventListener('click', (event) => {
+                                event.stopPropagation();
+                                saveRecordMarksMap(removeRecordMark(recordMarksMap, tk, entry.recordId));
+                            });
+                            acts.append(jumpBtn, delBtn);
+                            row.append(main, acts);
+                            mList.append(row);
+                        }
+                    };
+                    recordMarksUIHandles = { render: renderMarksCard };
+                    renderMarksCard();
+                    list.append(marksCard);
+                }
             }
             panel.append(list);
             tabPanels.set(category.key, panel);
@@ -6854,6 +8141,23 @@
         } else {
             teardownFieldTypeHelpers();
         }
+        if (settings.filterSummaryText || settings.filterSnapshots) {
+            scheduleFilterSnapshotPanelScan();
+            if (!settings.filterSummaryText) {
+                document.querySelectorAll('.fbe-filter-summary-box').forEach(el => el.remove());
+            }
+        } else {
+            document.querySelectorAll('.fbe-filter-summary-box').forEach(el => el.remove());
+        }
+        if (settings.recordDetailEnhance || settings.recordMarks || settings.recordCompare) {
+            scheduleRecordDrawerScan();
+        } else {
+            teardownRecordDrawerUI();
+        }
+        if (!settings.recordCompare) {
+            closeRecordCompareModal();
+        }
+        recordMarksUIHandles?.render?.();
     }
 
     let fieldScanScheduled = false;
@@ -6904,6 +8208,9 @@
                     if (settings.fieldTypeAssistant) {
                         scheduleFieldTypeHelperScan();
                     }
+                    if (settings.recordDetailEnhance || settings.recordMarks || settings.recordCompare) {
+                        scheduleRecordDrawerScan();
+                    }
                     needFieldScan = true;
                 }
                 if (mutation.removedNodes.length > 0 && enhancedPanels.size > 0) {
@@ -6935,6 +8242,7 @@
         scanAndInjectFilterSnapshotPanel();
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
+        scanRecordDetailDrawer();
         setTimeout(runFilterCacheTick, 800);
 
         document.addEventListener('mousemove', (event) => {
@@ -6948,7 +8256,10 @@
         document.addEventListener('scroll', () => hideTextHoverPreview(), true);
         document.addEventListener('mousedown', () => hideTextHoverPreview(), true);
         document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') hideTextHoverPreview();
+            if (event.key === 'Escape') {
+                hideTextHoverPreview();
+                closeRecordCompareModal();
+            }
         }, true);
 
         // Capture-phase click handler for view guard & "保存" secondary confirmation
@@ -7010,6 +8321,10 @@
                 setTimeout(scheduleFieldTypeHelperScan, 120);
                 setTimeout(scheduleFieldTypeHelperScan, 400);
             }
+            if (settings.recordDetailEnhance || settings.recordMarks || settings.recordCompare) {
+                setTimeout(scheduleRecordDrawerScan, 150);
+                setTimeout(scheduleRecordDrawerScan, 450);
+            }
         }, true);
 
         document.addEventListener('contextmenu', () => {
@@ -7024,6 +8339,9 @@
         setInterval(() => {
             checkViewChanged();
             runFilterCacheTick();
+            if (document.querySelector('.bitable-drawer-card')) {
+                scheduleRecordDrawerScan();
+            }
         }, 1000);
 
         if (typeof GM_addValueChangeListener === 'function') {
@@ -7059,6 +8377,22 @@
                 if (!remote) return;
                 filterCache = normalizeFilterCache(newVal);
                 lastFilterCacheRestoreKey = '';
+            });
+            GM_addValueChangeListener(RECORD_MARKS_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                recordMarksMap = normalizeRecordMarks(newVal);
+                recordMarksUIHandles?.render?.();
+                updateRecordToolbarMarkState();
+            });
+            GM_addValueChangeListener(RECORD_PINNED_FIELDS_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                recordPinnedFieldsMap = newVal && typeof newVal === 'object' ? newVal : {};
+                scheduleRecordDrawerScan();
+            });
+            GM_addValueChangeListener(RECORD_DRAWER_WIDTH_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                recordDrawerWidth = Number(newVal) || 0;
+                scheduleRecordDrawerScan();
             });
         }
     }

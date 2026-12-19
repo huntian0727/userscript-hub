@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.11.0 Phase 1 features and preserves hub update URLs', () => {
+test('metadata defines v0.12.0 Phase 2 features and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.11.0');
+    assert.equal(meta.version, '0.12.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -168,8 +168,20 @@ test('metadata defines v0.11.0 Phase 1 features and preserves hub update URLs', 
         'excelMappingGuide',
         'impactScopeHints',
         'fieldTypeAssistant',
+        'filterSummaryText',
+        'recordDetailEnhance',
+        'recordMarks',
+        'recordCompare',
     ]);
     assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'plugins', 'tools']);
+    assert.equal(helpers.DEFAULT_SETTINGS.filterSummaryText, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.recordDetailEnhance, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.recordMarks, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.recordCompare, true);
+    assert.match(source, /fbe-filter-summary-box/);
+    assert.match(source, /fbe-record-toolbar/);
+    assert.match(source, /fbe-marks-card/);
+    assert.match(source, /fbe-compare-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.textHoverPreview, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recentPeopleFirst, true);
     assert.equal(helpers.DEFAULT_SETTINGS.filterSnapshots, true);
@@ -534,6 +546,74 @@ test('Phase 1 helpers: Excel guide filtering, action impact classification, and 
     assert.equal(helpers.recommendFieldTypes('预算金额')[0]?.id, 'money');
     assert.equal(helpers.recommendFieldTypes('vlookup')[0]?.id, 'link');
     assert.equal(helpers.recommendFieldTypes('zzzz_nonexistent_xyz').length, 0);
+});
+
+test('Phase 2 helpers: readable filter summary, empty check keeping 0/false, marks, pin toggle, and record diff', () => {
+    // #22 readable summary
+    assert.equal(helpers.formatFilterReadableSummary({ conjunction: 'and', conditions: [] }), '当前无筛选条件');
+    assert.equal(
+        helpers.formatFilterReadableSummary({
+            conjunction: 'or',
+            conditions: [
+                { fieldId: 'f1', operator: 'contains', value: ['深圳'] },
+                { fieldId: 'f2', operator: 'isEmpty', value: null },
+            ],
+        }, { f1: '地址', f2: '备注' }),
+        '满足任一条件：「地址」包含「深圳」 或 「备注」为空'
+    );
+
+    // #7 empty check strictly preserves 0 and false (unchecked checkbox)
+    assert.equal(helpers.isRecordFieldValueEmpty(0, 2), false);
+    assert.equal(helpers.isRecordFieldValueEmpty(false, 7), false);
+    assert.equal(helpers.isRecordFieldValueEmpty(true, 7), false);
+    assert.equal(helpers.isRecordFieldValueEmpty('', 1), true);
+    assert.equal(helpers.isRecordFieldValueEmpty(null, 1), true);
+    assert.equal(helpers.isRecordFieldValueEmpty(undefined, 1), true);
+    assert.equal(helpers.isRecordFieldValueEmpty([], 3), true);
+    assert.equal(helpers.isRecordFieldValueEmpty([{ type: 'text', text: '   ' }], 1), true);
+    assert.equal(helpers.isRecordFieldValueEmpty([{ type: 'text', text: '有效' }], 1), false);
+
+    // #7 display formatting
+    assert.equal(helpers.formatRecordValueForDisplay(0, { type: 2 }), '0');
+    assert.equal(helpers.formatRecordValueForDisplay(false, { type: 7 }), '未勾选');
+    assert.equal(helpers.formatRecordValueForDisplay(true, { type: 7 }), '已勾选');
+    assert.equal(
+        helpers.formatRecordValueForDisplay(['opt1'], { type: 3, property: { options: [{ id: 'opt1', name: '进行中' }] } }),
+        '进行中'
+    );
+
+    // #7 pin toggle
+    const p1 = helpers.togglePinnedRecordField([], 'fld1');
+    assert.deepEqual(p1, { list: ['fld1'], pinned: true });
+    const p2 = helpers.togglePinnedRecordField(p1.list, 'fld1');
+    assert.deepEqual(p2, { list: [], pinned: false });
+
+    // #11 record marks
+    let marks = {};
+    marks = helpers.upsertRecordMark(marks, 'b|t', { recordId: 'rec1', tag: 'important', title: '记录一', note: '明天确认' }, 100);
+    marks = helpers.upsertRecordMark(marks, 'b|t', { recordId: 'rec2', tag: 'question', title: '记录二' }, 200);
+    assert.equal(marks['b|t'].length, 2);
+    assert.equal(marks['b|t'][0].recordId, 'rec2');
+    marks = helpers.upsertRecordMark(marks, 'b|t', { recordId: 'rec1', tag: 'todo', title: '记录一', note: '更新备注' }, 300);
+    assert.equal(marks['b|t'].length, 2);
+    assert.equal(marks['b|t'][0].tag, 'todo');
+    assert.equal(marks['b|t'][0].note, '更新备注');
+    marks = helpers.removeRecordMark(marks, 'b|t', 'rec1');
+    assert.equal(marks['b|t'].length, 1);
+
+    // #23 diff two records
+    const diff = helpers.diffRecordValues(
+        { f1: [{ type: 'text', text: '客户A' }], f2: 0, f3: false },
+        { f1: [{ type: 'text', text: '客户B' }], f2: 0, f3: true },
+        ['f1', 'f2', 'f3'],
+        { f1: { name: '名称', type: 1 }, f2: { name: '金额', type: 2 }, f3: { name: '已确认', type: 7 } }
+    );
+    assert.equal(diff.totalCount, 3);
+    assert.equal(diff.diffCount, 2);
+    assert.equal(diff.rows[0].isDiff, true);
+    assert.equal(diff.rows[1].isDiff, false);
+    assert.equal(diff.rows[2].valueA, '未勾选');
+    assert.equal(diff.rows[2].valueB, '已勾选');
 });
 
 test('view guard only exists on Save click and has no non-save popup triggers', () => {
