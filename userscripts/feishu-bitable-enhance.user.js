@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.19.0
+// @version      0.19.1
 // @description  飞书多维表格增强脚本（v0.19.0，共 18 项功能）：移除「字段别名与备注」，修复「表结构变更对比」在 /wiki/ 链接下的快照键不一致问题，升级「记录个人标记」支持直接在主表格右键一键标记与左侧行标显示。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.19.0';
+        : '0.19.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -6159,11 +6159,12 @@
                 white-space: nowrap;
             }
             #${UI_ROOT_ID} .fbe-marks-note {
-                font-size: 10px;
+                font-size: 11px;
+                line-height: 1.45;
                 color: #646a73;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
 
             /* Two-record comparison modal (#23) */
@@ -6509,6 +6510,26 @@
                 display: flex;
                 flex-wrap: wrap;
                 gap: 4px;
+            }
+            #${UI_ROOT_ID} .fbe-header-group {
+                display: grid;
+                gap: 5px;
+                padding: 8px 9px;
+                border: 1px solid #e5e6eb;
+                border-radius: 7px;
+                background: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-header-group-title {
+                font-size: 12px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-header-group-sub {
+                font-size: 11px;
+                line-height: 1.4;
+                color: #646a73;
+                white-space: normal;
+                word-break: break-word;
             }
 
             /* Schema diff modal (#14) */
@@ -11303,38 +11324,60 @@
                     card.className = 'fbe-pro-card';
                     const head = document.createElement('div');
                     head.className = 'fbe-ws-title';
-                    const tip = document.createElement('div');
-                    tip.className = 'fbe-marks-note';
-                    tip.textContent = '复制到多维表会携带字段类型、选项、说明等完整结构，切到目标表点「粘贴导入」即可批量建列；复制到 Excel 优先携带表头格式，不支持时自动降级纯文本。';
-                    const btnRow = document.createElement('div');
-                    btnRow.className = 'fbe-pro-btn-row';
+
+                    // 场景 1：复制到另一张多维表
+                    const g1 = document.createElement('div');
+                    g1.className = 'fbe-header-group';
+                    const g1Title = document.createElement('div');
+                    g1Title.className = 'fbe-header-group-title';
+                    g1Title.textContent = '场景 1 · 复制到另一张多维表';
+                    const g1Sub = document.createElement('div');
+                    g1Sub.className = 'fbe-header-group-sub';
+                    g1Sub.textContent = '会把字段名、类型、下拉选项、说明一起带过去（不会复制行数据，同名列自动跳过）。';
+                    const g1Row = document.createElement('div');
+                    g1Row.className = 'fbe-pro-btn-row';
 
                     const cpBitableBtn = document.createElement('button');
                     cpBitableBtn.type = 'button';
                     cpBitableBtn.className = 'fbe-plugin-mini-btn';
                     cpBitableBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;';
-                    cpBitableBtn.textContent = '复制到多维表（带结构）';
+                    cpBitableBtn.textContent = '① 复制本表表头';
                     cpBitableBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         const s = extractCurrentTableSchema();
                         if (!s) return showFbeToast('未读取到表结构');
                         const payload = buildBitableHeaderClipboardPayload(s, false);
-                        copyTextToClipboard(JSON.stringify(payload, null, 2), `已复制 ${payload.fields.length} 个字段结构，可到目标多维表点「粘贴导入」`);
+                        copyTextToClipboard(JSON.stringify(payload, null, 2), `第 1 步完成：已复制 ${payload.fields.length} 个字段。请打开目标多维表，再点「② 粘贴导入」`);
                     });
 
                     const pasteBitableBtn = document.createElement('button');
                     pasteBitableBtn.type = 'button';
                     pasteBitableBtn.className = 'fbe-plugin-mini-btn';
-                    pasteBitableBtn.textContent = '粘贴导入到当前表';
+                    pasteBitableBtn.textContent = '② 粘贴导入到当前表';
                     pasteBitableBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         pasteImportBitableHeadersToActiveTable();
                     });
 
+                    g1Row.append(cpBitableBtn, pasteBitableBtn);
+                    g1.append(g1Title, g1Sub, g1Row);
+
+                    // 场景 2：复制到 Excel / WPS
+                    const g2 = document.createElement('div');
+                    g2.className = 'fbe-header-group';
+                    const g2Title = document.createElement('div');
+                    g2Title.className = 'fbe-header-group-title';
+                    g2Title.textContent = '场景 2 · 复制到 Excel / WPS';
+                    const g2Sub = document.createElement('div');
+                    g2Sub.className = 'fbe-header-group-sub';
+                    g2Sub.textContent = '只复制当前显示列的表头文字（自动带浅蓝底加粗样式）；点完切到 Excel 按 Ctrl+V 即可。';
+                    const g2Row = document.createElement('div');
+                    g2Row.className = 'fbe-pro-btn-row';
+
                     const cpExcelBtn = document.createElement('button');
                     cpExcelBtn.type = 'button';
                     cpExcelBtn.className = 'fbe-plugin-mini-btn';
-                    cpExcelBtn.textContent = '复制到 Excel（带格式）';
+                    cpExcelBtn.textContent = '复制表头到 Excel';
                     cpExcelBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         const s = extractCurrentTableSchema();
@@ -11342,17 +11385,19 @@
                         copyExcelHeadersWithFormat(s);
                     });
 
-                    btnRow.append(cpBitableBtn, pasteBitableBtn, cpExcelBtn);
+                    g2Row.append(cpExcelBtn);
+                    g2.append(g2Title, g2Sub, g2Row);
+
                     const renderExp = () => {
                         card.hidden = settings.schemaExport !== true;
                         const s = extractCurrentTableSchema();
                         head.textContent = s
-                            ? `📋 表头复制（当前表 ${s.fields.length} 字段）`
+                            ? `📋 表头复制（当前表 ${s.fields.length} 个字段）`
                             : '📋 表头复制';
                     };
                     schemaExportUIHandles = { render: renderExp };
                     renderExp();
-                    card.append(head, tip, btnRow);
+                    card.append(head, g1, g2);
                     list.append(card);
                 }
                 if (item.key === 'schemaDiff') {

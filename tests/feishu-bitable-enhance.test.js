@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.19.0 release and preserves hub update URLs', () => {
+test('metadata defines v0.19.1 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.19.0');
+    assert.equal(meta.version, '0.19.1');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -690,6 +690,12 @@ test('v0.18.0 header copy (Bitable + Excel) and schemaDiff auto-10 / manual long
     assert.equal(list.filter(x => x.kind === 'manual').length, 1);
     assert.equal(list.filter(x => x.kind === 'manual')[0].label, '上线基线');
     assert.equal(list.filter(x => x.kind === 'auto').length, 10);
+    // Regression: usage notes must wrap instead of truncating with ellipsis
+    const noteCss = source.match(/\.fbe-marks-note\s*\{[^}]*\}/)?.[0] || '';
+    assert.ok(noteCss.includes('white-space: normal'));
+    assert.ok(!noteCss.includes('text-overflow: ellipsis'));
+    assert.match(source, /场景 1 · 复制到另一张多维表/);
+    assert.match(source, /场景 2 · 复制到 Excel \/ WPS/);
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {
