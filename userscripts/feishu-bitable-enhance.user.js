@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.15.0
+// @version      0.15.1
 // @description  飞书多维表格增强脚本（全五期路线图完整版）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查，以及一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.15.0';
+        : '0.15.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -727,12 +727,12 @@
             const barText = cleanText(bar.textContent);
             if (barText.length > 140) break;
 
-            const hasClear = /(?:^|\s)(清除|重置|恢复默认|取消修改|Clear|Discard)(?:\s|$)/i.test(barText)
+            const hasClear = /(?:^|\s)(清除|重置|恢复默认|取消修改|Clear|Discard|Reset)(?:\s|$)/i.test(barText)
                 || Array.from(bar.querySelectorAll?.('button, [role="button"], span, a, div') || []).some(
-                    el => el !== clickable && /^(清除|重置|Clear|Discard)$/i.test(cleanText(el.textContent))
+                    el => el !== clickable && /^(清除|重置|Clear|Discard|Reset)$/i.test(cleanText(el.textContent))
                 );
 
-            const hasViewChangeText = /(你(调整|修改|更改|改变)了|已(调整|修改|更改)|排序|筛选|分组|字段配置|视图配置|行高|冻结|条件格式|视图|adjusted|changed|sort|filter|group|field|view)/i.test(barText);
+            const hasViewChangeText = /(你(调整|修改|更改|改变)了|已(调整|修改|更改)|排序|筛选|分组|字段配置|视图配置|行高|冻结|条件格式|视图|adjusted|changed|modified|updated|sort|filter|group|field|view)/i.test(barText);
 
             if (hasClear && hasViewChangeText) {
                 const summary = cleanText(
@@ -10587,6 +10587,9 @@
                 devToolboxUIHandles?.render?.();
                 schemaExportUIHandles?.render?.();
                 schemaDiffUIHandles?.render?.();
+                formulaCardUIHandles?.render?.();
+                depCardUIHandles?.render?.();
+                dqCardUIHandles?.render?.();
                 placeMenu();
             }
         }
@@ -10773,7 +10776,9 @@
         formulaCardUIHandles?.render?.();
         depCardUIHandles?.render?.();
         dqCardUIHandles?.render?.();
-        if (!settings.formulaEnhancer && !settings.fieldDependencyAnalysis && !settings.dataQualityCheck) closePhase5Modals();
+        if (!settings.formulaEnhancer) document.getElementById(FORMULA_OVERLAY_ID)?.remove();
+        if (!settings.fieldDependencyAnalysis) document.getElementById(DEP_OVERLAY_ID)?.remove();
+        if (!settings.dataQualityCheck) document.getElementById(DQ_OVERLAY_ID)?.remove();
         renderNavFavoritesBlock();
         applyFieldAliasesInFieldPanel();
     }

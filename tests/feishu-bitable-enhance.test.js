@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.15.0 Phase 5 full roadmap release and preserves hub update URLs', () => {
+test('metadata defines v0.15.1 Phase 5 patch release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.15.0');
+    assert.equal(meta.version, '0.15.1');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -534,6 +534,18 @@ test('classifyViewSaveClick intercepts "保存" on "你调整了排序 清除 �
     assert.ok(enHit);
     assert.equal(enHit.summary, 'Filter');
     assert.equal(enHit.isFilter, true);
+
+    const enResetBar = new MockElement('div', { class: 'local-operation-notice-tag-content' });
+    enResetBar.append(
+        new MockElement('span', {}, 'You modified the sort'),
+        new MockElement('button', {}, 'Reset'),
+        new MockElement('button', {}, 'Save')
+    );
+    const enResetHit = helpers.classifyViewSaveClick(enResetBar.children[2]);
+    assert.ok(enResetHit);
+    assert.equal(enResetHit.summary, 'You modified the sort');
+    assert.equal(enResetHit.isFilter, false);
+    assert.equal(helpers.classifyViewSaveClick(enResetBar.children[1]), null);
 
     // Unrelated modal Save button (no 清除 / view-change context)
     const otherModal = new MockElement('div', { class: 'formula-modal' });
