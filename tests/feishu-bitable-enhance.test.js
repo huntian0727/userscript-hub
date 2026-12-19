@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.15.2 Phase 5 patch release and preserves hub update URLs', () => {
+test('metadata defines v0.16.0 release with global command search and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.15.2');
+    assert.equal(meta.version, '0.16.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -181,8 +181,11 @@ test('metadata defines v0.15.2 Phase 5 patch release and preserves hub update UR
         'formulaEnhancer',
         'fieldDependencyAnalysis',
         'dataQualityCheck',
+        'globalCommandSearch',
     ]);
     assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'personal', 'plugins', 'tools', 'pro']);
+    assert.equal(helpers.DEFAULT_SETTINGS.globalCommandSearch, true);
+    assert.match(source, /fbe-cmd-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.formulaEnhancer, true);
     assert.equal(helpers.DEFAULT_SETTINGS.fieldDependencyAnalysis, true);
     assert.equal(helpers.DEFAULT_SETTINGS.dataQualityCheck, true);
@@ -589,6 +592,20 @@ test('v0.15.2 fixes: resolveCanvasScrolledRow handles scroll offset and variable
         querySelectorAll: (sel) => drawer.querySelectorAll(sel),
     };
     assert.equal(helpers.findFieldConfigPanels(mockDoc).length, 0);
+});
+
+test('v0.16.0 #18 filterGlobalCommands ranks prefix, substring, keyword, and alias matches', () => {
+    const items = [
+        { id: '1', label: '打开公式工作台', subtitle: '格式化', keywords: 'formula', categoryLabel: '专业' },
+        { id: '2', label: '单选 3（别名：状态码）', subtitle: '单选 · fld123', keywords: 'status 状态码 fld123', categoryLabel: '字段' },
+        { id: '3', label: '公式', subtitle: '精准匹配', keywords: '', categoryLabel: '字段' },
+        { id: '4', label: '导出 Markdown', subtitle: '表结构文档', keywords: 'schema export', categoryLabel: '导出' },
+    ];
+    assert.deepEqual(helpers.filterGlobalCommands(items, '').map(x => x.id), ['1', '2', '3', '4']);
+    assert.deepEqual(helpers.filterGlobalCommands(items, '公式').map(x => x.id), ['3', '1']);
+    assert.deepEqual(helpers.filterGlobalCommands(items, '状态码').map(x => x.id), ['2']);
+    assert.deepEqual(helpers.filterGlobalCommands(items, 'SCHEMA').map(x => x.id), ['4']);
+    assert.equal(helpers.filterGlobalCommands(items, 'no-such-item').length, 0);
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {

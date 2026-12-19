@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.15.2
-// @description  飞书多维表格增强脚本（全五期路线图完整版）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查，以及一键检查更新。
+// @version      0.16.0
+// @description  飞书多维表格增强脚本（含 #18 全局命令搜索 Alt+K）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签共 25 项功能，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查、全局命令搜索，以及一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.15.2';
+        : '0.16.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -53,6 +53,7 @@
     const FORMULA_OVERLAY_ID = 'fbe-formula-overlay';
     const DEP_OVERLAY_ID = 'fbe-dep-overlay';
     const DQ_OVERLAY_ID = 'fbe-dq-overlay';
+    const CMD_OVERLAY_ID = 'fbe-cmd-overlay';
     const STYLE_ID = 'fbe-enhance-style';
 
     const DEFAULT_SETTINGS = Object.freeze({
@@ -80,6 +81,7 @@
         formulaEnhancer: true,
         fieldDependencyAnalysis: true,
         dataQualityCheck: true,
+        globalCommandSearch: true,
     });
 
     const FEATURE_LIST = [
@@ -226,6 +228,12 @@
             label: '数据质量检查',
             hint: '扫描重复、空值、首尾空格、手机号异常、公式错误与失效快照',
             category: 'pro',
+        },
+        {
+            key: 'globalCommandSearch',
+            label: '全局命令搜索',
+            hint: '按 Alt + K 或点入口统一搜索功能、数据表、视图、字段与个人标记',
+            category: 'tools',
         },
     ];
 
@@ -499,7 +507,7 @@
             const text = cleanText(el.textContent);
             if (!text) return true;
             if (FIELD_BATCH_ACTION_RE.test(text) || FIELD_ADD_TEXT_RE.test(text)) return true;
-            if (/^(字段配置|字段管理|管理字段|只看显示|固定列|冻结列)$/.test(text)) return true;
+            if (/^(字段配置|字段管理|管理字段|只看显示|固定列|冻结列|Customize Field|Field configuration|Manage fields|Freeze)$/i.test(text)) return true;
             return false;
         };
 
@@ -2582,6 +2590,36 @@
         return row;
     }
 
+    function filterGlobalCommands(items, query, limit = 40) {
+        if (!Array.isArray(items)) return [];
+        const q = cleanText(query || '').toLowerCase();
+        const scored = [];
+        for (let i = 0; i < items.length; i += 1) {
+            const it = items[i];
+            if (!it || !it.label) continue;
+            if (!q) {
+                scored.push({ it, score: 0, idx: i });
+                continue;
+            }
+            const label = String(it.label).toLowerCase();
+            const sub = String(it.subtitle || '').toLowerCase();
+            const kw = String(it.keywords || '').toLowerCase();
+            const cat = String(it.categoryLabel || '').toLowerCase();
+            let score = -1;
+            if (label === q) score = 100;
+            else if (label.startsWith(q)) score = 80;
+            else if (label.includes(q)) score = 60;
+            else if (kw.includes(q)) score = 45;
+            else if (sub.includes(q)) score = 35;
+            else if (cat.includes(q)) score = 20;
+            if (score >= 0) scored.push({ it, score, idx: i });
+        }
+        if (q) {
+            scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+        }
+        return scored.slice(0, Math.max(1, limit)).map(x => x.it);
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             compareScriptVersions,
@@ -2658,6 +2696,7 @@
             buildFieldDependencyGraph,
             runDataQualityScan,
             resolveCanvasScrolledRow,
+            filterGlobalCommands,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -6297,6 +6336,118 @@
             }
 
             /* Phase 5 modals (#15, #12, #17) */
+            #${CMD_OVERLAY_ID} {
+                position: fixed;
+                inset: 0;
+                z-index: 2147483090;
+                background: rgba(15, 23, 42, 0.36);
+                display: flex;
+                align-items: flex-start;
+                justify-content: center;
+                padding: 84px 16px 24px;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-box {
+                width: min(620px, 100%);
+                max-height: calc(100vh - 120px);
+                display: flex;
+                flex-direction: column;
+                background: #fff;
+                border: 1px solid #dee0e3;
+                border-radius: 12px;
+                box-shadow: 0 18px 48px rgba(15, 23, 42, 0.24);
+                overflow: hidden;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-head {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding: 11px 14px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-input {
+                flex: 1;
+                border: none;
+                outline: none;
+                font: inherit;
+                font-size: 14px;
+                color: #1f2329;
+                background: transparent;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-kbd {
+                font-size: 11px;
+                color: #646a73;
+                background: #f2f3f5;
+                border: 1px solid #dee0e3;
+                border-radius: 4px;
+                padding: 1px 6px;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-list {
+                overflow: auto;
+                padding: 6px;
+                display: grid;
+                gap: 2px;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-item {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                width: 100%;
+                border: none;
+                border-radius: 8px;
+                background: transparent;
+                padding: 8px 10px;
+                text-align: left;
+                cursor: pointer;
+                color: #1f2329;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-item:hover,
+            #${CMD_OVERLAY_ID} .fbe-cmd-item.is-active {
+                background: #eef3ff;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-item-main {
+                min-width: 0;
+                display: grid;
+                gap: 1px;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-item-title {
+                font-size: 13px;
+                font-weight: 500;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-item-sub {
+                font-size: 11px;
+                color: #646a73;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-cat {
+                flex-shrink: 0;
+                font-size: 11px;
+                padding: 2px 7px;
+                border-radius: 999px;
+                background: #f2f3f5;
+                color: #646a73;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-empty {
+                padding: 24px 12px;
+                text-align: center;
+                font-size: 13px;
+                color: #646a73;
+            }
+            #${CMD_OVERLAY_ID} .fbe-cmd-foot {
+                padding: 7px 14px;
+                border-top: 1px solid #eff0f1;
+                background: #fafbfc;
+                font-size: 11px;
+                color: #646a73;
+                display: flex;
+                justify-content: space-between;
+            }
             #${FORMULA_OVERLAY_ID},
             #${DEP_OVERLAY_ID},
             #${DQ_OVERLAY_ID} {
@@ -9388,6 +9539,300 @@
     }
 
     // =========================================================================
+    // Feature #18: 全局命令搜索（Alt + K）
+    // =========================================================================
+
+    let cmdCardUIHandles = null;
+
+    function closeGlobalCommandSearch() {
+        document.getElementById(CMD_OVERLAY_ID)?.remove();
+    }
+
+    function buildGlobalCommandItems() {
+        const items = [];
+        const add = (item) => items.push(item);
+
+        // 1. Direct tool modals & actions
+        add({
+            id: 'act:formula', categoryLabel: '专业', label: '打开公式工作台',
+            subtitle: '格式化 / 括号校验 / 引用提取 / 历史版本 / 收藏',
+            keywords: 'formula gongshi 工作台 历史 格式化 校验',
+            run: () => openFormulaWorkbenchModal(),
+        });
+        add({
+            id: 'act:dep', categoryLabel: '专业', label: '分析字段依赖关系',
+            subtitle: '正反向依赖树（标注未覆盖范围）',
+            keywords: 'dependency yilai 依赖 影响 删除字段',
+            run: () => openFieldDependencyModal(),
+        });
+        add({
+            id: 'act:dq', categoryLabel: '专业', label: '发起数据质量检查',
+            subtitle: '重复 / 空值 / 空格 / 电话格式 / 公式错误 / 失效快照',
+            keywords: 'quality zhijian 质检 重复 空值 空格',
+            run: () => openDataQualityModal(),
+        });
+        add({
+            id: 'act:shortcut', categoryLabel: '工具', label: '打开快捷键速查 & Excel 对照',
+            subtitle: 'Alt + / 随时开关',
+            keywords: 'shortcut excel vlookup 快捷键 对照',
+            run: () => uiHandles?.toggleShortcutPanel?.(),
+        });
+        add({
+            id: 'act:export-md', categoryLabel: '导出', label: '复制表结构 Markdown 文档',
+            subtitle: '含字段名、别名、类型、ID、显隐、选项与公式',
+            keywords: 'export markdown schema 导出 文档 字段字典',
+            run: () => {
+                const s = extractCurrentTableSchema();
+                if (!s) return showFbeToast('未读取到表结构');
+                copyTextToClipboard(formatSchemaAsMarkdown(s), '已复制 Markdown 字段字典');
+            },
+        });
+        add({
+            id: 'act:export-tsv', categoryLabel: '导出', label: '复制表结构 TSV（可粘贴 Excel）',
+            subtitle: '字段字典表格格式',
+            keywords: 'export tsv excel 导出',
+            run: () => {
+                const s = extractCurrentTableSchema();
+                if (!s) return showFbeToast('未读取到表结构');
+                copyTextToClipboard(formatSchemaAsTsv(s), '已复制 TSV 字段字典');
+            },
+        });
+        add({
+            id: 'act:copy-schema-json', categoryLabel: '开发', label: '复制表结构 JSON',
+            subtitle: 'App Token / Table / View / Fields',
+            keywords: 'json schema api dev 开发',
+            run: () => {
+                const s = extractCurrentTableSchema();
+                if (!s) return showFbeToast('未读取到表结构');
+                copyTextToClipboard(JSON.stringify(s, null, 2), '已复制表结构 JSON');
+            },
+        });
+        add({
+            id: 'act:copy-curl', categoryLabel: '开发', label: '复制 API curl 请求示例',
+            subtitle: '仅含 <TOKEN> 占位符，不含真实密钥',
+            keywords: 'curl api token 开发',
+            run: () => {
+                const s = extractCurrentTableSchema();
+                if (!s) return showFbeToast('未读取到表信息');
+                copyTextToClipboard(buildBitableCurlExample(s), '已复制 curl API 示例（含占位 Token）');
+            },
+        });
+
+        // 2. Open menu tabs
+        for (const cat of FEATURE_CATEGORIES) {
+            add({
+                id: `tab:${cat.key}`, categoryLabel: '页签', label: `打开「${cat.label}」页签`,
+                subtitle: '切换右下角增强助手菜单',
+                keywords: `tab menu 菜单 ${cat.label} ${cat.key}`,
+                run: () => uiHandles?.openTab?.(cat.key),
+            });
+        }
+
+        // 3. Toggle features
+        for (const f of FEATURE_LIST) {
+            const on = settings[f.key] === true;
+            add({
+                id: `feat:${f.key}`, categoryLabel: '开关',
+                label: `${on ? '关闭' : '开启'}「${f.label}」`,
+                subtitle: f.hint,
+                keywords: `${f.key} ${f.label} 开关 toggle`,
+                run: () => {
+                    updateSettings({ [f.key]: !on });
+                    showFbeToast(`已${on ? '关闭' : '开启'}「${f.label}」`);
+                },
+            });
+        }
+
+        // 4. Current base tables (from DOM tabs + favorites/recents)
+        const navMeta = getCurrentNavMeta();
+        const seenTables = new Set();
+        document.querySelectorAll('.bitable-new-table-tab-wrap[data-table-id]').forEach(el => {
+            const tid = el.getAttribute('data-table-id') || '';
+            const tname = cleanText(el.textContent || tid);
+            if (!tid || seenTables.has(tid)) return;
+            seenTables.add(tid);
+            add({
+                id: `table:${tid}`, categoryLabel: '数据表', label: tname,
+                subtitle: tid === navMeta.tableId ? `当前数据表 · ${tid}` : `跳转数据表 · ${tid}`,
+                keywords: `table 数据表 ${tname} ${tid}`,
+                run: () => jumpToNavEntry({ tableId: tid, tableName: tname }),
+            });
+        });
+
+        // 5. Current table views
+        const snap = getInternalBitableSnapshot();
+        const rawViews = snap?.ams?.activeTableViews;
+        if (rawViews && typeof rawViews === 'object') {
+            const viewList = Array.isArray(rawViews) ? rawViews : Object.values(rawViews);
+            for (const v of viewList) {
+                const vid = v?.id || '';
+                const vname = cleanText(v?.name || v?._name || vid);
+                if (!vid || !vname) continue;
+                add({
+                    id: `view:${vid}`, categoryLabel: '视图', label: vname,
+                    subtitle: vid === navMeta.viewId ? `当前视图 · ${vid}` : `切换到视图 · ${vid}`,
+                    keywords: `view 视图 ${vname} ${vid}`,
+                    run: () => jumpToNavEntry({ tableId: navMeta.tableId, tableName: navMeta.tableName, viewId: vid, viewName: vname }),
+                });
+            }
+        }
+
+        // 6. Current table fields (including personal aliases & notes)
+        const schema = extractCurrentTableSchema();
+        const tkForAliases = getActiveRecordTableKey();
+        const aliases = (tkForAliases && fieldAliasesMap[tkForAliases]) || {};
+        if (schema?.fields?.length) {
+            for (const f of schema.fields) {
+                const al = aliases[f.fieldId];
+                const display = al?.alias ? `${f.name}（别名：${al.alias}）` : f.name;
+                add({
+                    id: `field:${f.fieldId}`, categoryLabel: '字段', label: display,
+                    subtitle: `${getFieldTypeLabel(f.type)} · ${f.fieldId}${al?.note ? ' · ' + al.note : ''}（回车复制 ID）`,
+                    keywords: `field 字段 ${f.name} ${al?.alias || ''} ${al?.note || ''} ${f.fieldId}`,
+                    run: () => copyTextToClipboard(f.fieldId, `已复制字段「${f.name}」ID：${f.fieldId}`),
+                });
+            }
+        }
+
+        // 7. Personal record marks
+        const tk = getActiveRecordTableKey();
+        const marks = tk ? (recordMarksMap[tk] || []) : [];
+        for (const m of marks.slice(0, 30)) {
+            const tagInfo = RECORD_MARK_TAGS.find(t => t.key === m.tag);
+            add({
+                id: `mark:${m.recordId}`, categoryLabel: '标记',
+                label: `${tagInfo?.emoji || '📌'} ${m.title || m.recordId}`,
+                subtitle: `${m.note || tagInfo?.label || '个人标记'} · 点击打开记录`,
+                keywords: `mark 标记 ${m.title || ''} ${m.note || ''} ${m.recordId}`,
+                run: () => openRecordCardById(m.recordId),
+            });
+        }
+
+        return items;
+    }
+
+    function openGlobalCommandSearch() {
+        if (!settings.globalCommandSearch) return;
+        const existing = document.getElementById(CMD_OVERLAY_ID);
+        if (existing) {
+            closeGlobalCommandSearch();
+            return;
+        }
+        const allItems = buildGlobalCommandItems();
+        let filtered = filterGlobalCommands(allItems, '', 40);
+        let activeIdx = 0;
+
+        const overlay = document.createElement('div');
+        overlay.id = CMD_OVERLAY_ID;
+        overlay.dataset.fbeUi = '1';
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) closeGlobalCommandSearch();
+        });
+
+        const box = document.createElement('div');
+        box.className = 'fbe-cmd-box';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', '全局命令搜索');
+
+        const head = document.createElement('div');
+        head.className = 'fbe-cmd-head';
+        const icon = document.createElement('span');
+        icon.textContent = '🔎';
+        const input = document.createElement('input');
+        input.type = 'search';
+        input.className = 'fbe-cmd-input';
+        input.placeholder = '搜索功能、数据表、视图、字段（含别名）或个人标记…';
+        const kbd = document.createElement('span');
+        kbd.className = 'fbe-cmd-kbd';
+        kbd.textContent = 'Esc';
+        head.append(icon, input, kbd);
+
+        const listEl = document.createElement('div');
+        listEl.className = 'fbe-cmd-list';
+
+        const foot = document.createElement('div');
+        foot.className = 'fbe-cmd-foot';
+        const footLeft = document.createElement('span');
+        footLeft.textContent = '↑↓ 选择 · Enter 执行 · Alt + K 开关';
+        const footRight = document.createElement('span');
+        foot.append(footLeft, footRight);
+
+        const runItem = (item) => {
+            closeGlobalCommandSearch();
+            try { item.run?.(); } catch { showFbeToast('执行失败，请重试'); }
+        };
+
+        const renderList = () => {
+            listEl.innerHTML = '';
+            footRight.textContent = `${filtered.length} 条匹配`;
+            if (filtered.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'fbe-cmd-empty';
+                empty.textContent = '没有找到匹配的功能、表、视图或字段';
+                listEl.append(empty);
+                return;
+            }
+            if (activeIdx >= filtered.length) activeIdx = 0;
+            if (activeIdx < 0) activeIdx = filtered.length - 1;
+            filtered.forEach((it, idx) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'fbe-cmd-item' + (idx === activeIdx ? ' is-active' : '');
+                const main = document.createElement('span');
+                main.className = 'fbe-cmd-item-main';
+                const t = document.createElement('span');
+                t.className = 'fbe-cmd-item-title';
+                t.textContent = it.label;
+                const s = document.createElement('span');
+                s.className = 'fbe-cmd-item-sub';
+                s.textContent = it.subtitle || '';
+                main.append(t, s);
+                const cat = document.createElement('span');
+                cat.className = 'fbe-cmd-cat';
+                cat.textContent = it.categoryLabel || '命令';
+                btn.append(main, cat);
+                btn.addEventListener('mouseenter', () => {
+                    activeIdx = idx;
+                    listEl.querySelectorAll('.fbe-cmd-item').forEach((n, j) => n.classList.toggle('is-active', j === activeIdx));
+                });
+                btn.addEventListener('click', () => runItem(it));
+                listEl.append(btn);
+            });
+            const activeBtn = listEl.querySelector('.fbe-cmd-item.is-active');
+            activeBtn?.scrollIntoView?.({ block: 'nearest' });
+        };
+
+        input.addEventListener('input', () => {
+            filtered = filterGlobalCommands(allItems, input.value, 40);
+            activeIdx = 0;
+            renderList();
+        });
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                activeIdx = Math.min(filtered.length - 1, activeIdx + 1);
+                renderList();
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                activeIdx = Math.max(0, activeIdx - 1);
+                renderList();
+            } else if (e.key === 'Enter' && filtered[activeIdx]) {
+                e.preventDefault();
+                runItem(filtered[activeIdx]);
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closeGlobalCommandSearch();
+            }
+        });
+
+        box.append(head, listEl, foot);
+        overlay.append(box);
+        document.body.append(overlay);
+        renderList();
+        setTimeout(() => input.focus(), 10);
+    }
+
+    // =========================================================================
     // Feature 5: 迷你浮动入口 + 独立开关 + 一键检查更新
     // =========================================================================
 
@@ -10225,6 +10670,20 @@
                     card.append(b);
                     list.append(card);
                 }
+                if (item.key === 'globalCommandSearch') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'fbe-plugin-mini-btn';
+                    b.textContent = '🔎 打开全局命令搜索（Alt + K）';
+                    b.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openGlobalCommandSearch(); });
+                    const render = () => { card.hidden = settings.globalCommandSearch !== true; };
+                    cmdCardUIHandles = { render };
+                    render();
+                    card.append(b);
+                    list.append(card);
+                }
                 if (item.key === 'fieldAliases') {
                     const aliasCard = document.createElement('div');
                     aliasCard.className = 'fbe-alias-card';
@@ -10635,6 +11094,7 @@
                 formulaCardUIHandles?.render?.();
                 depCardUIHandles?.render?.();
                 dqCardUIHandles?.render?.();
+                cmdCardUIHandles?.render?.();
                 placeMenu();
             }
         }
@@ -10734,6 +11194,10 @@
         uiHandles = {
             renderMenu,
             restorePosition,
+            openTab: (tabKey) => {
+                setMenuOpen(true);
+                setActiveTab(tabKey);
+            },
             closeShortcutPanel: () => shortcutHandles?.close?.(),
             toggleShortcutPanel: () => shortcutHandles?.toggle?.(),
         };
@@ -10821,9 +11285,11 @@
         formulaCardUIHandles?.render?.();
         depCardUIHandles?.render?.();
         dqCardUIHandles?.render?.();
+        cmdCardUIHandles?.render?.();
         if (!settings.formulaEnhancer) document.getElementById(FORMULA_OVERLAY_ID)?.remove();
         if (!settings.fieldDependencyAnalysis) document.getElementById(DEP_OVERLAY_ID)?.remove();
         if (!settings.dataQualityCheck) document.getElementById(DQ_OVERLAY_ID)?.remove();
+        if (!settings.globalCommandSearch) closeGlobalCommandSearch();
         renderNavFavoritesBlock();
         applyFieldAliasesInFieldPanel();
     }
@@ -10932,6 +11398,14 @@
                 closeRecordCompareModal();
                 closeSchemaDiffModal();
                 closePhase5Modals();
+                closeGlobalCommandSearch();
+                return;
+            }
+            if (settings.globalCommandSearch && event.altKey && !event.ctrlKey && !event.metaKey && (event.code === 'KeyK' || event.key?.toLowerCase() === 'k')) {
+                const t = event.target;
+                if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+                event.preventDefault();
+                openGlobalCommandSearch();
             }
         }, true);
 
