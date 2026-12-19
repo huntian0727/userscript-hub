@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.15.1
+// @version      0.15.2
 // @description  飞书多维表格增强脚本（全五期路线图完整版）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查，以及一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.15.1';
+        : '0.15.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -580,12 +580,20 @@
         return bestContainerChildren;
     }
 
+    const FIELD_PANEL_EXCLUDE_SELECTOR = '.bitable-drawer-card, .card-modal-body-wrap, .bitable-user-editor-selector, .ud-user-panel-container, .larkw-data-panel, .bitable-field-value-editor-wrapper';
+
     /**
      * Check whether an element is Feishu Bitable's "字段配置" popover panel.
      */
     function isFieldConfigPanel(el) {
         if (!el || el.nodeType !== 1) return false;
         if (el.id === UI_ROOT_ID || el.closest?.(`#${UI_ROOT_ID}`) || el.closest?.(`#${MODAL_OVERLAY_ID}`)) {
+            return false;
+        }
+        if (el.matches?.(FIELD_PANEL_EXCLUDE_SELECTOR) || el.closest?.(FIELD_PANEL_EXCLUDE_SELECTOR)) {
+            return false;
+        }
+        if (el.querySelector?.('.ud-user-panel-container, .larkw-data-panel')) {
             return false;
         }
 
@@ -635,6 +643,7 @@
 
         // 0. Exact Feishu Bitable v2 field panel container
         for (const el of doc.querySelectorAll('.bitable-field-panel-v2-container')) {
+            if (el.closest?.(FIELD_PANEL_EXCLUDE_SELECTOR) || el.querySelector?.('.ud-user-panel-container, .larkw-data-panel')) continue;
             if (isElementVisible(el)) candidates.add(el);
         }
 
@@ -2543,6 +2552,36 @@
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
+    function resolveCanvasScrolledRow(y, headerHeight, visibleRowCount, defaultRowHeight, getRowRect) {
+        if (!Number.isFinite(y) || y < headerHeight || visibleRowCount <= 0) return -1;
+        const safeRowHeight = Math.max(12, Number(defaultRowHeight) || 32);
+        let y0 = headerHeight;
+        if (typeof getRowRect === 'function') {
+            try {
+                const r0 = getRowRect(0);
+                if (r0 && Number.isFinite(r0.y)) y0 = r0.y;
+            } catch { /* ignore */ }
+        }
+        let row = Math.max(0, Math.min(visibleRowCount - 1, Math.floor((y - y0) / safeRowHeight)));
+        if (typeof getRowRect !== 'function') return row;
+        // Adjust for variable row heights or non-zero scroll rounding
+        for (let step = 0; step < 40; step += 1) {
+            let rect = null;
+            try { rect = getRowRect(row); } catch { break; }
+            if (!rect || !Number.isFinite(rect.y) || !Number.isFinite(rect.height)) break;
+            if (y < rect.y) {
+                if (row <= 0) return -1;
+                row -= 1;
+            } else if (y >= rect.y + rect.height) {
+                if (row >= visibleRowCount - 1) return -1;
+                row += 1;
+            } else {
+                return row;
+            }
+        }
+        return row;
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             compareScriptVersions,
@@ -2618,6 +2657,7 @@
             formatBitableFormula,
             buildFieldDependencyGraph,
             runDataQualityScan,
+            resolveCanvasScrolledRow,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -3949,10 +3989,15 @@
         const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
         if (y < headerHeight || x < 0 || y > rect.height) return null;
         const rowHeight = Number(src.getRealRowHeight?.(0) || 32);
-        const row = Math.floor((y - headerHeight) / rowHeight);
-        if (row < 0) return null;
         const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
-        if (row >= visibleRecords.length) return null;
+        const row = resolveCanvasScrolledRow(
+            y,
+            headerHeight,
+            visibleRecords.length,
+            rowHeight,
+            (r) => grid.getCellRect({ row: r, col: 0 })
+        );
+        if (row < 0 || row >= visibleRecords.length) return null;
         const recordId = visibleRecords[row] || src.getRecordIdByIndex?.(row);
         if (!recordId) return null;
 

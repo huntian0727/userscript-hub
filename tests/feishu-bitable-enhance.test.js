@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.15.1 Phase 5 patch release and preserves hub update URLs', () => {
+test('metadata defines v0.15.2 Phase 5 patch release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.15.1');
+    assert.equal(meta.version, '0.15.2');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -553,6 +553,42 @@ test('classifyViewSaveClick intercepts "保存" on "你调整了排序 清除 �
     const otherSave = new MockElement('button', {}, '保存');
     otherModal.append(otherTitle, otherSave);
     assert.equal(helpers.classifyViewSaveClick(otherSave), null);
+});
+
+test('v0.15.2 fixes: resolveCanvasScrolledRow handles scroll offset and variable heights, and findFieldConfigPanels ignores drawer user-selector', () => {
+    // Header guard
+    assert.equal(helpers.resolveCanvasScrolledRow(20, 36, 73, 32, () => ({ y: 36, height: 32 })), -1);
+    // Scrolled down (row 0 at y = -1772, uniform 32px rows -> y = 55 is row 57)
+    assert.equal(
+        helpers.resolveCanvasScrolledRow(55, 36, 73, 32, (r) => ({ y: -1772 + r * 32, height: 32 })),
+        57
+    );
+    // Variable row height adjustment (rows 0..10 are 48px instead of 32px)
+    const varRect = (r) => {
+        let top = 36;
+        for (let i = 0; i < r; i++) top += i < 10 ? 48 : 32;
+        return { y: top, height: r < 10 ? 48 : 32 };
+    };
+    // Row 5 spans [276, 324)
+    assert.equal(helpers.resolveCanvasScrolledRow(290, 36, 30, 32, varRect), 5);
+
+    // Drawer user-selector dropdown must never be matched as a field config panel
+    const drawer = new MockElement('div', { class: 'bitable-drawer-card' });
+    const userSel = new MockElement('div', { class: 'bitable-user-editor-selector' });
+    const dd = new MockElement('div', { class: 'b-select-dropdown-content' });
+    const userPanel = new MockElement('div', { class: 'ud-user-panel-container' });
+    const fakeTitle = new MockElement('div', {}, '字段配置');
+    const fakeInput = new MockElement('input', { placeholder: 'Search field' });
+    const fakeBtn = new MockElement('button', {}, '全部隐藏');
+    dd.append(userPanel, fakeTitle, fakeInput, fakeBtn);
+    userSel.append(dd);
+    drawer.append(userSel);
+    const mockDoc = {
+        body: drawer,
+        documentElement: drawer,
+        querySelectorAll: (sel) => drawer.querySelectorAll(sel),
+    };
+    assert.equal(helpers.findFieldConfigPanels(mockDoc).length, 0);
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {
