@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.19.2 release and preserves hub update URLs', () => {
+test('metadata defines v0.20.0 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.19.2');
+    assert.equal(meta.version, '0.20.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -705,6 +705,14 @@ test('v0.18.0 header copy (Bitable + Excel) and schemaDiff auto-10 / manual long
     const wsBtnCss = source.match(/\.fbe-plugin-item-actions \.fbe-plugin-mini-btn\s*\{[^}]*\}/)?.[0] || '';
     assert.ok(wsBtnCss.includes('white-space: nowrap'));
     assert.ok(wsBtnCss.includes('flex-shrink: 0'));
+    // Regression: workStateSnapshots is externalized to a dedicated floating button + quick panel with no TDZ
+    assert.match(source, /function createWorkStateQuickPanel\(/);
+    assert.match(source, /fbe-ws-fab-btn/);
+    assert.match(source, /fbe-ws-quick-panel/);
+    assert.match(source, /let workStateQuickHandles = null;/);
+    const declIdx = source.indexOf('let workStateQuickHandles = null;');
+    const useIdx = source.indexOf('workStateQuickHandles?.render?.();');
+    assert.ok(declIdx > 0 && useIdx > declIdx, 'workStateQuickHandles must be declared before use in mountLauncherUI');
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {

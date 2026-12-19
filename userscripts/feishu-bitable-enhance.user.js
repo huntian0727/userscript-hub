@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.19.2
-// @description  飞书多维表格增强脚本（v0.19.2，共 18 项功能）：精简优化「表结构变更对比」快照卡片布局与文案，去除重复标签与按钮换行，字段数完整显示不截断；包含 v0.19.1 表头复制双场景框与说明自动换行。
+// @version      0.20.0
+// @description  飞书多维表格增强脚本（v0.20.0，共 18 项功能）：将「工作状态快照」外置到右下角悬浮按钮（🎛），点击即弹出快捷面板一键保存/切换筛选+排序+分组+显隐组合；包含 v0.19.2 精简结构快照卡片与 v0.19.1 表头复制双场景框。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.19.2';
+        : '0.20.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -160,7 +160,7 @@
         {
             key: 'workStateSnapshots',
             label: '工作状态快照',
-            hint: '一键保存并切换「筛选 + 排序 + 分组 + 字段显隐」个人工作态',
+            hint: '已外置到右下角 🎛 按钮，一键保存并切换「筛选 + 排序 + 分组 + 字段显隐」',
             category: 'personal',
         },
         {
@@ -5517,6 +5517,103 @@
             }
             #${UI_ROOT_ID} .fbe-shortcut-btn[hidden] {
                 display: none !important;
+            }
+            /* Work-state snapshot external quick trigger + popover */
+            #${UI_ROOT_ID} .fbe-ws-fab-btn {
+                position: absolute;
+                right: 0;
+                bottom: 80px;
+                display: grid;
+                place-items: center;
+                box-sizing: border-box;
+                width: 32px;
+                height: 32px;
+                padding: 0;
+                border: 1px solid #dee0e3;
+                border-radius: 9px;
+                background: #ffffff;
+                color: #3370ff;
+                box-shadow: 0 2px 10px rgba(31, 35, 41, 0.14);
+                font: 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-ws-fab-btn.is-lower {
+                bottom: 42px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-fab-btn:hover,
+            #${UI_ROOT_ID} .fbe-ws-fab-btn.is-open {
+                background: #f5f8ff;
+                border-color: #3370ff;
+            }
+            #${UI_ROOT_ID} .fbe-ws-fab-btn[hidden] {
+                display: none !important;
+            }
+            #${UI_ROOT_ID} .fbe-ws-fab-badge {
+                position: absolute;
+                top: -5px;
+                right: -5px;
+                min-width: 15px;
+                height: 15px;
+                padding: 0 4px;
+                box-sizing: border-box;
+                border-radius: 999px;
+                background: #3370ff;
+                color: #ffffff;
+                font: 600 9px/15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                text-align: center;
+                pointer-events: none;
+            }
+            #${UI_ROOT_ID} .fbe-ws-fab-badge[hidden] {
+                display: none !important;
+            }
+            .fbe-ws-quick-panel {
+                position: fixed;
+                z-index: 2147483001;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                box-sizing: border-box;
+                width: min(312px, calc(100vw - 16px));
+                max-height: min(460px, calc(100vh - 16px));
+                padding: 10px 12px;
+                border: 1px solid #dee0e3;
+                border-radius: 10px;
+                background: #ffffff;
+                color: #1f2329;
+                box-shadow: 0 10px 30px rgba(31, 35, 41, 0.2);
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            .fbe-ws-quick-panel[hidden] {
+                display: none !important;
+            }
+            .fbe-ws-quick-panel .fbe-ws-list {
+                max-height: 300px;
+                overflow-y: auto;
+                display: grid;
+                gap: 5px;
+            }
+            .fbe-ws-quick-actions {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                flex-shrink: 0;
+            }
+            .fbe-ws-quick-close {
+                width: 22px;
+                height: 22px;
+                padding: 0;
+                border: none;
+                border-radius: 5px;
+                background: transparent;
+                color: #646a73;
+                font: 16px/1 sans-serif;
+                cursor: pointer;
+                flex-shrink: 0;
+            }
+            .fbe-ws-quick-close:hover {
+                background: #f2f3f5;
+                color: #1f2329;
             }
             .fbe-shortcut-panel {
                 position: fixed;
@@ -11081,6 +11178,238 @@
         };
     }
 
+    function renderWorkStateSnapshotList(listEl, onAfterApply) {
+        const tk = getActiveRecordTableKey();
+        const items = workStateSnapshotsMap[tk] || [];
+        listEl.innerHTML = '';
+        if (items.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'fbe-marks-note';
+            empty.textContent = '保存当前的筛选 + 排序 + 分组 + 字段显隐组合，随时一键切换。';
+            listEl.append(empty);
+            return items;
+        }
+        for (const entry of items) {
+            const row = document.createElement('div');
+            row.className = 'fbe-ws-item';
+            const top = document.createElement('div');
+            top.className = 'fbe-ws-row-top';
+            const nameEl = document.createElement('span');
+            nameEl.className = 'fbe-ws-name';
+            nameEl.textContent = entry.name;
+            nameEl.title = entry.name;
+            const acts = document.createElement('span');
+            acts.className = 'fbe-plugin-item-actions';
+            const applyBtn = document.createElement('button');
+            applyBtn.type = 'button';
+            applyBtn.className = 'fbe-plugin-mini-btn';
+            applyBtn.textContent = '套用';
+            applyBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                const res = applyWorkStateSnapshot(entry, wsIncludeLayout);
+                showFbeToast(res.message);
+                if (typeof onAfterApply === 'function') onAfterApply(res);
+            });
+            const renameBtn = document.createElement('button');
+            renameBtn.type = 'button';
+            renameBtn.className = 'fbe-plugin-mini-btn';
+            renameBtn.textContent = '名';
+            renameBtn.title = '重命名';
+            renameBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                const nextName = window.prompt('重命名工作状态快照', entry.name);
+                if (!nextName) return;
+                const listNext = (workStateSnapshotsMap[tk] || []).map(i => i.id === entry.id ? { ...i, name: cleanText(nextName).slice(0, 60) } : i);
+                saveWorkStateSnapshotsMap({ ...workStateSnapshotsMap, [tk]: listNext });
+            });
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'fbe-plugin-mini-btn is-remove';
+            delBtn.textContent = '删';
+            delBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                const listNext = (workStateSnapshotsMap[tk] || []).filter(i => i.id !== entry.id);
+                const nextMap = { ...workStateSnapshotsMap };
+                if (listNext.length > 0) nextMap[tk] = listNext;
+                else delete nextMap[tk];
+                saveWorkStateSnapshotsMap(nextMap);
+            });
+            acts.append(applyBtn, renameBtn, delBtn);
+            top.append(nameEl, acts);
+
+            const badgesWrap = document.createElement('div');
+            badgesWrap.className = 'fbe-ws-badges';
+            for (const b of summarizeWorkStateBadges(entry.state)) {
+                const bEl = document.createElement('span');
+                bEl.className = 'fbe-ws-badge';
+                bEl.textContent = b;
+                badgesWrap.append(bEl);
+            }
+            row.append(top, badgesWrap);
+            listEl.append(row);
+        }
+        return items;
+    }
+
+    function createWorkStateQuickPanel(root, onOpen) {
+        let isOpen = false;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fbe-ws-fab-btn';
+        btn.textContent = '🎛';
+        btn.title = '工作状态快照（一键保存 / 切换筛选、排序、分组、显隐）';
+        btn.setAttribute('aria-label', '打开工作状态快照快捷面板');
+        btn.setAttribute('aria-expanded', 'false');
+
+        const badge = document.createElement('span');
+        badge.className = 'fbe-ws-fab-badge';
+        badge.hidden = true;
+        btn.append(badge);
+
+        const panel = document.createElement('div');
+        panel.id = 'fbe-ws-quick-panel';
+        panel.className = 'fbe-ws-quick-panel';
+        panel.hidden = true;
+        panel.setAttribute('data-fbe-ui', '1');
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', '工作状态快照快捷面板');
+
+        const head = document.createElement('div');
+        head.className = 'fbe-ws-head';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'fbe-ws-title';
+        titleEl.textContent = '🎛 工作状态快照';
+
+        const headActs = document.createElement('span');
+        headActs.className = 'fbe-ws-quick-actions';
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'fbe-plugin-mini-btn';
+        saveBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;white-space:nowrap;flex-shrink:0;';
+        saveBtn.textContent = '＋ 保存当前';
+        saveBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const res = captureCurrentWorkStateSnapshot();
+            showFbeToast(res.message);
+        });
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-ws-quick-close';
+        closeBtn.textContent = '×';
+        closeBtn.title = '关闭';
+        closeBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            close();
+        });
+        headActs.append(saveBtn, closeBtn);
+        head.append(titleEl, headActs);
+
+        const layoutOpt = document.createElement('label');
+        layoutOpt.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#646a73;cursor:pointer';
+        const layoutChk = document.createElement('input');
+        layoutChk.type = 'checkbox';
+        layoutChk.checked = wsIncludeLayout;
+        layoutChk.addEventListener('change', () => {
+            wsIncludeLayout = layoutChk.checked;
+            workStateUIHandles?.render?.();
+        });
+        layoutOpt.append(layoutChk, document.createTextNode('套用时同时恢复行高/冻结列'));
+
+        const listEl = document.createElement('div');
+        listEl.className = 'fbe-ws-list';
+
+        panel.append(head, layoutOpt, listEl);
+        root.append(btn, panel);
+
+        function placePanel() {
+            if (panel.hidden) return;
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 800;
+            const rr = root.getBoundingClientRect();
+            const pw = panel.offsetWidth || 312;
+            const ph = panel.offsetHeight || 280;
+            const gap = 8;
+            let left = rr.left - gap - pw;
+            let top = rr.bottom - ph;
+            if (left < gap) left = rr.right + gap;
+            if (left + pw > vw - gap) left = Math.max(gap, vw - pw - gap);
+            top = clamp(top, vh - ph - gap);
+            if (top < gap) top = gap;
+            panel.style.left = `${Math.round(left)}px`;
+            panel.style.top = `${Math.round(top)}px`;
+        }
+
+        function render() {
+            const enabled = settings.workStateSnapshots === true;
+            btn.hidden = !enabled;
+            const anyGuide = settings.shortcutCheatSheet === true || settings.excelMappingGuide === true;
+            btn.classList.toggle('is-lower', !anyGuide);
+            if (!enabled) {
+                close();
+                return;
+            }
+            const tk = getActiveRecordTableKey();
+            const count = (workStateSnapshotsMap[tk] || []).length;
+            badge.textContent = count > 99 ? '99+' : String(count);
+            badge.hidden = count === 0;
+            layoutChk.checked = wsIncludeLayout;
+            titleEl.textContent = `🎛 工作状态快照 (${count})`;
+            if (isOpen) {
+                renderWorkStateSnapshotList(listEl);
+                placePanel();
+            }
+        }
+
+        function open() {
+            if (settings.workStateSnapshots !== true) return;
+            if (typeof onOpen === 'function') onOpen();
+            panel.hidden = false;
+            isOpen = true;
+            btn.classList.add('is-open');
+            btn.setAttribute('aria-expanded', 'true');
+            render();
+        }
+
+        function close() {
+            if (!isOpen && panel.hidden) return;
+            panel.hidden = true;
+            isOpen = false;
+            btn.classList.remove('is-open');
+            btn.setAttribute('aria-expanded', 'false');
+        }
+
+        function toggle() {
+            if (isOpen) close();
+            else open();
+        }
+
+        btn.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggle();
+        });
+
+        document.addEventListener('pointerdown', (event) => {
+            if (!isOpen) return;
+            if (!root.contains(event.target)) close();
+        }, true);
+
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && isOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+            }
+        }, true);
+
+        window.addEventListener('resize', placePanel);
+        window.addEventListener('scroll', placePanel, true);
+
+        return { button: btn, panel, open, close, toggle, reposition: placePanel, render };
+    }
+
     function mountLauncherUI() {
         if (window.top !== window.self) return;
         if (document.getElementById(UI_ROOT_ID)) return;
@@ -11128,6 +11457,8 @@
         const tabButtons = new Map();
         const tabPanels = new Map();
         let pluginCard = null;
+        let shortcutHandles = null;
+        let workStateQuickHandles = null;
         let activeTabKey = FEATURE_CATEGORIES[0]?.key || 'view';
 
         function createFeatureButton(item) {
@@ -11722,86 +12053,28 @@
                     const layoutChk = document.createElement('input');
                     layoutChk.type = 'checkbox';
                     layoutChk.checked = wsIncludeLayout;
-                    layoutChk.addEventListener('change', () => { wsIncludeLayout = layoutChk.checked; });
+                    layoutChk.addEventListener('change', () => {
+                        wsIncludeLayout = layoutChk.checked;
+                        workStateQuickHandles?.render?.();
+                    });
                     layoutOpt.append(layoutChk, document.createTextNode('套用时同时恢复行高/冻结列'));
+
+                    const extHint = document.createElement('div');
+                    extHint.className = 'fbe-marks-note';
+                    extHint.textContent = '已外置到右下角 🎛 按钮，点开即可一键保存和切换，不用每次进菜单。';
 
                     const wsList = document.createElement('div');
                     wsList.className = 'fbe-ws-list';
                     const renderWorkStateCard = () => {
                         wsCard.hidden = settings.workStateSnapshots !== true;
-                        const tk = getActiveRecordTableKey();
-                        const items = workStateSnapshotsMap[tk] || [];
+                        layoutChk.checked = wsIncludeLayout;
+                        const items = renderWorkStateSnapshotList(wsList);
                         wsTitle.textContent = `🎛 工作状态快照 (${items.length})`;
-                        wsList.innerHTML = '';
-                        if (items.length === 0) {
-                            const empty = document.createElement('div');
-                            empty.className = 'fbe-marks-note';
-                            empty.textContent = '保存当前的筛选 + 排序 + 分组 + 字段显隐组合，随时一键切换';
-                            wsList.append(empty);
-                            return;
-                        }
-                        for (const entry of items) {
-                            const row = document.createElement('div');
-                            row.className = 'fbe-ws-item';
-                            const top = document.createElement('div');
-                            top.className = 'fbe-ws-row-top';
-                            const nameEl = document.createElement('span');
-                            nameEl.className = 'fbe-ws-name';
-                            nameEl.textContent = entry.name;
-                            nameEl.title = entry.name;
-                            const acts = document.createElement('span');
-                            acts.className = 'fbe-plugin-item-actions';
-                            const applyBtn = document.createElement('button');
-                            applyBtn.type = 'button';
-                            applyBtn.className = 'fbe-plugin-mini-btn';
-                            applyBtn.textContent = '套用';
-                            applyBtn.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                const res = applyWorkStateSnapshot(entry, wsIncludeLayout);
-                                showFbeToast(res.message);
-                            });
-                            const renameBtn = document.createElement('button');
-                            renameBtn.type = 'button';
-                            renameBtn.className = 'fbe-plugin-mini-btn';
-                            renameBtn.textContent = '名';
-                            renameBtn.title = '重命名';
-                            renameBtn.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                const nextName = window.prompt('重命名工作状态快照', entry.name);
-                                if (!nextName) return;
-                                const listNext = (workStateSnapshotsMap[tk] || []).map(i => i.id === entry.id ? { ...i, name: cleanText(nextName).slice(0, 60) } : i);
-                                saveWorkStateSnapshotsMap({ ...workStateSnapshotsMap, [tk]: listNext });
-                            });
-                            const delBtn = document.createElement('button');
-                            delBtn.type = 'button';
-                            delBtn.className = 'fbe-plugin-mini-btn is-remove';
-                            delBtn.textContent = '删';
-                            delBtn.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                const listNext = (workStateSnapshotsMap[tk] || []).filter(i => i.id !== entry.id);
-                                const nextMap = { ...workStateSnapshotsMap };
-                                if (listNext.length > 0) nextMap[tk] = listNext;
-                                else delete nextMap[tk];
-                                saveWorkStateSnapshotsMap(nextMap);
-                            });
-                            acts.append(applyBtn, renameBtn, delBtn);
-                            top.append(nameEl, acts);
-
-                            const badgesWrap = document.createElement('div');
-                            badgesWrap.className = 'fbe-ws-badges';
-                            for (const b of summarizeWorkStateBadges(entry.state)) {
-                                const bEl = document.createElement('span');
-                                bEl.className = 'fbe-ws-badge';
-                                bEl.textContent = b;
-                                badgesWrap.append(bEl);
-                            }
-                            row.append(top, badgesWrap);
-                            wsList.append(row);
-                        }
+                        workStateQuickHandles?.render?.();
                     };
                     workStateUIHandles = { render: renderWorkStateCard };
                     renderWorkStateCard();
-                    wsCard.append(wsHead, layoutOpt, wsList);
+                    wsCard.append(wsHead, extHint, layoutOpt, wsList);
                     list.append(wsCard);
                 }
                 if (item.key === 'configBackup') {
@@ -11949,8 +12222,14 @@
         menu.append(header, tabBar, ...tabPanels.values(), footer, statusEl);
         root.append(launcher, menu);
         document.body.append(root);
-        let shortcutHandles = null;
-        shortcutHandles = createShortcutCheatSheet(root, () => setMenuOpen(false));
+        shortcutHandles = createShortcutCheatSheet(root, () => {
+            setMenuOpen(false);
+            workStateQuickHandles?.close?.();
+        });
+        workStateQuickHandles = createWorkStateQuickPanel(root, () => {
+            setMenuOpen(false);
+            shortcutHandles?.close?.();
+        });
 
         function setStatus(message) {
             statusEl.textContent = message || '';
@@ -12049,6 +12328,7 @@
             root.style.top = `${clamp(top, b.maxTop)}px`;
             placeMenu();
             shortcutHandles?.reposition?.();
+            workStateQuickHandles?.reposition?.();
         }
 
         function restorePosition() {
@@ -12067,6 +12347,7 @@
             launcher.setAttribute('aria-expanded', String(open));
             if (open) {
                 shortcutHandles?.close?.();
+                workStateQuickHandles?.close?.();
                 recordMarksUIHandles?.render?.();
                 aliasUIHandles?.render?.();
                 workStateUIHandles?.render?.();
@@ -12170,6 +12451,7 @@
             }
             pluginUIHandles?.render?.();
             shortcutHandles?.render?.();
+            workStateQuickHandles?.render?.();
             launcher.classList.toggle('is-active', enabledCount > 0);
             launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${FEATURE_LIST.length} 项，可拖动）`;
         }
@@ -12183,6 +12465,8 @@
             },
             closeShortcutPanel: () => shortcutHandles?.close?.(),
             toggleShortcutPanel: () => shortcutHandles?.toggle?.(),
+            closeWorkStatePanel: () => workStateQuickHandles?.close?.(),
+            toggleWorkStatePanel: () => workStateQuickHandles?.toggle?.(),
         };
         renderMenu();
         restorePosition();
