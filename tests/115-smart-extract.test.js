@@ -89,6 +89,7 @@ function startScript(archiveName, index, options = {}) {
     ]]]);
     let nextId = 0;
     let elapsed = 0;
+    let extractedCount = 0;
     let busyReplies = options.busyReplies ?? 0;
     const extractProgress = [...(options.extractProgress ?? [])];
     let progressErrors = options.progressErrors ?? 0;
@@ -153,6 +154,7 @@ function startScript(archiveName, index, options = {}) {
                 cloud.set(id, []);
                 copyToCloud(id, children, itemIndex, path);
             } else {
+                if (options.omitReleasedNames?.includes(item.file_name)) continue;
                 destination.push({n: options.releasedFileName ?? item.file_name, fid: "file-" + ++nextId, cid, s: item.size});
             }
         }
@@ -164,6 +166,14 @@ function startScript(archiveName, index, options = {}) {
             const path = prefix + "/" + item.file_name;
             return containsFiles(itemIndex[path] ?? [], path, itemIndex);
         });
+    }
+
+    function hidePendingVerificationEntries(entries) {
+        if (extractedCount > 0 && (options.verificationVisibilityReads ?? 0) > 0 && !lastMove) {
+            options.verificationVisibilityReads--;
+            return entries.filter(item => item.archive);
+        }
+        return entries;
     }
 
     function $() {}
@@ -187,6 +197,7 @@ function startScript(archiveName, index, options = {}) {
                 if (+percent === 100) {
                     taskEvents.push(["finished", pendingExtraction.pickCode]);
                     copyToCloud(pendingExtraction.cid, pendingExtraction.items, pendingExtraction.itemIndex, pendingExtraction.sourcePath);
+                    extractedCount++;
                 }
                 this.onmessage({data: {type: "update", data: {percent}}});
             });
@@ -226,7 +237,7 @@ function startScript(archiveName, index, options = {}) {
                 success({state: true, data: {}});
                 return;
             }
-            if (options.rejectSearch) {
+            if (options.rejectSearch || (extractedCount > 0 && options.rejectSearchAfterExtract)) {
                 error({status: 405}, "error");
                 return;
             }
@@ -237,6 +248,7 @@ function startScript(archiveName, index, options = {}) {
                 destinationVisibilityReads--;
                 hits = hits.filter(item => item !== lastMove.item);
             }
+            hits = hidePendingVerificationEntries(hits);
             hits = hits.map(item => options.nestedSearchEnvelope ? {
                 name: item.n, file_type: item.fid ? "1" : "0", file_id: getId(item), parent_id: data.cid, pick_code: item.pc
             } : {...item, ...(item.fid ? {cid: data.cid} : {pid: data.cid})});
@@ -252,7 +264,7 @@ function startScript(archiveName, index, options = {}) {
             assert.equal(type, "GET");
             assert.equal(data.cur, 1);
             assert.equal(data.show_dir, 1);
-            const entries = cloud.get(String(data.cid));
+            const entries = hidePendingVerificationEntries(cloud.get(String(data.cid)));
             assert.ok(entries, "directory is scoped to the requested parent");
             const limit = options.cloudPageSize ?? data.limit;
             const page = entries.slice(data.offset, data.offset + limit).map(entry => ({
@@ -365,8 +377,14 @@ function startScript(archiveName, index, options = {}) {
             }
             response = options.cleanResult ? options.cleanResult(String(data.password)) : {state: true};
         } else if (path === "/rb/delete") {
+            if (options.rejectArchiveDelete && data.fid[0] === "archive") {
+                success({state: false, message: "删除被拒绝"});
+                return;
+            }
             const parent = cloud.get(String(data.pid));
-            parent.splice(parent.findIndex(entry => getId(entry) === data.fid[0]), 1);
+            const index = parent.findIndex(entry => getId(entry) === data.fid[0]);
+            assert.ok(index >= 0, "delete target exists");
+            parent.splice(index, 1);
         } else {
             assert.fail("unexpected API " + path);
         }
@@ -573,15 +591,15 @@ const successfulCases = [
     ["异名单文件夹", [folder("原目录")], {"原目录": [folder("下层")], "原目录/下层": [file("原名.mp4")]},
         {"电影": {"下层": {"原名.mp4": "file"}}}, false],
     ["单个同名视频和 3 个其他文件", [file("电影.mp4"), file("a.txt"), file("b.txt"), file("c.jpg")], {},
-        {"电影.mp4": "file"}, true],
+        {"电影.mp4": "file"}, false],
     ["单个异名视频和 3 个其他文件", [file("任意长度的原始文件名.MKV"), file("a.txt"), file("b.txt"), file("c.jpg")], {},
-        {"电影.MKV": "file"}, true],
+        {"电影.MKV": "file"}, false],
     ["单个同名视频和 4 个其他文件", [file("电影.mp4"), file("a"), file("b"), file("c"), file("d")], {},
         {"电影": {"电影.mp4": "file", a: "file", b: "file", c: "file", d: "file"}}, false],
     ["单个异名视频和 4 个其他文件", [file("异名.mp4"), file("a"), file("b"), file("c"), file("d")], {},
         {"电影": {"异名.mp4": "file", a: "file", b: "file", c: "file", d: "file"}}, false],
     ["多个视频和其他文件", [file("01.mp4"), file("02.webm"), file("a"), file("b"), file("c"), file("d")], {},
-        {"电影": {"01.mp4": "file", "02.webm": "file"}}, true],
+        {"电影": {"01.mp4": "file", "02.webm": "file"}}, false],
     ["多个文件夹，含空目录", [folder("a"), folder("b")], {a: [folder("a1")], "a/a1": [], b: [file("c")]},
         {"电影": {a: {a1: {}}, b: {c: "file"}}}, false],
     ["单个异名空文件夹", [folder("old")], {old: []}, {"电影": {}}, false],
@@ -590,15 +608,97 @@ const successfulCases = [
     ["多视频且没有副文件", [file("a.mp4"), file("b.m4v")], {}, {"电影": {"a.mp4": "file", "b.m4v": "file"}}, false],
     ["只有一个异名视频", [file("a.mov")], {}, {"电影.mov": "file"}, false],
 ];
-for (const [label, root, subdirs, expected, retainsArchive] of successfulCases) {
+for (const [label, root, subdirs, expected, keepsArchive] of successfulCases) {
     test(label, async () => {
         const batch = startScript("电影.zip", {"": root, ...subdirs});
         await batch.click(label === "只有一个异名视频");
         assert.deepEqual(batch.tree(), expected);
         assert.deepEqual(batch.alerts, []);
-        assert.equal(batch.cloud.get("root").some(item => item.archive), retainsArchive);
+        assert.equal(batch.cloud.get("root").some(item => item.archive), keepsArchive);
+        const archiveDeletes = batch.calls.filter(call =>
+            call.url.endsWith("/rb/delete") && call.data.fid[0] === "archive");
+        assert.equal(archiveDeletes.length, 1);
+        assert.equal(archiveDeletes[0].data.pid, "root");
     });
 }
+
+test("解压成功只删除本次源压缩包，同目录其他压缩包保持不变", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        initial: [{n: "其他.zip", fid: "other-archive", pc: "other-pc", cid: "root", archive: true}]
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.deepEqual(batch.cloud.get("root").filter(item => item.archive).map(item => item.fid), ["other-archive"]);
+    const deletes = batch.calls.filter(call => call.url.endsWith("/rb/delete"));
+    assert.equal(deletes.length, 1);
+    assert.equal(deletes[0].data.pid, "root");
+    assert.deepEqual(Array.from(deletes[0].data.fid), ["archive"]);
+});
+
+test("Worker 报完成但结果暂不可见时保留原包，刷新后继续整理再删除", async () => {
+    const options = {verificationVisibilityReads: 100};
+    const first = startScript("电影.zip", {"": [file("电影.mp4")]}, options);
+    await first.click(true);
+    assert.match(first.progress.at(-1), /已解压，待整理.*尚未确认目标目录中的解压结果.*原压缩包已保留/);
+    assert.equal(first.cloud.get("root").some(item => item.archive), true);
+    assert.equal(first.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
+    assert.equal(first.archiveActionLabel(), "继续整理");
+    assert.equal(first.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+
+    const reopened = startScript("电影.zip", {"": [file("电影.mp4")]}, {
+        cloud: first.cloud,
+        storage: first.storage
+    });
+    await reopened.click(true);
+    assert.deepEqual(reopened.alerts, []);
+    assert.deepEqual(reopened.tree(), {"电影.mp4": "file"});
+    assert.equal(reopened.cloud.get("root").some(item => item.archive), false);
+    assert.equal(reopened.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+    assert.equal(reopened.taskEvents.filter(([stage]) => stage === "submitted").length, 0);
+    assert.equal(reopened.storage.size, 0);
+});
+
+test("目标目录缺少部分解压结果时保留原包且不发起删除", async () => {
+    const batch = startScript("电影.zip", {"": [file("a.mp4"), file("b.mp4")]}, {
+        omitReleasedNames: ["b.mp4"]
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*尚未确认目标目录中的解压结果.*原压缩包已保留/);
+    assert.deepEqual(batch.tree(), {"电影": {"a.mp4": "file"}});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
+    assert.equal(batch.storage.size, 1);
+});
+
+test("确认结果时目录接口返回 405 保留原包，恢复后沿用原任务确认并删除", async () => {
+    const options = {rejectSearchAfterExtract: true};
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, options);
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*确认解压结果失败：HTTP 405/);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
+
+    options.rejectSearchAfterExtract = false;
+    await batch.clickResumeButton();
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+    assert.equal(batch.storage.size, 0);
+});
+
+test("原压缩包移入回收站失败时保留原包并提示，不报告为删除成功", async () => {
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {rejectArchiveDelete: true});
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.match(batch.progress.at(-1), /已解压，原包保留/);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+});
 
 const failures = [
     ["全是文档和图片", {"": [file("a.png"), file("b.txt")]}, /顶层没有视频或文件夹/],
@@ -649,8 +749,9 @@ test("长名称搜索缺少总数时使用短关键词，仍按完整名称和�
     assert.deepEqual(batch.alerts, []);
     assert.equal(batch.tree()[name + ".mp4"], "file");
     const searches = batch.calls.filter(call => call.url.endsWith("/files/search"));
-    assert.equal(searches.length, 2);
+    assert.equal(searches.length, 4);
     assert.equal(searches[1].data.search_value, Array.from(name).slice(-16).join(""));
+    assert.equal(searches[3].data.search_value, Array.from(name).slice(-16).join(""));
     assert.ok(!batch.calls.some(call => call.url.endsWith("/files")));
 });
 
@@ -850,9 +951,10 @@ test("115 调整视频名且列表延迟更新时，仍将唯一视频改名后�
     await batch.click(true);
     assert.deepEqual(batch.alerts, []);
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
-    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
     assert.equal(batch.calls.filter(call => call.url.endsWith("/files/move")).length, 1);
-    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 2);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete") && call.data.fid[0] === "archive").length, 1);
 });
 
 test("115 返回移动成功却未在原目录显示结果时，保留临时目录与原包并提示", async () => {
@@ -962,6 +1064,8 @@ test("解压后等待耗尽显示待整理，再次整理沿用同一任务", as
     await batch.clickResumeButton();
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete") && call.data.fid[0] === "archive").length, 1);
 });
 
 test("解压后限流时保留待整理状态，不连续请求或移动", async () => {
@@ -1021,7 +1125,9 @@ test("批量只解压点击时勾选的压缩包，跳过混选条目并按文�
         ["submitted", "second-pc"], ["finished", "second-pc"]
     ]);
     assert.deepEqual(batch.calls.filter(call => call.url.endsWith("/files/extract_info")).map(call => call.data.pick_code), ["pc", "second-pc"]);
-    assert.ok(batch.cloud.get("root").some(item => item.fid === "unchecked"));
+    assert.deepEqual(Array.from(batch.cloud.get("root").filter(item => item.archive).map(item => item.fid)), ["unchecked", "hidden"]);
+    assert.deepEqual(Array.from(batch.calls.filter(call => call.url.endsWith("/rb/delete")).map(call => call.data.fid[0])),
+        ["archive", "second"]);
     assert.ok(!batch.calls.some(call => call.url.endsWith("/files/search") && call.data.type === 5));
 });
 
@@ -1066,6 +1172,9 @@ test("连续点击单包即时更新排队数，收起队列后仍显示进度�
     assert.equal(batch.queueButton.textContent, "解压队列 · 3 个完成");
     assert.deepEqual(batch.taskEvents.filter(([stage]) => stage === "submitted"),
         [["submitted", "pc"], ["submitted", "second-pc"], ["submitted", "third-pc"]]);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.deepEqual(Array.from(batch.calls.filter(call => call.url.endsWith("/rb/delete")).map(call => call.data.fid[0])),
+        ["archive", "second", "third"]);
 });
 
 test("首次预解压无需密码时，只提交一次并等待目录可读", async () => {
@@ -1092,6 +1201,8 @@ test("批量遇到加密包时提示到 115 验证，继续解压其他已勾选
     assert.ok(batch.calls.every(call => !("secret" in call.data)));
     assert.deepEqual(batch.taskEvents, [["submitted", "second-pc"], ["finished", "second-pc"]]);
     assert.deepEqual(batch.tree(), {"下一个.mp4": "file"});
+    assert.deepEqual(Array.from(batch.cloud.get("root").filter(item => item.archive).map(item => item.fid)), ["archive"]);
+    assert.deepEqual(Array.from(batch.calls.filter(call => call.url.endsWith("/rb/delete")).map(call => call.data.fid[0])), ["second"]);
 });
 
 test("115 云解压窗口已完成验证时，单包按原规则解压", async () => {
@@ -1190,7 +1301,8 @@ test("改名失败后点击进度里的继续整理，只移回已解压视频",
     await batch.clickResumeButton();
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
-    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete") && call.data.fid[0] === "archive").length, 1);
     assert.equal(batch.storage.size, 0);
 });
 
@@ -1208,6 +1320,8 @@ test("刷新后识别已生效的移动请求，确认文件位置并清理空�
     assert.deepEqual(reopened.alerts, []);
     assert.deepEqual(reopened.tree(), {"电影.mp4": "file"});
     assert.ok(!reopened.calls.some(call => /\/files\/(add_extract_file|batch_rename|move)$/.test(call.url)));
+    assert.equal(reopened.cloud.get("root").some(item => item.archive), false);
+    assert.equal(reopened.calls.filter(call => call.url.endsWith("/rb/delete") && call.data.fid[0] === "archive").length, 1);
     assert.equal(reopened.storage.size, 0);
 });
 
@@ -1237,6 +1351,8 @@ test("云解压进度查询失败后，继续使用原任务编号等待完成",
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.equal(batch.workerCalls.length, 4);
     assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete") && call.data.fid[0] === "archive").length, 1);
 });
 
 test("打开回收站按钮位于清空回收站右侧，批量解压按钮位于打开回收站右侧", () => {

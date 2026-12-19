@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.15.1
-// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；工具栏可清空或打开回收站，安全密钥本地保存。
+// @version      2026.12.20.1
+// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；确认解压成功后自动删除源压缩包，工具栏可清空或打开回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=115.com
@@ -119,7 +119,7 @@
         }
         const label = button.querySelector("span");
         const job = readStagingJob(archiveFromRow(row));
-        const text = job ? (job.kind === "release" ? "继续解压" : "继续整理") : "解压缩";
+        const text = job ? (job.kind === "release" && !job.extracted ? "继续解压" : "继续整理") : "解压缩";
         if (label.textContent !== text) label.textContent = text;
     }, true);
     document.addEventListener("click", event => {
@@ -160,7 +160,8 @@
             }
         }
         if (job?.archiveId !== String(archive.fid || "") || job.parentId !== String(archive.cid) ||
-            !job.extractId || !job.targetCid || typeof job.folderName !== "string") return undefined;
+            (!job.extractId && !(job.kind === "release" && job.extracted === true)) ||
+            !job.targetCid || typeof job.folderName !== "string") return undefined;
         if (job.kind === "release") {
             const inNewFolder = String(job.targetCid) !== job.parentId;
             const validPaths = Array.isArray(job.emptyFolders) && job.emptyFolders.every(path =>
@@ -562,6 +563,45 @@
         }
     }
 
+    async function readCloudFolderChildren(cid, operation) {
+        const children = new Map();
+        for await (const entry of readCloudItems(cid, operation)) {
+            children.set(entry.name, entry);
+        }
+        return children;
+    }
+
+    async function verifyExtractedEntries(cid, entries, operation, searchTopLevel) {
+        const children = searchTopLevel ? undefined : await readCloudFolderChildren(cid, operation);
+        for (const expected of entries) {
+            const actual = searchTopLevel ?
+                await findOutputByName(cid, expected.name, operation) :
+                children.get(expected.name);
+            if (!actual) return false;
+            if (actual.isFile !== !expected.isFolder) {
+                throw new Error("目标目录中的「" + expected.name + "」类型与解压结果不符，原压缩包已保留");
+            }
+            if (expected.isFolder && expected.children?.length &&
+                !await verifyExtractedEntries(actual.id, expected.children, operation, false)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function planMatchesReleaseJob(plan, job) {
+        if (plan.rename) return false;
+        if (plan.wrap) return String(job.targetCid) !== job.parentId && job.folderName === plan.outputName;
+        return String(job.targetCid) === job.parentId && job.folderName === "";
+    }
+
+    async function verifyReleaseOutput(job, plan) {
+        if (!planMatchesReleaseJob(plan, job)) {
+            throw new Error("解压任务记录与压缩包内容不符，原压缩包已保留");
+        }
+        return verifyExtractedEntries(job.targetCid, plan.entries, "确认解压结果", !plan.wrap);
+    }
+
     async function findCloudArchives(cid) {
         const archives = [];
         for await (const entry of readCloudItems(cid, "查找当前目录的压缩包", ".", 5)) {
@@ -779,7 +819,7 @@
         return true;
     }
 
-    async function finishAcceptedJob(archive, job, onProgress) {
+    async function finishAcceptedJob(archive, job, onProgress, plan, prepare) {
         if (!job.extracted) {
             onProgress("等待本次云解压完成");
             try {
@@ -793,8 +833,17 @@
             writeStagingJob(archive, job);
         }
         if (job.kind === "release") {
+            const expectedPlan = plan ?? planExtraction(archive.file_name,
+                await readArchiveDirectory(archive.pick_code, "", prepare));
             await ensureEmptyFolders(job.targetCid, job.emptyFolders);
-            const status = await finishArchive(archive, job.allEntries === true, 100);
+            const verified = await waitForVisibleResult(
+                () => verifyReleaseOutput(job, expectedPlan),
+                {retryReadErrors: true}
+            );
+            if (!verified) {
+                throw new Error("尚未确认目标目录中的解压结果，原压缩包已保留，可稍后点「继续整理」");
+            }
+            const status = await finishArchive(archive, 100);
             writeStagingJob(archive, null);
             return status;
         }
@@ -832,9 +881,14 @@
         }
 
         const cleaned = await waitForVisibleResult(() => removeEmptyOutputFolder(cid, job.targetCid), {attempts: 3});
+        if (!cleaned) {
+            console.warn("解压结果已移回，无法清理临时目录", job.folderName);
+            writeStagingJob(archive, null);
+            return "已解压，临时目录待清理，原包保留";
+        }
+        const status = await finishArchive(archive, 100);
         writeStagingJob(archive, null);
-        if (!cleaned) console.warn("解压结果已移回，无法清理临时目录", job.folderName);
-        return finishArchive(archive, job.allEntries === true, cleaned ? 100 : "已解压，临时目录待清理");
+        return status;
     }
 
     async function extractArchive(archive, onProgress, prepare) {
@@ -842,7 +896,7 @@
         const pending = readStagingJob(archive);
         if (pending) {
             try {
-                return await finishAcceptedJob(archive, pending, onProgress);
+                return await finishAcceptedJob(archive, pending, onProgress, undefined, prepare);
             } catch (error) {
                 if (pending.folderName) error.message += "。目标目录「" + pending.folderName + "」可在网盘中查看";
                 throw error;
@@ -883,7 +937,7 @@
                 releaseAttempted = true;
                 job.extractId = await releaseArchiveEntries(pickCode, targetCid, releasable, onProgress, plan.paths);
                 writeStagingJob(archive, job);
-                return await finishAcceptedJob(archive, job, onProgress);
+                return await finishAcceptedJob(archive, job, onProgress, plan, prepare);
             }
             await ensureEmptyFolders(targetCid, emptyFolders);
         } catch (error) {
@@ -896,17 +950,18 @@
             throw error;
         }
 
-        return finishArchive(archive, plan.allEntries, 100);
+        job.extracted = true;
+        writeStagingJob(archive, job);
+        return finishAcceptedJob(archive, job, onProgress, plan, prepare);
     }
 
-    async function finishArchive(archive, allEntries, status) {
-        if (allEntries && archive.fid) {
-            try {
-                requireSuccess(await deleteFiles(archive.cid, [archive.fid]), "无法将原压缩包移入回收站");
-            } catch (error) {
-                console.warn(archive.file_name, error);
-                return "已解压，原包保留";
-            }
+    async function finishArchive(archive, status) {
+        if (!archive.fid) return "已解压，原包保留";
+        try {
+            requireSuccess(await deleteFiles(archive.cid, [archive.fid]), "无法将原压缩包移入回收站");
+        } catch (error) {
+            console.warn(archive.file_name, error);
+            return "已解压，原包保留";
         }
         return status;
     }
@@ -1140,7 +1195,7 @@
                         continue;
                     }
                     const staging = !previewOnly && readStagingJob(archive);
-                    if (staging) item.resumeLabel = staging.kind === "release" ? "继续解压" : "继续整理";
+                    if (staging) item.resumeLabel = staging.kind === "release" && !staging.extracted ? "继续解压" : "继续整理";
                     if (staging?.extracted === true) item.status = "已解压，待整理";
                     else if (error.cloudPending) item.status = "已提交，待确认";
                     else if (error.queueBusy) item.status = "等待 115 空闲";
