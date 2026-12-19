@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.14.0 Phase 4 features and preserves hub update URLs', () => {
+test('metadata defines v0.15.0 Phase 5 full roadmap release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.14.0');
+    assert.equal(meta.version, '0.15.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -178,8 +178,17 @@ test('metadata defines v0.14.0 Phase 4 features and preserves hub update URLs', 
         'devToolbox',
         'schemaExport',
         'schemaDiff',
+        'formulaEnhancer',
+        'fieldDependencyAnalysis',
+        'dataQualityCheck',
     ]);
     assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'personal', 'plugins', 'tools', 'pro']);
+    assert.equal(helpers.DEFAULT_SETTINGS.formulaEnhancer, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.fieldDependencyAnalysis, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.dataQualityCheck, true);
+    assert.match(source, /fbe-formula-overlay/);
+    assert.match(source, /fbe-dep-overlay/);
+    assert.match(source, /fbe-dq-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.devToolbox, true);
     assert.equal(helpers.DEFAULT_SETTINGS.schemaExport, true);
     assert.equal(helpers.DEFAULT_SETTINGS.schemaDiff, true);
@@ -717,6 +726,54 @@ test('Phase 4 helpers: schema type labels, markdown/TSV export, schema diff, and
     const curl = helpers.buildBitableCurlExample(schemaA);
     assert.match(curl, /apps\/app123\/tables\/tbl123\/records/);
     assert.match(curl, /<TOKEN>/);
+});
+
+test('Phase 5 helpers: formula tools, dependency graph, and data quality scanner', () => {
+    // #15 Formula tools
+    const sampleFormula = 'IF((NOW() - bitable::$table[tblA].$field[fld1]) > 1, "是", "")';
+    assert.deepEqual(helpers.extractFormulaFieldRefs(sampleFormula), [{ tableId: 'tblA', fieldId: 'fld1' }]);
+    assert.equal(helpers.checkFormulaBrackets(sampleFormula).ok, true);
+    assert.equal(helpers.checkFormulaBrackets('IF((1+2, "x"').ok, false);
+    assert.equal(helpers.checkFormulaBrackets('IF(1+2))').ok, false);
+    const formatted = helpers.formatBitableFormula(sampleFormula);
+    assert.ok(formatted.includes('\n'));
+
+    // #12 Field dependency graph
+    const graph = helpers.buildFieldDependencyGraph(
+        {
+            fld1: { name: '日期', type: 5, property: {} },
+            fld2: { name: '公式列', type: 20, property: { formula: sampleFormula } },
+            fld3: { name: '引用列', type: 19, property: { targetField: 'fld1' } },
+        },
+        [{ id: 'vew1', name: '默认视图', property: { filterInfo: { conditions: [{ fieldId: 'fld1' }] }, sortInfo: [{ fieldId: 'fld2' }] } }]
+    );
+    assert.equal(graph.forward.fld2.length, 1);
+    assert.equal(graph.reverse.fld1.length, 3);
+    assert.equal(graph.reverse.fld2.length, 1);
+
+    // #17 Data quality scan
+    const report = helpers.runDataQualityScan({
+        recordsMap: {
+            r1: { fldTitle: '订单1', fldSpace: ' 前导空格 ', fldPhone: '123', fldFormula: '#DIV/0!' },
+            r2: { fldTitle: '订单1', fldSpace: '正常', fldPhone: '13800138000', fldFormula: '100' },
+            r3: { fldTitle: '', fldSpace: '正常', fldPhone: '', fldFormula: '' },
+        },
+        fieldsMeta: {
+            fldTitle: { name: '订单号', type: 1, isPrimary: true },
+            fldSpace: { name: '备注', type: 1 },
+            fldPhone: { name: '手机号', type: 1 },
+            fldFormula: { name: '计算值', type: 20 },
+        },
+        filterSnapshots: [{ name: '旧筛选', filterInfo: { conditions: [{ fieldId: 'fldDeleted' }] } }],
+    });
+    assert.equal(report.scannedRecords, 3);
+    const cats = new Set(report.issues.map(i => i.category));
+    assert.ok(cats.has('empty'));
+    assert.ok(cats.has('duplicate'));
+    assert.ok(cats.has('space'));
+    assert.ok(cats.has('format'));
+    assert.ok(cats.has('formula'));
+    assert.ok(cats.has('snapshot'));
 });
 
 test('view guard only exists on Save click and has no non-save popup triggers', () => {

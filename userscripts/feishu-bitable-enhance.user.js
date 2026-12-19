@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.14.0
-// @description  飞书多维表格增强脚本：人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶到「最近使用」、长文本悬停预览、人员常用置顶、个人筛选快照与缓存、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出（Markdown/TSV/JSON）、表结构变更对比，以及六页签开关面板与一键检查更新。
+// @version      0.15.0
+// @description  飞书多维表格增强脚本（全五期路线图完整版）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查，以及一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.14.0';
+        : '0.15.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -44,10 +44,15 @@
     const FIELD_ALIASES_KEY = 'fbe_field_aliases_v1';
     const WORK_STATE_SNAPSHOTS_KEY = 'fbe_work_state_snapshots_v1';
     const SCHEMA_SNAPSHOTS_KEY = 'fbe_schema_snapshots_v1';
+    const FORMULA_HISTORY_KEY = 'fbe_formula_history_v1';
+    const FORMULA_FAVORITES_KEY = 'fbe_formula_favorites_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const COMPARE_OVERLAY_ID = 'fbe-compare-overlay';
     const SCHEMA_DIFF_OVERLAY_ID = 'fbe-schema-diff-overlay';
+    const FORMULA_OVERLAY_ID = 'fbe-formula-overlay';
+    const DEP_OVERLAY_ID = 'fbe-dep-overlay';
+    const DQ_OVERLAY_ID = 'fbe-dq-overlay';
     const STYLE_ID = 'fbe-enhance-style';
 
     const DEFAULT_SETTINGS = Object.freeze({
@@ -72,6 +77,9 @@
         devToolbox: true,
         schemaExport: true,
         schemaDiff: true,
+        formulaEnhancer: true,
+        fieldDependencyAnalysis: true,
+        dataQualityCheck: true,
     });
 
     const FEATURE_LIST = [
@@ -199,6 +207,24 @@
             key: 'schemaDiff',
             label: '表结构变更对比',
             hint: '保存本地结构快照，对比新增、未检测到与变更的字段明细',
+            category: 'pro',
+        },
+        {
+            key: 'formulaEnhancer',
+            label: '公式工作台增强',
+            hint: '公式自动格式化、括号校验、引用提取、历史版本与常用收藏',
+            category: 'pro',
+        },
+        {
+            key: 'fieldDependencyAnalysis',
+            label: '字段依赖关系分析',
+            hint: '查看公式、查找引用与视图筛选间的正反向依赖（标注未覆盖范围）',
+            category: 'pro',
+        },
+        {
+            key: 'dataQualityCheck',
+            label: '数据质量检查',
+            hint: '扫描重复、空值、首尾空格、手机号异常、公式错误与失效快照',
             category: 'pro',
         },
     ];
@@ -2204,6 +2230,316 @@
         return `curl -X GET "https://open.feishu.cn/open-apis/bitable/v1/apps/${app}/tables/${tbl}/records?page_size=20${viewParam}" \\\n  -H "Authorization: ${authScheme} <TOKEN>"`;
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 5 (#15, #12, #17): Formula tools, field dependency graph, DQ check
+    // -------------------------------------------------------------------------
+
+    function extractFormulaFieldRefs(formula) {
+        const text = String(formula || '');
+        const refs = [];
+        const seen = new Set();
+        const re = /bitable::\$table\[([^\]]+)\]\.\$field\[([^\]]+)\]/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            const key = `${m[1]}|${m[2]}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            refs.push({ tableId: m[1], fieldId: m[2] });
+        }
+        return refs;
+    }
+
+    function checkFormulaBrackets(formula) {
+        const text = String(formula || '');
+        let depth = 0;
+        let inQuote = '';
+        let escaped = false;
+        const errors = [];
+        for (let i = 0; i < text.length; i += 1) {
+            const ch = text[i];
+            if (escaped) { escaped = false; continue; }
+            if (inQuote) {
+                if (ch === '\\') escaped = true;
+                else if (ch === inQuote) inQuote = '';
+                continue;
+            }
+            if (ch === '"' || ch === "'") {
+                inQuote = ch;
+            } else if (ch === '(') {
+                depth += 1;
+            } else if (ch === ')') {
+                depth -= 1;
+                if (depth < 0) {
+                    errors.push(`第 ${i + 1} 个字符处存在多余的右括号 ")"`);
+                    depth = 0;
+                }
+            }
+        }
+        if (inQuote) errors.push(`存在未闭合的引号 ${inQuote}`);
+        if (depth > 0) errors.push(`缺少 ${depth} 个右括号 ")"`);
+        return { ok: errors.length === 0, errors };
+    }
+
+    function formatBitableFormula(formula) {
+        const text = String(formula || '').trim();
+        if (!text) return '';
+        let out = '';
+        let indent = 0;
+        let inQuote = '';
+        let escaped = false;
+        const pad = (n) => '  '.repeat(Math.max(0, n));
+        for (let i = 0; i < text.length; i += 1) {
+            const ch = text[i];
+            if (escaped) { out += ch; escaped = false; continue; }
+            if (inQuote) {
+                out += ch;
+                if (ch === '\\') escaped = true;
+                else if (ch === inQuote) inQuote = '';
+                continue;
+            }
+            if (ch === '"' || ch === "'") {
+                inQuote = ch;
+                out += ch;
+            } else if (ch === '(') {
+                indent += 1;
+                out += `(\n${pad(indent)}`;
+            } else if (ch === ')') {
+                indent = Math.max(0, indent - 1);
+                out = out.trimEnd() + `\n${pad(indent)})`;
+            } else if (ch === ',') {
+                out = out.trimEnd() + `,\n${pad(indent)}`;
+                while (text[i + 1] === ' ') i += 1;
+            } else if (ch === '\n' || ch === '\r') {
+                continue;
+            } else {
+                out += ch;
+            }
+        }
+        return out.replace(/\(\s*\n\s*\)/g, '()').trim();
+    }
+
+    function collectFilterConditionFieldIds(node, set) {
+        if (!node || typeof node !== 'object') return;
+        if (node.fieldId) set.add(String(node.fieldId));
+        if (Array.isArray(node.conditions)) {
+            for (const c of node.conditions) collectFilterConditionFieldIds(c, set);
+        }
+        if (Array.isArray(node.children)) {
+            for (const c of node.children) collectFilterConditionFieldIds(c, set);
+        }
+    }
+
+    function buildFieldDependencyGraph(fieldsMeta = {}, views = []) {
+        const forward = {}; // fieldId -> [{ targetFieldId, targetName, tableId, via }]
+        const reverse = {}; // fieldId -> [{ sourceId, sourceName, via }]
+        const ensure = (obj, k) => { if (!obj[k]) obj[k] = []; return obj[k]; };
+        const fieldName = (id) => cleanText(fieldsMeta?.[id]?.name || fieldsMeta?.[id]?._name || id);
+
+        for (const [fid, f] of Object.entries(fieldsMeta || {})) {
+            if (!f || typeof f !== 'object') continue;
+            const prop = f.property || f._property || {};
+            const addEdge = (targetId, via, tableId = '') => {
+                if (!targetId || targetId === fid) return;
+                const fwd = ensure(forward, fid);
+                if (!fwd.some(e => e.targetFieldId === targetId && e.via === via)) {
+                    fwd.push({ targetFieldId: targetId, targetName: fieldName(targetId), tableId, via });
+                }
+                const rev = ensure(reverse, targetId);
+                if (!rev.some(e => e.sourceId === fid && e.via === via)) {
+                    rev.push({ sourceId: fid, sourceName: fieldName(fid), via });
+                }
+            };
+
+            if (typeof prop.formula === 'string' && prop.formula) {
+                for (const ref of extractFormulaFieldRefs(prop.formula)) {
+                    addEdge(ref.fieldId, '公式引用', ref.tableId);
+                }
+            }
+            if (typeof prop.targetField === 'string' && prop.targetField) {
+                addEdge(prop.targetField, '查找引用目标');
+            }
+            if (prop.filterInfo) {
+                const condIds = new Set();
+                collectFilterConditionFieldIds(prop.filterInfo, condIds);
+                for (const cid of condIds) addEdge(cid, '查找引用筛选');
+            }
+            if (prop.optionsRule?.targetField) {
+                addEdge(prop.optionsRule.targetField, '动态选项', prop.optionsRule.targetTable || '');
+            }
+        }
+
+        for (const v of Array.isArray(views) ? views : []) {
+            if (!v || typeof v !== 'object') continue;
+            const vName = cleanText(v.name || v.id || '视图');
+            const filterIds = new Set();
+            collectFilterConditionFieldIds(v.property?.filterInfo, filterIds);
+            for (const fid of filterIds) {
+                ensure(reverse, fid).push({ sourceId: v.id || vName, sourceName: `视图「${vName}」`, via: '筛选条件' });
+            }
+            for (const s of Array.isArray(v.property?.sortInfo) ? v.property.sortInfo : []) {
+                if (s?.fieldId) {
+                    ensure(reverse, s.fieldId).push({ sourceId: v.id || vName, sourceName: `视图「${vName}」`, via: '排序规则' });
+                }
+            }
+            for (const g of Array.isArray(v.property?.group) ? v.property.group : []) {
+                if (g?.fieldId) {
+                    ensure(reverse, g.fieldId).push({ sourceId: v.id || vName, sourceName: `视图「${vName}」`, via: '分组规则' });
+                }
+            }
+        }
+
+        return { forward, reverse };
+    }
+
+    function runDataQualityScan({
+        recordsMap = {},
+        fieldsMeta = {},
+        primaryFieldId = '',
+        filterSnapshots = [],
+        workStateSnapshots = [],
+    } = {}) {
+        const issues = [];
+        const recEntries = Object.entries(recordsMap || {}).filter(([, rec]) => rec && typeof rec === 'object');
+        const fieldIds = Object.keys(fieldsMeta || {});
+        const fieldSet = new Set(fieldIds);
+        const fieldName = (id) => cleanText(fieldsMeta?.[id]?.name || fieldsMeta?.[id]?._name || id);
+        const primaryId = primaryFieldId || fieldIds.find(id => fieldsMeta[id]?.isPrimary) || fieldIds[0] || '';
+        const getTitle = (rid, rec) => {
+            if (!primaryId) return rid;
+            return formatRecordValueForDisplay(rec[primaryId], fieldsMeta[primaryId]).slice(0, 36) || rid;
+        };
+
+        if (primaryId) {
+            for (const [rid, rec] of recEntries) {
+                if (isRecordFieldValueEmpty(rec[primaryId], fieldsMeta[primaryId]?.type)) {
+                    issues.push({
+                        category: 'empty',
+                        label: '关键字段为空',
+                        recordId: rid,
+                        recordTitle: rid,
+                        fieldId: primaryId,
+                        fieldName: fieldName(primaryId),
+                        detail: `索引列「${fieldName(primaryId)}」为空`,
+                    });
+                }
+            }
+            const seen = new Map();
+            for (const [rid, rec] of recEntries) {
+                const val = formatRecordValueForDisplay(rec[primaryId], fieldsMeta[primaryId]).trim();
+                if (!val) continue;
+                if (!seen.has(val)) seen.set(val, []);
+                seen.get(val).push({ rid, title: getTitle(rid, rec) });
+            }
+            for (const [val, group] of seen) {
+                if (group.length > 1) {
+                    for (const item of group) {
+                        issues.push({
+                            category: 'duplicate',
+                            label: '疑似重复',
+                            recordId: item.rid,
+                            recordTitle: item.title,
+                            fieldId: primaryId,
+                            fieldName: fieldName(primaryId),
+                            detail: `「${val.slice(0, 28)}」共出现 ${group.length} 次`,
+                        });
+                    }
+                }
+            }
+        }
+
+        const phoneFieldRe = /手机|电话|phone|mobile|tel/i;
+        const formulaErrRe = /(#ERROR|#REF!|#VALUE!|#DIV\/0!|#NAME\?|#N\/A|^NaN$)/i;
+        for (const [rid, rec] of recEntries) {
+            const title = getTitle(rid, rec);
+            for (const fid of fieldIds) {
+                const meta = fieldsMeta[fid];
+                const fname = fieldName(fid);
+                const rawVal = rec[fid];
+                if (rawVal === null || rawVal === undefined) continue;
+                const display = formatRecordValueForDisplay(rawVal, meta);
+                if (!display) continue;
+
+                if (formulaErrRe.test(display.trim())) {
+                    issues.push({
+                        category: 'formula',
+                        label: '公式异常',
+                        recordId: rid,
+                        recordTitle: title,
+                        fieldId: fid,
+                        fieldName: fname,
+                        detail: `结果异常：${display.slice(0, 40)}`,
+                    });
+                }
+                const rawTextForSpace = typeof rawVal === 'string'
+                    ? rawVal
+                    : (Array.isArray(rawVal) ? rawVal.map(it => (it && typeof it === 'object' && typeof it.text === 'string' ? it.text : '')).join('') : '');
+                if (meta?.type === 1 && rawTextForSpace && rawTextForSpace !== rawTextForSpace.trim()) {
+                    issues.push({
+                        category: 'space',
+                        label: '首尾空格',
+                        recordId: rid,
+                        recordTitle: title,
+                        fieldId: fid,
+                        fieldName: fname,
+                        detail: `值含首尾空格：「${rawTextForSpace.slice(0, 32)}」`,
+                    });
+                }
+                if (phoneFieldRe.test(fname)) {
+                    const digits = display.replace(/\D/g, '');
+                    if (digits.length > 0 && digits.length !== 11 && (digits.length < 7 || digits.length > 15)) {
+                        issues.push({
+                            category: 'format',
+                            label: '格式异常',
+                            recordId: rid,
+                            recordTitle: title,
+                            fieldId: fid,
+                            fieldName: fname,
+                            detail: `电话位数异常（${digits.length} 位）：${display.slice(0, 24)}`,
+                        });
+                    }
+                }
+            }
+        }
+
+        for (const snap of Array.isArray(filterSnapshots) ? filterSnapshots : []) {
+            const missing = (snap?.filterInfo?.conditions || [])
+                .map(c => c.fieldId)
+                .filter(fid => fid && !fieldSet.has(fid));
+            if (missing.length > 0) {
+                issues.push({
+                    category: 'snapshot',
+                    label: '失效快照',
+                    recordId: '',
+                    recordTitle: snap.name || '筛选快照',
+                    fieldId: missing[0],
+                    fieldName: missing.join(', '),
+                    detail: `个人筛选快照「${snap.name}」引用的字段当前未检测到：${missing.join('、')}`,
+                });
+            }
+        }
+        for (const ws of Array.isArray(workStateSnapshots) ? workStateSnapshots : []) {
+            const refs = [
+                ...(ws?.state?.filterInfo?.conditions || []).map(c => c.fieldId),
+                ...(ws?.state?.sortInfo || []).map(s => s.fieldId),
+                ...(ws?.state?.group || []).map(g => g.fieldId),
+            ];
+            const missing = Array.from(new Set(refs.filter(fid => fid && !fieldSet.has(fid))));
+            if (missing.length > 0) {
+                issues.push({
+                    category: 'snapshot',
+                    label: '失效快照',
+                    recordId: '',
+                    recordTitle: ws.name || '工作状态快照',
+                    fieldId: missing[0],
+                    fieldName: missing.join(', '),
+                    detail: `工作状态快照「${ws.name}」引用的字段当前未检测到：${missing.join('、')}`,
+                });
+            }
+        }
+
+        return { scannedRecords: recEntries.length, scannedFields: fieldIds.length, issues };
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -2277,6 +2613,11 @@
             formatSchemaAsTsv,
             diffTableSchemas,
             buildBitableCurlExample,
+            extractFormulaFieldRefs,
+            checkFormulaBrackets,
+            formatBitableFormula,
+            buildFieldDependencyGraph,
+            runDataQualityScan,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -5910,6 +6251,106 @@
                 color: #874d00;
             }
 
+            /* Phase 5 modals (#15, #12, #17) */
+            #${FORMULA_OVERLAY_ID},
+            #${DEP_OVERLAY_ID},
+            #${DQ_OVERLAY_ID} {
+                position: fixed;
+                inset: 0;
+                z-index: 2147483006;
+                display: grid;
+                place-items: center;
+                padding: 18px;
+                background: rgba(31, 35, 41, 0.45);
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            .fbe-p5-card {
+                display: flex;
+                flex-direction: column;
+                width: min(840px, 100%);
+                max-height: min(86vh, 740px);
+                border-radius: 12px;
+                background: #ffffff;
+                color: #1f2329;
+                box-shadow: 0 14px 36px rgba(31, 35, 41, 0.28);
+                overflow: hidden;
+            }
+            .fbe-p5-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 12px 16px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            .fbe-p5-body {
+                flex: 1;
+                min-height: 0;
+                overflow: auto;
+                padding: 12px 16px;
+                display: grid;
+                gap: 10px;
+            }
+            .fbe-p5-textarea {
+                width: 100%;
+                min-height: 150px;
+                box-sizing: border-box;
+                padding: 9px 10px;
+                border: 1px solid #dee0e3;
+                border-radius: 8px;
+                background: #fafbfc;
+                color: #1f2329;
+                font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                resize: vertical;
+                outline: none;
+            }
+            .fbe-p5-textarea:focus {
+                border-color: #3370ff;
+                background: #ffffff;
+            }
+            .fbe-p5-note {
+                padding: 6px 9px;
+                border-radius: 6px;
+                background: #fff7e6;
+                color: #874d00;
+                font-size: 11px;
+                line-height: 1.45;
+            }
+            .fbe-p5-ok {
+                padding: 6px 9px;
+                border-radius: 6px;
+                background: #e8ffea;
+                color: #006622;
+                font-size: 11px;
+            }
+            .fbe-p5-err {
+                padding: 6px 9px;
+                border-radius: 6px;
+                background: #ffece8;
+                color: #a8071a;
+                font-size: 11px;
+            }
+            .fbe-p5-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                padding: 6px 8px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+                font-size: 12px;
+            }
+            .fbe-p5-chip {
+                padding: 1px 6px;
+                border-radius: 4px;
+                background: #eef4ff;
+                color: #245bdb;
+                font-size: 10px;
+                font-weight: 500;
+                flex-shrink: 0;
+            }
+
             /* Compact personal-filter chip replacing the native long notice bar */
             .fbe-personal-filter-chip-wrap {
                 position: relative;
@@ -8430,6 +8871,478 @@
     }
 
     // =========================================================================
+    // Feature: Phase 5 — 公式工作台 (#15)、字段依赖分析 (#12)、数据质量检查 (#17)
+    // =========================================================================
+
+    let formulaHistoryMap = (() => {
+        const raw = readStorage(FORMULA_HISTORY_KEY, {});
+        return raw && typeof raw === 'object' ? raw : {};
+    })();
+    let formulaFavoritesList = (() => {
+        const raw = readStorage(FORMULA_FAVORITES_KEY, []);
+        return Array.isArray(raw) ? raw : [];
+    })();
+    let formulaCardUIHandles = null;
+    let depCardUIHandles = null;
+    let dqCardUIHandles = null;
+
+    function closePhase5Modals() {
+        document.getElementById(FORMULA_OVERLAY_ID)?.remove();
+        document.getElementById(DEP_OVERLAY_ID)?.remove();
+        document.getElementById(DQ_OVERLAY_ID)?.remove();
+    }
+
+    function snapshotCurrentFormulasIntoHistory() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap?.fields) return 0;
+        const tk = getActiveRecordTableKey();
+        const tableHist = formulaHistoryMap[tk] ? { ...formulaHistoryMap[tk] } : {};
+        let savedCount = 0;
+        for (const [fid, f] of Object.entries(snap.fields)) {
+            const formula = f?.property?.formula || f?._property?.formula;
+            if (typeof formula !== 'string' || !formula.trim()) continue;
+            const list = Array.isArray(tableHist[fid]) ? tableHist[fid].slice() : [];
+            if (list[0]?.formula === formula) continue;
+            list.unshift({
+                name: cleanText(f?.name || fid),
+                formula,
+                savedAt: Date.now(),
+            });
+            tableHist[fid] = list.slice(0, 12);
+            savedCount += 1;
+        }
+        if (savedCount > 0) {
+            formulaHistoryMap = { ...formulaHistoryMap, [tk]: tableHist };
+            writeStorage(FORMULA_HISTORY_KEY, formulaHistoryMap);
+        }
+        return savedCount;
+    }
+
+    function openFormulaWorkbenchModal() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return showFbeToast('未读取到当前表信息');
+        const addedHist = snapshotCurrentFormulasIntoHistory();
+        const fields = snap.fields || {};
+        const tk = getActiveRecordTableKey();
+        const formulaFields = Object.entries(fields)
+            .map(([fid, f]) => ({ fieldId: fid, name: cleanText(f?.name || fid), formula: f?.property?.formula || f?._property?.formula || '' }))
+            .filter(item => typeof item.formula === 'string' && item.formula.trim());
+
+        closePhase5Modals();
+        ensureStyles();
+
+        const overlay = document.createElement('div');
+        overlay.id = FORMULA_OVERLAY_ID;
+        overlay.setAttribute('data-fbe-ui', '1');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+
+        const card = document.createElement('div');
+        card.className = 'fbe-p5-card';
+        const header = document.createElement('div');
+        header.className = 'fbe-p5-header';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:14px;font-weight:600';
+        title.textContent = `🧮 公式工作台（当前表 ${formulaFields.length} 个公式字段${addedHist ? ` · 已自动备份 ${addedHist} 项变更` : ''}）`;
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-record-tool-btn';
+        closeBtn.textContent = '关闭';
+        closeBtn.addEventListener('click', () => overlay.remove());
+        header.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'fbe-p5-body';
+
+        const pickerRow = document.createElement('div');
+        pickerRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
+        const select = document.createElement('select');
+        select.style.cssText = 'padding:4px 8px;border:1px solid #dee0e3;border-radius:6px;font-size:12px;max-width:260px';
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = formulaFields.length > 0 ? '选择公式字段载入…' : '当前表暂无公式字段（可手动粘贴编辑）';
+        select.append(emptyOpt);
+        for (const ff of formulaFields) {
+            const opt = document.createElement('option');
+            opt.value = ff.fieldId;
+            opt.textContent = `${ff.name} (${ff.fieldId})`;
+            select.append(opt);
+        }
+
+        const textarea = document.createElement('textarea');
+        textarea.className = 'fbe-p5-textarea';
+        textarea.placeholder = '粘贴或从上方选择公式，支持自动格式化、括号校验、字段引用解析与收藏复用…';
+
+        const statusBox = document.createElement('div');
+        const refsBox = document.createElement('div');
+        refsBox.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px';
+        const histBox = document.createElement('div');
+        histBox.style.cssText = 'display:grid;gap:4px';
+        const favBox = document.createElement('div');
+        favBox.style.cssText = 'display:grid;gap:4px';
+
+        const updateAnalysis = () => {
+            const val = textarea.value || '';
+            const chk = checkFormulaBrackets(val);
+            if (!val.trim()) {
+                statusBox.className = '';
+                statusBox.textContent = '';
+            } else if (chk.ok) {
+                statusBox.className = 'fbe-p5-ok';
+                statusBox.textContent = '✓ 括号与引号成对匹配正常';
+            } else {
+                statusBox.className = 'fbe-p5-err';
+                statusBox.textContent = `⚠ ${chk.errors.join('；')}`;
+            }
+            refsBox.innerHTML = '';
+            const refs = extractFormulaFieldRefs(val);
+            if (refs.length > 0) {
+                const lbl = document.createElement('span');
+                lbl.style.cssText = 'font-size:11px;color:#646a73;margin-right:4px';
+                lbl.textContent = '引用字段：';
+                refsBox.append(lbl);
+                for (const r of refs) {
+                    const chip = document.createElement('span');
+                    chip.className = 'fbe-p5-chip';
+                    const fname = cleanText(fields[r.fieldId]?.name || r.fieldId);
+                    chip.textContent = `${fname} (${r.fieldId})`;
+                    refsBox.append(chip);
+                }
+            }
+        };
+
+        const renderHist = () => {
+            histBox.innerHTML = '';
+            const fid = select.value;
+            const list = fid ? (formulaHistoryMap[tk]?.[fid] || []) : [];
+            if (list.length === 0) return;
+            const h = document.createElement('div');
+            h.style.cssText = 'font-size:12px;font-weight:600;color:#4e5969';
+            h.textContent = `历史版本备份（${list.length}）`;
+            histBox.append(h);
+            for (const entry of list) {
+                const row = document.createElement('div');
+                row.className = 'fbe-p5-row';
+                const d = new Date(entry.savedAt || 0);
+                const ts = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                const txt = document.createElement('span');
+                txt.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:monospace;font-size:11px';
+                txt.textContent = `[${ts}] ${entry.formula}`;
+                const loadBtn = document.createElement('button');
+                loadBtn.type = 'button';
+                loadBtn.className = 'fbe-record-tool-btn';
+                loadBtn.textContent = '载入';
+                loadBtn.addEventListener('click', () => { textarea.value = entry.formula; updateAnalysis(); });
+                row.append(txt, loadBtn);
+                histBox.append(row);
+            }
+        };
+
+        const renderFavs = () => {
+            favBox.innerHTML = '';
+            if (formulaFavoritesList.length === 0) return;
+            const h = document.createElement('div');
+            h.style.cssText = 'font-size:12px;font-weight:600;color:#4e5969';
+            h.textContent = `常用公式收藏（${formulaFavoritesList.length}）`;
+            favBox.append(h);
+            for (const fav of formulaFavoritesList) {
+                const row = document.createElement('div');
+                row.className = 'fbe-p5-row';
+                const txt = document.createElement('span');
+                txt.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+                txt.textContent = `${fav.label}：${fav.formula}`;
+                const acts = document.createElement('span');
+                acts.style.cssText = 'display:inline-flex;gap:4px;flex-shrink:0';
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.className = 'fbe-record-tool-btn';
+                copyBtn.textContent = '复制';
+                copyBtn.addEventListener('click', () => copyTextToClipboard(fav.formula, '已复制收藏公式'));
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'fbe-record-tool-btn';
+                delBtn.textContent = '删';
+                delBtn.addEventListener('click', () => {
+                    formulaFavoritesList = formulaFavoritesList.filter(i => i.id !== fav.id);
+                    writeStorage(FORMULA_FAVORITES_KEY, formulaFavoritesList);
+                    renderFavs();
+                });
+                acts.append(copyBtn, delBtn);
+                row.append(txt, acts);
+                favBox.append(row);
+            }
+        };
+
+        const makeToolBtn = (label, fn) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'fbe-record-tool-btn';
+            b.textContent = label;
+            b.addEventListener('click', fn);
+            return b;
+        };
+
+        pickerRow.append(
+            select,
+            makeToolBtn('自动格式化', () => { textarea.value = formatBitableFormula(textarea.value); updateAnalysis(); }),
+            makeToolBtn('复制公式', () => copyTextToClipboard(textarea.value, '已复制公式')),
+            makeToolBtn('收藏常用', () => {
+                const formula = (textarea.value || '').trim();
+                if (!formula) return showFbeToast('公式为空');
+                const label = window.prompt('给常用公式起个名字', '常用公式');
+                if (!label) return;
+                formulaFavoritesList = [{ id: `ff_${Date.now().toString(36)}`, label: cleanText(label).slice(0, 40), formula }, ...formulaFavoritesList].slice(0, 30);
+                writeStorage(FORMULA_FAVORITES_KEY, formulaFavoritesList);
+                renderFavs();
+                showFbeToast('已收藏常用公式');
+            })
+        );
+
+        select.addEventListener('change', () => {
+            const ff = formulaFields.find(i => i.fieldId === select.value);
+            if (ff) {
+                textarea.value = ff.formula;
+                updateAnalysis();
+            }
+            renderHist();
+        });
+        textarea.addEventListener('input', updateAnalysis);
+
+        if (formulaFields[0]) {
+            select.value = formulaFields[0].fieldId;
+            textarea.value = formulaFields[0].formula;
+        }
+        updateAnalysis();
+        renderHist();
+        renderFavs();
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) overlay.remove();
+        });
+        body.append(pickerRow, textarea, statusBox, refsBox, histBox, favBox);
+        card.append(header, body);
+        overlay.append(card);
+        document.body.append(overlay);
+    }
+
+    function openFieldDependencyModal() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return showFbeToast('未读取到当前表信息');
+        const fields = snap.fields || {};
+        const views = Object.values(snap.ams?.activeTableViews || {});
+        const graph = buildFieldDependencyGraph(fields, views);
+        const fieldIds = Object.keys(fields);
+
+        closePhase5Modals();
+        ensureStyles();
+
+        const overlay = document.createElement('div');
+        overlay.id = DEP_OVERLAY_ID;
+        overlay.setAttribute('data-fbe-ui', '1');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+
+        const card = document.createElement('div');
+        card.className = 'fbe-p5-card';
+        const header = document.createElement('div');
+        header.className = 'fbe-p5-header';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:14px;font-weight:600';
+        title.textContent = `🕸 字段依赖关系分析（${fieldIds.length} 字段 · ${views.length} 视图）`;
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-record-tool-btn';
+        closeBtn.textContent = '关闭';
+        closeBtn.addEventListener('click', () => overlay.remove());
+        header.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'fbe-p5-body';
+        const disclaimer = document.createElement('div');
+        disclaimer.className = 'fbe-p5-note';
+        disclaimer.textContent = '已覆盖范围：当前表公式字段、查找引用、动态单/多选、本表各视图筛选/排序/分组。未覆盖范围：自动化、工作流、仪表盘、表单及外部 API 引用（删除字段前请务必人工确认）。';
+
+        const select = document.createElement('select');
+        select.style.cssText = 'padding:5px 8px;border:1px solid #dee0e3;border-radius:6px;font-size:12px;max-width:340px';
+        for (const fid of fieldIds) {
+            const fname = cleanText(fields[fid]?.name || fid);
+            const fwdCount = (graph.forward[fid] || []).length;
+            const revCount = (graph.reverse[fid] || []).length;
+            const opt = document.createElement('option');
+            opt.value = fid;
+            opt.textContent = `${fname}（依赖 ${fwdCount} / 被引用 ${revCount}）`;
+            select.append(opt);
+        }
+
+        const resultBox = document.createElement('div');
+        resultBox.style.cssText = 'display:grid;gap:10px';
+        const renderFieldDep = () => {
+            const fid = select.value;
+            const fname = cleanText(fields[fid]?.name || fid);
+            const fwd = graph.forward[fid] || [];
+            const rev = graph.reverse[fid] || [];
+            resultBox.innerHTML = '';
+
+            const buildSection = (heading, list, emptyText, formatter) => {
+                const sec = document.createElement('div');
+                sec.style.cssText = 'display:grid;gap:4px';
+                const h = document.createElement('div');
+                h.style.cssText = 'font-size:12px;font-weight:600;color:#1f2329';
+                h.textContent = `${heading}（${list.length}）`;
+                sec.append(h);
+                if (list.length === 0) {
+                    const e = document.createElement('div');
+                    e.style.cssText = 'font-size:11px;color:#8f959e;padding:4px 0';
+                    e.textContent = emptyText;
+                    sec.append(e);
+                } else {
+                    for (const item of list) {
+                        const r = document.createElement('div');
+                        r.className = 'fbe-p5-row';
+                        const left = document.createElement('span');
+                        left.textContent = formatter(item);
+                        const chip = document.createElement('span');
+                        chip.className = 'fbe-p5-chip';
+                        chip.textContent = item.via;
+                        r.append(left, chip);
+                        sec.append(r);
+                    }
+                }
+                resultBox.append(sec);
+            };
+
+            buildSection(`→ 「${fname}」依赖了谁`, fwd, '当前未检测到上游字段依赖', e => `${e.targetName} (${e.targetFieldId})`);
+            buildSection(`← 谁依赖了「${fname}」`, rev, '当前未检测到本表公式、查找引用或视图依赖', e => `${e.sourceName}`);
+        };
+        select.addEventListener('change', renderFieldDep);
+        const firstInteresting = fieldIds.find(fid => (graph.forward[fid]?.length || 0) + (graph.reverse[fid]?.length || 0) > 0);
+        if (firstInteresting) select.value = firstInteresting;
+        renderFieldDep();
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) overlay.remove();
+        });
+        body.append(disclaimer, select, resultBox);
+        card.append(header, body);
+        overlay.append(card);
+        document.body.append(overlay);
+    }
+
+    function openDataQualityModal() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return showFbeToast('未读取到当前表信息');
+        const tk = getActiveRecordTableKey();
+        const report = runDataQualityScan({
+            recordsMap: snap.activeTable?.records || {},
+            fieldsMeta: snap.fields || {},
+            primaryFieldId: snap.ams?.activeViewAllFields?.[0] || '',
+            filterSnapshots,
+            workStateSnapshots: workStateSnapshotsMap[tk] || [],
+        });
+
+        closePhase5Modals();
+        ensureStyles();
+
+        const overlay = document.createElement('div');
+        overlay.id = DQ_OVERLAY_ID;
+        overlay.setAttribute('data-fbe-ui', '1');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+
+        const card = document.createElement('div');
+        card.className = 'fbe-p5-card';
+        const header = document.createElement('div');
+        header.className = 'fbe-p5-header';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:14px;font-weight:600';
+        title.textContent = `🧹 数据质量检查报告（发现 ${report.issues.length} 项提示）`;
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-record-tool-btn';
+        closeBtn.textContent = '关闭';
+        closeBtn.addEventListener('click', () => overlay.remove());
+        header.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'fbe-p5-body';
+        const scope = document.createElement('div');
+        scope.className = 'fbe-p5-note';
+        scope.textContent = `检查范围：当前浏览器已加载的 ${report.scannedRecords} 条记录、${report.scannedFields} 个字段（非全表服务端数据；未滚动加载的记录不在本次检查范围内）。`;
+        body.append(scope);
+
+        const filterRow = document.createElement('div');
+        filterRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px';
+        const cats = [
+            { key: 'all', label: `全部 (${report.issues.length})` },
+            { key: 'duplicate', label: `重复 (${report.issues.filter(i => i.category === 'duplicate').length})` },
+            { key: 'empty', label: `空值 (${report.issues.filter(i => i.category === 'empty').length})` },
+            { key: 'space', label: `空格 (${report.issues.filter(i => i.category === 'space').length})` },
+            { key: 'format', label: `格式 (${report.issues.filter(i => i.category === 'format').length})` },
+            { key: 'formula', label: `公式 (${report.issues.filter(i => i.category === 'formula').length})` },
+            { key: 'snapshot', label: `失效快照 (${report.issues.filter(i => i.category === 'snapshot').length})` },
+        ];
+        let activeCat = 'all';
+        const listBox = document.createElement('div');
+        listBox.style.cssText = 'display:grid;gap:4px';
+        const btns = [];
+
+        const renderIssues = () => {
+            btns.forEach(b => b.classList.toggle('is-active', b.dataset.cat === activeCat));
+            const shown = activeCat === 'all' ? report.issues : report.issues.filter(i => i.category === activeCat);
+            listBox.innerHTML = '';
+            if (shown.length === 0) {
+                const ok = document.createElement('div');
+                ok.className = 'fbe-p5-ok';
+                ok.textContent = '✓ 当前分类下未检测到异常问题';
+                listBox.append(ok);
+                return;
+            }
+            for (const issue of shown.slice(0, 120)) {
+                const row = document.createElement('div');
+                row.className = 'fbe-p5-row';
+                const left = document.createElement('div');
+                left.style.cssText = 'min-width:0;flex:1';
+                const main = document.createElement('div');
+                main.textContent = `[${issue.label}] ${issue.recordTitle} · ${issue.detail}`;
+                left.append(main);
+                row.append(left);
+                if (issue.recordId) {
+                    const jumpBtn = document.createElement('button');
+                    jumpBtn.type = 'button';
+                    jumpBtn.className = 'fbe-record-tool-btn';
+                    jumpBtn.textContent = '跳转';
+                    jumpBtn.addEventListener('click', () => {
+                        overlay.remove();
+                        openRecordCardById(issue.recordId);
+                    });
+                    row.append(jumpBtn);
+                }
+                listBox.append(row);
+            }
+        };
+
+        for (const c of cats) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'fbe-record-tool-btn';
+            b.dataset.cat = c.key;
+            b.textContent = c.label;
+            b.addEventListener('click', () => { activeCat = c.key; renderIssues(); });
+            btns.push(b);
+            filterRow.append(b);
+        }
+        renderIssues();
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) overlay.remove();
+        });
+        body.append(filterRow, listBox);
+        card.append(header, body);
+        overlay.append(card);
+        document.body.append(overlay);
+    }
+
+    // =========================================================================
     // Feature 5: 迷你浮动入口 + 独立开关 + 一键检查更新
     // =========================================================================
 
@@ -9225,6 +10138,48 @@
                     card.append(head, listEl);
                     list.append(card);
                 }
+                if (item.key === 'formulaEnhancer') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'fbe-plugin-mini-btn';
+                    b.textContent = '🧮 打开公式工作台（格式化 / 校验 / 历史）';
+                    b.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openFormulaWorkbenchModal(); });
+                    const render = () => { card.hidden = settings.formulaEnhancer !== true; };
+                    formulaCardUIHandles = { render };
+                    render();
+                    card.append(b);
+                    list.append(card);
+                }
+                if (item.key === 'fieldDependencyAnalysis') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'fbe-plugin-mini-btn';
+                    b.textContent = '🕸 分析字段依赖关系';
+                    b.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openFieldDependencyModal(); });
+                    const render = () => { card.hidden = settings.fieldDependencyAnalysis !== true; };
+                    depCardUIHandles = { render };
+                    render();
+                    card.append(b);
+                    list.append(card);
+                }
+                if (item.key === 'dataQualityCheck') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'fbe-plugin-mini-btn';
+                    b.textContent = '🧹 发起数据质量检查';
+                    b.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openDataQualityModal(); });
+                    const render = () => { card.hidden = settings.dataQualityCheck !== true; };
+                    dqCardUIHandles = { render };
+                    render();
+                    card.append(b);
+                    list.append(card);
+                }
                 if (item.key === 'fieldAliases') {
                     const aliasCard = document.createElement('div');
                     aliasCard.className = 'fbe-alias-card';
@@ -9815,6 +10770,10 @@
         schemaExportUIHandles?.render?.();
         schemaDiffUIHandles?.render?.();
         if (!settings.schemaDiff) closeSchemaDiffModal();
+        formulaCardUIHandles?.render?.();
+        depCardUIHandles?.render?.();
+        dqCardUIHandles?.render?.();
+        if (!settings.formulaEnhancer && !settings.fieldDependencyAnalysis && !settings.dataQualityCheck) closePhase5Modals();
         renderNavFavoritesBlock();
         applyFieldAliasesInFieldPanel();
     }
@@ -9922,6 +10881,7 @@
                 hideTextHoverPreview();
                 closeRecordCompareModal();
                 closeSchemaDiffModal();
+                closePhase5Modals();
             }
         }, true);
 
@@ -10081,6 +11041,14 @@
                 if (!remote) return;
                 schemaSnapshotsMap = newVal && typeof newVal === 'object' ? newVal : {};
                 schemaDiffUIHandles?.render?.();
+            });
+            GM_addValueChangeListener(FORMULA_HISTORY_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                formulaHistoryMap = newVal && typeof newVal === 'object' ? newVal : {};
+            });
+            GM_addValueChangeListener(FORMULA_FAVORITES_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                formulaFavoritesList = Array.isArray(newVal) ? newVal : [];
             });
         }
     }
