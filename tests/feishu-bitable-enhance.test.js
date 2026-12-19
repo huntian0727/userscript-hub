@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.12.0 Phase 2 features and preserves hub update URLs', () => {
+test('metadata defines v0.13.0 Phase 3 features and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.12.0');
+    assert.equal(meta.version, '0.13.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -172,8 +172,17 @@ test('metadata defines v0.12.0 Phase 2 features and preserves hub update URLs', 
         'recordDetailEnhance',
         'recordMarks',
         'recordCompare',
+        'navFavorites',
+        'fieldAliases',
+        'workStateSnapshots',
     ]);
-    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'plugins', 'tools']);
+    assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'personal', 'plugins', 'tools']);
+    assert.equal(helpers.DEFAULT_SETTINGS.navFavorites, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.fieldAliases, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.workStateSnapshots, true);
+    assert.match(source, /fbe-nav-fav-block/);
+    assert.match(source, /fbe-alias-card/);
+    assert.match(source, /fbe-ws-card/);
     assert.equal(helpers.DEFAULT_SETTINGS.filterSummaryText, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recordDetailEnhance, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recordMarks, true);
@@ -614,6 +623,45 @@ test('Phase 2 helpers: readable filter summary, empty check keeping 0/false, mar
     assert.equal(diff.rows[1].isDiff, false);
     assert.equal(diff.rows[2].valueA, '未勾选');
     assert.equal(diff.rows[2].valueB, '已勾选');
+});
+
+test('Phase 3 helpers: nav favorites, field aliases, and work state snapshots', () => {
+    // #5 nav favorites & recents
+    let navFavs = {};
+    const r1 = helpers.toggleNavFavorite(navFavs, 'base1', { tableId: 'tbl1', tableName: '客户', viewId: 'vew1', viewName: '跟进' });
+    assert.equal(r1.added, true);
+    const r2 = helpers.toggleNavFavorite(r1.map, 'base1', { tableId: 'tbl2', tableName: '订单', viewId: 'vew2', viewName: '全部' });
+    assert.equal(r2.map.base1.length, 2);
+    const moved = helpers.moveNavFavorite(r2.map, 'base1', 'tbl2|vew2', -1);
+    assert.equal(moved.moved, true);
+    assert.equal(moved.map.base1[0].tableId, 'tbl2');
+    const aliased = helpers.updateNavFavoriteAlias(moved.map, 'base1', 'tbl2|vew2', '今日订单');
+    assert.equal(aliased.base1[0].alias, '今日订单');
+    const recents = helpers.recordNavRecent({}, 'base1', { tableId: 'tbl1', tableName: '客户', viewId: 'vew1', viewName: '跟进' }, 100);
+    assert.equal(recents.base1.length, 1);
+
+    // #21 field aliases
+    let aliases = {};
+    aliases = helpers.setFieldAliasEntry(aliases, 'b|t', 'fld1', '客户简称', '内部统一口径');
+    assert.equal(helpers.formatFieldWithAlias('客户全称', aliases['b|t'].fld1), '客户简称（客户全称）');
+    aliases = helpers.setFieldAliasEntry(aliases, 'b|t', 'fld1', '', '');
+    assert.deepEqual(aliases, {});
+
+    // #6 work state snapshots
+    const st = helpers.sanitizeWorkStateSnapshot({
+        filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'f1', operator: 'contains', value: ['x'], conditionId: 'c1' }] },
+        sortInfo: [{ fieldId: 'f2', desc: true }],
+        group: [{ fieldId: 'f3', desc: false }],
+        hiddenFieldIds: ['f4', 'f5', 'f4'],
+        rowHeightLevel: 2,
+        frozenColCount: 1,
+    });
+    assert.equal(st.filterInfo.conditions[0].conditionId, undefined);
+    assert.deepEqual(st.hiddenFieldIds, ['f4', 'f5']);
+    assert.deepEqual(helpers.summarizeWorkStateBadges(st), ['筛选 1', '排序 1', '分组 1', '隐藏 2']);
+    const normWs = helpers.normalizeWorkStateSnapshots({ 'b|t': [{ id: 'ws1', name: '复盘', state: st }] });
+    assert.equal(normWs['b|t'].length, 1);
+    assert.equal(normWs['b|t'][0].name, '复盘');
 });
 
 test('view guard only exists on Save click and has no non-save popup triggers', () => {

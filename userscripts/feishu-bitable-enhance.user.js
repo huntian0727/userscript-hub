@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.12.0
-// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选时可选择个人保存或全局保存）、字段配置「只看显示」过滤隐藏字段、插件收藏置顶到「最近使用」最上方、长文本悬停预览、人员常用置顶、筛选面板内个人筛选快照（相同条件自动覆盖，跨刷新缓存，小徽标收纳，筛选条件文字摘要）、多维表格快捷键速查与 Excel 功能对照助手、操作影响范围提示、字段类型选择助手、记录详情增强（隐藏空字段/常用字段置顶/搜索/记住宽度/上一条下一条）、记录个人标记（「我的标记」一键跳回）、两条记录对比，以及分页签的可拖动迷你开关面板与一键检查更新。
+// @version      0.13.0
+// @description  飞书多维表格增强脚本：人员字段默认不通知、公共视图防乱改（保存筛选可选个人或全局保存）、字段配置「只看显示」、插件收藏置顶到「最近使用」、长文本悬停预览、人员常用置顶、个人筛选快照与跨刷新缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强（隐藏空字段/置顶/搜索/宽度/翻条）、记录个人标记、两条记录对比、个人常用数据表与视图收藏、个人字段别名和备注、个人工作状态快照（筛选+排序+分组+字段显隐），以及分页签开关面板与一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.12.0';
+        : '0.13.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -39,6 +39,10 @@
     const RECORD_DRAWER_WIDTH_KEY = 'fbe_record_drawer_width_v1';
     const RECORD_PINNED_FIELDS_KEY = 'fbe_record_pinned_fields_v1';
     const RECORD_MARKS_KEY = 'fbe_record_marks_v1';
+    const NAV_FAVORITES_KEY = 'fbe_nav_favorites_v1';
+    const NAV_RECENTS_KEY = 'fbe_nav_recents_v1';
+    const FIELD_ALIASES_KEY = 'fbe_field_aliases_v1';
+    const WORK_STATE_SNAPSHOTS_KEY = 'fbe_work_state_snapshots_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const COMPARE_OVERLAY_ID = 'fbe-compare-overlay';
@@ -60,6 +64,9 @@
         recordDetailEnhance: true,
         recordMarks: true,
         recordCompare: true,
+        navFavorites: true,
+        fieldAliases: true,
+        workStateSnapshots: true,
     });
 
     const FEATURE_LIST = [
@@ -145,7 +152,7 @@
             key: 'recordMarks',
             label: '记录个人标记',
             hint: '本地给记录打 ⭐重要 / 🚩待处理 / ❓有疑问 / 📝备注，不改共享表',
-            category: 'tools',
+            category: 'personal',
         },
         {
             key: 'recordCompare',
@@ -153,13 +160,32 @@
             hint: '在记录详情中设为对比 A/B，并排查看两条记录的差异字段',
             category: 'tools',
         },
+        {
+            key: 'navFavorites',
+            label: '表/视图收藏',
+            hint: '在左侧导航顶部固定个人常用数据表与视图，支持别名和最近访问',
+            category: 'personal',
+        },
+        {
+            key: 'fieldAliases',
+            label: '字段别名与备注',
+            hint: '给易混字段设置仅自己可见的别名和悬浮备注，不改原字段名',
+            category: 'field',
+        },
+        {
+            key: 'workStateSnapshots',
+            label: '工作状态快照',
+            hint: '一键保存并切换「筛选 + 排序 + 分组 + 字段显隐」个人工作态',
+            category: 'personal',
+        },
     ];
 
     const FEATURE_CATEGORIES = [
-        { key: 'view', label: '视图防护' },
-        { key: 'field', label: '字段效率' },
-        { key: 'plugins', label: '插件收藏' },
-        { key: 'tools', label: '快捷工具' },
+        { key: 'view', label: '视图' },
+        { key: 'field', label: '字段' },
+        { key: 'personal', label: '个人' },
+        { key: 'plugins', label: '插件' },
+        { key: 'tools', label: '工具' },
     ];
 
     // =========================================================================
@@ -1771,6 +1797,230 @@
         return { rows, totalCount: rows.length, diffCount };
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 3 (#5, #21, #6): Nav favorites, field aliases, work state snapshots
+    // -------------------------------------------------------------------------
+
+    function normalizeNavFavorites(raw) {
+        const out = {};
+        if (!raw || typeof raw !== 'object') return out;
+        for (const [baseKey, list] of Object.entries(raw)) {
+            if (!baseKey || !Array.isArray(list)) continue;
+            const seen = new Set();
+            const cleaned = [];
+            for (const item of list) {
+                if (!item || typeof item !== 'object') continue;
+                const tableId = cleanText(item.tableId);
+                const viewId = cleanText(item.viewId);
+                if (!tableId) continue;
+                const id = `${tableId}|${viewId}`;
+                if (seen.has(id)) continue;
+                seen.add(id);
+                cleaned.push({
+                    id,
+                    tableId: tableId.slice(0, 64),
+                    tableName: cleanText(item.tableName || tableId).slice(0, 60),
+                    viewId: viewId.slice(0, 64),
+                    viewName: cleanText(item.viewName || '').slice(0, 60),
+                    alias: cleanText(item.alias || '').slice(0, 60),
+                });
+                if (cleaned.length >= 40) break;
+            }
+            if (cleaned.length > 0) out[baseKey] = cleaned;
+        }
+        return out;
+    }
+
+    function toggleNavFavorite(rawMap, baseKey, entry) {
+        const map = normalizeNavFavorites(rawMap);
+        const bk = cleanText(baseKey);
+        const tableId = cleanText(entry?.tableId);
+        const viewId = cleanText(entry?.viewId);
+        if (!bk || !tableId) return { map, added: false };
+        const id = `${tableId}|${viewId}`;
+        const list = map[bk] ? map[bk].slice() : [];
+        const idx = list.findIndex(item => item.id === id);
+        if (idx >= 0) {
+            list.splice(idx, 1);
+            if (list.length > 0) map[bk] = list;
+            else delete map[bk];
+            return { map, added: false };
+        }
+        list.push({
+            id,
+            tableId: tableId.slice(0, 64),
+            tableName: cleanText(entry?.tableName || tableId).slice(0, 60),
+            viewId: viewId.slice(0, 64),
+            viewName: cleanText(entry?.viewName || '').slice(0, 60),
+            alias: cleanText(entry?.alias || '').slice(0, 60),
+        });
+        map[bk] = list.slice(0, 40);
+        return { map, added: true };
+    }
+
+    function moveNavFavorite(rawMap, baseKey, id, delta) {
+        const map = normalizeNavFavorites(rawMap);
+        const list = map[baseKey] ? map[baseKey].slice() : [];
+        const idx = list.findIndex(item => item.id === id);
+        if (idx < 0 || !Number.isFinite(delta) || delta === 0) return { map, moved: false };
+        const nextIdx = Math.max(0, Math.min(list.length - 1, idx + (delta > 0 ? 1 : -1)));
+        if (nextIdx === idx) return { map, moved: false };
+        const [item] = list.splice(idx, 1);
+        list.splice(nextIdx, 0, item);
+        map[baseKey] = list;
+        return { map, moved: true };
+    }
+
+    function updateNavFavoriteAlias(rawMap, baseKey, id, alias) {
+        const map = normalizeNavFavorites(rawMap);
+        if (!map[baseKey]) return map;
+        map[baseKey] = map[baseKey].map(item =>
+            item.id === id ? { ...item, alias: cleanText(alias).slice(0, 60) } : item
+        );
+        return map;
+    }
+
+    function recordNavRecent(rawMap, baseKey, entry, now = Date.now(), limit = 6) {
+        const map = rawMap && typeof rawMap === 'object' ? { ...rawMap } : {};
+        const bk = cleanText(baseKey);
+        const tableId = cleanText(entry?.tableId);
+        const viewId = cleanText(entry?.viewId);
+        if (!bk || !tableId) return map;
+        const id = `${tableId}|${viewId}`;
+        const list = Array.isArray(map[bk]) ? map[bk].filter(item => item && item.id !== id) : [];
+        list.unshift({
+            id,
+            tableId: tableId.slice(0, 64),
+            tableName: cleanText(entry?.tableName || tableId).slice(0, 60),
+            viewId: viewId.slice(0, 64),
+            viewName: cleanText(entry?.viewName || '').slice(0, 60),
+            visitedAt: now,
+        });
+        map[bk] = list.slice(0, limit);
+        return map;
+    }
+
+    function normalizeFieldAliases(raw) {
+        const out = {};
+        if (!raw || typeof raw !== 'object') return out;
+        for (const [tableKey, fieldsMap] of Object.entries(raw)) {
+            if (!tableKey || !fieldsMap || typeof fieldsMap !== 'object') continue;
+            const cleaned = {};
+            for (const [fieldId, entry] of Object.entries(fieldsMap)) {
+                if (!fieldId || !entry || typeof entry !== 'object') continue;
+                const alias = cleanText(entry.alias || '').slice(0, 50);
+                const note = cleanText(entry.note || '').slice(0, 200);
+                if (!alias && !note) continue;
+                cleaned[fieldId] = { alias, note };
+            }
+            if (Object.keys(cleaned).length > 0) out[tableKey] = cleaned;
+        }
+        return out;
+    }
+
+    function setFieldAliasEntry(rawMap, tableKey, fieldId, alias, note) {
+        const map = normalizeFieldAliases(rawMap);
+        const tk = cleanText(tableKey);
+        const fid = cleanText(fieldId);
+        if (!tk || !fid) return map;
+        const cleanAlias = cleanText(alias || '').slice(0, 50);
+        const cleanNote = cleanText(note || '').slice(0, 200);
+        const nextTable = { ...(map[tk] || {}) };
+        if (!cleanAlias && !cleanNote) {
+            delete nextTable[fid];
+        } else {
+            nextTable[fid] = { alias: cleanAlias, note: cleanNote };
+        }
+        if (Object.keys(nextTable).length > 0) map[tk] = nextTable;
+        else delete map[tk];
+        return map;
+    }
+
+    function formatFieldWithAlias(originalName, aliasEntry) {
+        const orig = cleanText(originalName || '');
+        const alias = cleanText(aliasEntry?.alias || '');
+        if (!alias) return orig;
+        return `${alias}（${orig}）`;
+    }
+
+    function sanitizeWorkStateSnapshot(rawState) {
+        if (!rawState || typeof rawState !== 'object') {
+            return {
+                filterInfo: { conjunction: 'and', conditions: [] },
+                sortInfo: [],
+                autoSort: true,
+                group: [],
+                hiddenFieldIds: [],
+                rowHeightLevel: null,
+                frozenColCount: null,
+            };
+        }
+        const filterInfo = sanitizeFilterInfoSnapshot(rawState.filterInfo);
+        const sortInfo = Array.isArray(rawState.sortInfo)
+            ? rawState.sortInfo
+                .filter(s => s && typeof s === 'object' && s.fieldId)
+                .map(s => ({ fieldId: String(s.fieldId), desc: Boolean(s.desc) }))
+            : [];
+        const group = Array.isArray(rawState.group)
+            ? rawState.group
+                .filter(g => g && typeof g === 'object' && g.fieldId)
+                .map(g => {
+                    try { return JSON.parse(JSON.stringify(g)); } catch { return null; }
+                })
+                .filter(Boolean)
+            : [];
+        const hiddenFieldIds = Array.isArray(rawState.hiddenFieldIds)
+            ? Array.from(new Set(rawState.hiddenFieldIds.map(String).filter(Boolean)))
+            : [];
+        const rowHeightLevel = Number.isInteger(rawState.rowHeightLevel) ? rawState.rowHeightLevel : null;
+        const frozenColCount = Number.isInteger(rawState.frozenColCount) ? rawState.frozenColCount : null;
+        return {
+            filterInfo,
+            sortInfo,
+            autoSort: rawState.autoSort !== false,
+            group,
+            hiddenFieldIds,
+            rowHeightLevel,
+            frozenColCount,
+        };
+    }
+
+    function summarizeWorkStateBadges(state) {
+        const s = sanitizeWorkStateSnapshot(state);
+        const badges = [];
+        if (s.filterInfo.conditions.length > 0) badges.push(`筛选 ${s.filterInfo.conditions.length}`);
+        if (s.sortInfo.length > 0) badges.push(`排序 ${s.sortInfo.length}`);
+        if (s.group.length > 0) badges.push(`分组 ${s.group.length}`);
+        if (s.hiddenFieldIds.length > 0) badges.push(`隐藏 ${s.hiddenFieldIds.length}`);
+        return badges.length > 0 ? badges : ['默认无调整'];
+    }
+
+    function normalizeWorkStateSnapshots(raw) {
+        const out = {};
+        if (!raw || typeof raw !== 'object') return out;
+        for (const [tableKey, list] of Object.entries(raw)) {
+            if (!tableKey || !Array.isArray(list)) continue;
+            const seen = new Set();
+            const cleaned = [];
+            for (const item of list) {
+                if (!item || typeof item !== 'object') continue;
+                const state = sanitizeWorkStateSnapshot(item.state || item);
+                const id = cleanText(item.id || `ws_${cleaned.length + 1}`).slice(0, 64);
+                if (!id || seen.has(id)) continue;
+                seen.add(id);
+                cleaned.push({
+                    id,
+                    name: cleanText(item.name || summarizeWorkStateBadges(state).join(' / ')).slice(0, 60),
+                    state,
+                    createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : 0,
+                });
+                if (cleaned.length >= 30) break;
+            }
+            if (cleaned.length > 0) out[tableKey] = cleaned;
+        }
+        return out;
+    }
+
     // =========================================================================
     // Test hook export (for Node unit tests only, no effect in browser)
     // =========================================================================
@@ -1826,6 +2076,17 @@
             upsertRecordMark,
             removeRecordMark,
             diffRecordValues,
+            normalizeNavFavorites,
+            toggleNavFavorite,
+            moveNavFavorite,
+            updateNavFavoriteAlias,
+            recordNavRecent,
+            normalizeFieldAliases,
+            setFieldAliasEntry,
+            formatFieldWithAlias,
+            sanitizeWorkStateSnapshot,
+            summarizeWorkStateBadges,
+            normalizeWorkStateSnapshots,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -5139,6 +5400,221 @@
                 color: #8f959e;
             }
 
+            /* Left sidebar personal table/view favorites (#5) */
+            .fbe-nav-fav-block {
+                margin: 4px 8px 6px;
+                padding: 7px 8px;
+                border: 1px solid #e5e6eb;
+                border-radius: 8px;
+                background: #fafbfc;
+                font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                flex-shrink: 0;
+            }
+            .fbe-nav-fav-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 6px;
+                margin-bottom: 4px;
+            }
+            .fbe-nav-fav-title {
+                font-size: 11px;
+                font-weight: 600;
+                color: #4e5969;
+            }
+            .fbe-nav-fav-add {
+                padding: 1px 6px;
+                border: 1px solid #bacefd;
+                border-radius: 4px;
+                background: #f0f4ff;
+                color: #245bdb;
+                font: 500 10px/1.5 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .fbe-nav-fav-add:hover {
+                background: #e1eaff;
+            }
+            .fbe-nav-fav-list {
+                display: grid;
+                gap: 3px;
+                max-height: 150px;
+                overflow-y: auto;
+            }
+            .fbe-nav-fav-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 4px;
+                padding: 3px 5px;
+                border-radius: 5px;
+                background: #ffffff;
+                border: 1px solid transparent;
+                cursor: pointer;
+            }
+            .fbe-nav-fav-row:hover {
+                border-color: #dee0e3;
+                background: #f5f8ff;
+            }
+            .fbe-nav-fav-row.is-active {
+                border-color: #bacefd;
+                background: #eef4ff;
+            }
+            .fbe-nav-fav-label {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                font-size: 11px;
+                color: #1f2329;
+            }
+            .fbe-nav-fav-acts {
+                display: inline-flex;
+                gap: 2px;
+                opacity: 0;
+                flex-shrink: 0;
+            }
+            .fbe-nav-fav-row:hover .fbe-nav-fav-acts {
+                opacity: 1;
+            }
+            .fbe-nav-fav-act {
+                padding: 0 3px;
+                border: 0;
+                border-radius: 3px;
+                background: transparent;
+                color: #646a73;
+                font-size: 10px;
+                cursor: pointer;
+            }
+            .fbe-nav-fav-act:hover {
+                background: #e5e6eb;
+                color: #1f2329;
+            }
+            .fbe-nav-fav-sub {
+                margin: 5px 0 2px;
+                font-size: 10px;
+                color: #8f959e;
+            }
+
+            /* Field alias pill & tooltip (#21) */
+            .fbe-field-alias-tag {
+                display: inline-flex;
+                align-items: center;
+                margin-left: 4px;
+                padding: 0 4px;
+                border-radius: 3px;
+                background: #eef4ff;
+                color: #245bdb;
+                font-size: 10px;
+                font-weight: 500;
+                line-height: 15px;
+                white-space: nowrap;
+                vertical-align: middle;
+                flex-shrink: 0;
+            }
+
+            /* Phase 3 launcher cards (#6, #21) */
+            #${UI_ROOT_ID} .fbe-ws-card,
+            #${UI_ROOT_ID} .fbe-alias-card {
+                display: grid;
+                gap: 6px;
+                padding: 9px 10px;
+                border: 1px solid #dee0e3;
+                border-radius: 9px;
+                background: #fafbfc;
+            }
+            #${UI_ROOT_ID} .fbe-ws-card[hidden],
+            #${UI_ROOT_ID} .fbe-alias-card[hidden] {
+                display: none !important;
+            }
+            #${UI_ROOT_ID} .fbe-ws-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 6px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-title {
+                font-size: 12px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-ws-list {
+                display: grid;
+                gap: 4px;
+                max-height: 160px;
+                overflow-y: auto;
+            }
+            #${UI_ROOT_ID} .fbe-ws-item {
+                display: grid;
+                gap: 3px;
+                padding: 5px 6px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-ws-row-top {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 4px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-name {
+                font-size: 11px;
+                font-weight: 500;
+                color: #1f2329;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-ws-badges {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 3px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-badge {
+                padding: 0 4px;
+                border-radius: 3px;
+                background: #f2f3f5;
+                color: #4e5969;
+                font-size: 10px;
+                line-height: 15px;
+            }
+            #${UI_ROOT_ID} .fbe-alias-input {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 4px 7px;
+                border: 1px solid #dee0e3;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #1f2329;
+                font: 11px/1.4 inherit;
+                outline: none;
+            }
+            #${UI_ROOT_ID} .fbe-alias-input:focus {
+                border-color: #3370ff;
+            }
+            #${UI_ROOT_ID} .fbe-alias-row {
+                display: grid;
+                gap: 3px;
+                padding: 5px 6px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-alias-pair {
+                display: flex;
+                gap: 4px;
+            }
+            #${UI_ROOT_ID} .fbe-tabs {
+                gap: 2px;
+                padding: 2px;
+            }
+            #${UI_ROOT_ID} .fbe-tab {
+                padding: 5px 4px;
+                font-size: 12px;
+            }
+
             /* Compact personal-filter chip replacing the native long notice bar */
             .fbe-personal-filter-chip-wrap {
                 position: relative;
@@ -6183,6 +6659,9 @@
                 mountFieldConfigFilterBar(panel);
             }
         }
+        if (settings.fieldAliases && panels.length > 0) {
+            applyFieldAliasesInFieldPanel();
+        }
     }
 
     // =========================================================================
@@ -6709,7 +7188,9 @@
                 if (row.isDiff) tr.className = 'is-diff';
                 const tdF = document.createElement('td');
                 tdF.className = 'fbe-compare-field';
-                tdF.textContent = row.fieldName;
+                const aliasEntry = settings.fieldAliases ? fieldAliasesMap[getActiveRecordTableKey()]?.[row.fieldId] : null;
+                tdF.textContent = aliasEntry?.alias ? formatFieldWithAlias(row.fieldName, aliasEntry) : row.fieldName;
+                if (aliasEntry?.note) tdF.title = aliasEntry.note;
                 const tdA = document.createElement('td');
                 tdA.textContent = row.valueA || '（空）';
                 const tdB = document.createElement('td');
@@ -6774,6 +7255,26 @@
             const fieldId = editor?.getAttribute('data-field-id') || '';
             const labelEl = editor?.querySelector('.bitable-card-field-name');
             const fieldName = cleanText(fields[fieldId]?.name || labelEl?.textContent || '').replace(/📌/g, '').trim();
+
+            // #21 Personal field alias badge inside record drawer
+            if (settings.fieldAliases && labelEl && fieldId) {
+                const aliasEntry = fieldAliasesMap[tableKey]?.[fieldId];
+                let aliasTag = labelEl.querySelector(':scope > .fbe-field-alias-tag');
+                if (aliasEntry) {
+                    if (!aliasTag) {
+                        aliasTag = document.createElement('span');
+                        aliasTag.className = 'fbe-field-alias-tag';
+                        aliasTag.setAttribute('data-fbe-ui', '1');
+                        labelEl.append(aliasTag);
+                    }
+                    aliasTag.textContent = aliasEntry.alias || '注';
+                    aliasTag.title = aliasEntry.note ? `${aliasEntry.alias ? `${aliasEntry.alias}：` : ''}${aliasEntry.note}` : aliasEntry.alias;
+                } else if (aliasTag) {
+                    aliasTag.remove();
+                }
+            } else {
+                labelEl?.querySelector(':scope > .fbe-field-alias-tag')?.remove();
+            }
 
             // Per-field pin button (only when recordDetailEnhance is ON)
             if (settings.recordDetailEnhance && labelEl && fieldId) {
@@ -7154,6 +7655,312 @@
             recordDrawerScanScheduled = false;
             scanRecordDetailDrawer();
         });
+    }
+
+    // =========================================================================
+    // Feature: 表/视图收藏 (#5)、个人字段别名和备注 (#21)、个人工作状态快照 (#6)
+    // =========================================================================
+
+    let navFavoritesMap = normalizeNavFavorites(readStorage(NAV_FAVORITES_KEY, {}));
+    let navRecentsMap = (() => {
+        const raw = readStorage(NAV_RECENTS_KEY, {});
+        return raw && typeof raw === 'object' ? raw : {};
+    })();
+    let fieldAliasesMap = normalizeFieldAliases(readStorage(FIELD_ALIASES_KEY, {}));
+    let workStateSnapshotsMap = normalizeWorkStateSnapshots(readStorage(WORK_STATE_SNAPSHOTS_KEY, {}));
+    let wsIncludeLayout = false;
+    let aliasUIHandles = null;
+    let workStateUIHandles = null;
+    let lastRecordedNavKey = '';
+
+    function getCurrentNavMeta() {
+        const snap = getInternalBitableSnapshot();
+        const baseKey = deriveBitableBaseKey(location.href);
+        const tableId = snap?.ams?.activeTableId || snap?.activeTable?.id || '';
+        const viewId = snap?.ams?.activeViewId || snap?.activeView?.id || '';
+        const tableName = cleanText(snap?.activeTable?.name || snap?.activeTable?._name || tableId);
+        const viewName = cleanText(snap?.activeView?.name || snap?.activeView?._name || viewId);
+        return { baseKey, tableId, tableName, viewId, viewName };
+    }
+
+    function saveNavFavoritesMap(nextMap) {
+        navFavoritesMap = normalizeNavFavorites(nextMap);
+        writeStorage(NAV_FAVORITES_KEY, navFavoritesMap);
+        renderNavFavoritesBlock();
+    }
+
+    function saveFieldAliasesMap(nextMap) {
+        fieldAliasesMap = normalizeFieldAliases(nextMap);
+        writeStorage(FIELD_ALIASES_KEY, fieldAliasesMap);
+        aliasUIHandles?.render?.();
+        applyFieldAliasesInFieldPanel();
+        scheduleRecordDrawerScan();
+    }
+
+    function saveWorkStateSnapshotsMap(nextMap) {
+        workStateSnapshotsMap = normalizeWorkStateSnapshots(nextMap);
+        writeStorage(WORK_STATE_SNAPSHOTS_KEY, workStateSnapshotsMap);
+        workStateUIHandles?.render?.();
+    }
+
+    function recordCurrentNavVisit() {
+        if (!settings.navFavorites) return;
+        const meta = getCurrentNavMeta();
+        if (!meta.baseKey || !meta.tableId) return;
+        const key = `${meta.baseKey}|${meta.tableId}|${meta.viewId}`;
+        if (key === lastRecordedNavKey) return;
+        lastRecordedNavKey = key;
+        navRecentsMap = recordNavRecent(navRecentsMap, meta.baseKey, meta, Date.now(), 6);
+        writeStorage(NAV_RECENTS_KEY, navRecentsMap);
+        renderNavFavoritesBlock();
+    }
+
+    function jumpToNavEntry(entry) {
+        if (!entry?.tableId) return;
+        const tableEl = document.querySelector(`.bitable-new-table-tab-wrap[data-table-id="${entry.tableId}"]`);
+        const curMeta = getCurrentNavMeta();
+        const clickViewTab = () => {
+            if (!entry.viewId || !entry.viewName) return;
+            const tabItems = Array.from(document.querySelectorAll('.bitable-view-tab-bar .bitable-view-menu-item, .bitable-view-tab-bar [role="tab"]'));
+            const hit = tabItems.find(el => cleanText(el.textContent || '') === entry.viewName);
+            if (hit) hit.click();
+        };
+        if (curMeta.tableId !== entry.tableId) {
+            if (tableEl) {
+                const clickable = tableEl.querySelector('.bitable-new-table-item, [class*="wrapper"]') || tableEl;
+                clickable.click();
+                setTimeout(clickViewTab, 650);
+                return;
+            }
+            try {
+                const url = new URL(location.href);
+                url.searchParams.set('table', entry.tableId);
+                if (entry.viewId) url.searchParams.set('view', entry.viewId);
+                location.href = url.toString();
+            } catch { /* ignore */ }
+            return;
+        }
+        clickViewTab();
+    }
+
+    function renderNavFavoritesBlock() {
+        if (!settings.navFavorites) {
+            document.querySelectorAll('.fbe-nav-fav-block').forEach(el => el.remove());
+            return;
+        }
+        const host = document.querySelector('.bitable-new-table-tab');
+        const content = host?.querySelector(':scope > .bitable-new-table-tab-content');
+        if (!host || !content) return;
+
+        let block = host.querySelector(':scope > .fbe-nav-fav-block');
+        if (!block) {
+            block = document.createElement('div');
+            block.className = 'fbe-nav-fav-block';
+            block.setAttribute('data-fbe-ui', '1');
+            host.insertBefore(block, content);
+        }
+
+        const meta = getCurrentNavMeta();
+        const curId = `${meta.tableId}|${meta.viewId}`;
+        const favs = navFavoritesMap[meta.baseKey] || [];
+        const recents = (navRecentsMap[meta.baseKey] || []).filter(r => !favs.some(f => f.id === r.id)).slice(0, 4);
+        const isCurrentFav = favs.some(f => f.id === curId);
+
+        const sig = JSON.stringify([meta.baseKey, curId, favs, recents]);
+        if (block.dataset.sig === sig) return;
+        block.dataset.sig = sig;
+        block.innerHTML = '';
+
+        const head = document.createElement('div');
+        head.className = 'fbe-nav-fav-head';
+        const title = document.createElement('span');
+        title.className = 'fbe-nav-fav-title';
+        title.textContent = `⭐ 我的收藏 (${favs.length})`;
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'fbe-nav-fav-add';
+        addBtn.textContent = isCurrentFav ? '★ 已收藏' : '＋ 收藏当前';
+        addBtn.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const cur = getCurrentNavMeta();
+            if (!cur.baseKey || !cur.tableId) {
+                showFbeToast('未检测到当前数据表信息');
+                return;
+            }
+            const res = toggleNavFavorite(navFavoritesMap, cur.baseKey, cur);
+            saveNavFavoritesMap(res.map);
+            showFbeToast(res.added ? `已收藏「${cur.tableName}${cur.viewName ? ` / ${cur.viewName}` : ''}」` : '已取消收藏当前视图');
+        });
+        head.append(title, addBtn);
+        block.append(head);
+
+        const listEl = document.createElement('div');
+        listEl.className = 'fbe-nav-fav-list';
+
+        if (favs.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'fbe-nav-fav-sub';
+            empty.textContent = '点上方收藏常用表/视图（仅本地）';
+            listEl.append(empty);
+        } else {
+            favs.forEach((fav, idx) => {
+                const row = document.createElement('div');
+                row.className = `fbe-nav-fav-row${fav.id === curId ? ' is-active' : ''}`;
+                const displayText = fav.alias || `${fav.tableName}${fav.viewName ? ` / ${fav.viewName}` : ''}`;
+                const labelEl = document.createElement('span');
+                labelEl.className = 'fbe-nav-fav-label';
+                labelEl.textContent = displayText;
+                labelEl.title = fav.alias ? `${fav.alias}（${fav.tableName} / ${fav.viewName}）` : displayText;
+
+                const acts = document.createElement('span');
+                acts.className = 'fbe-nav-fav-acts';
+                const makeAct = (txt, tip, fn) => {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'fbe-nav-fav-act';
+                    b.textContent = txt;
+                    b.title = tip;
+                    b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
+                    return b;
+                };
+                if (idx > 0) acts.append(makeAct('↑', '上移', () => saveNavFavoritesMap(moveNavFavorite(navFavoritesMap, meta.baseKey, fav.id, -1).map)));
+                if (idx < favs.length - 1) acts.append(makeAct('↓', '下移', () => saveNavFavoritesMap(moveNavFavorite(navFavoritesMap, meta.baseKey, fav.id, 1).map)));
+                acts.append(makeAct('✎', '设置个人别名', () => {
+                    const input = window.prompt('设置个人显示别名（留空恢复原名）', fav.alias || '');
+                    if (input === null) return;
+                    saveNavFavoritesMap(updateNavFavoriteAlias(navFavoritesMap, meta.baseKey, fav.id, input));
+                }));
+                acts.append(makeAct('×', '取消收藏', () => saveNavFavoritesMap(toggleNavFavorite(navFavoritesMap, meta.baseKey, fav).map)));
+
+                row.addEventListener('click', () => jumpToNavEntry(fav));
+                row.append(labelEl, acts);
+                listEl.append(row);
+            });
+        }
+
+        if (recents.length > 0) {
+            const sub = document.createElement('div');
+            sub.className = 'fbe-nav-fav-sub';
+            sub.textContent = '🕘 最近访问';
+            listEl.append(sub);
+            for (const rec of recents) {
+                const row = document.createElement('div');
+                row.className = `fbe-nav-fav-row${rec.id === curId ? ' is-active' : ''}`;
+                const labelEl = document.createElement('span');
+                labelEl.className = 'fbe-nav-fav-label';
+                labelEl.textContent = `${rec.tableName}${rec.viewName ? ` / ${rec.viewName}` : ''}`;
+                row.addEventListener('click', () => jumpToNavEntry(rec));
+                row.append(labelEl);
+                listEl.append(row);
+            }
+        }
+
+        block.append(listEl);
+    }
+
+    function applyFieldAliasesInFieldPanel() {
+        document.querySelectorAll('.bitable-field-panel-list-field-item .fbe-field-alias-tag').forEach(el => el.remove());
+        if (!settings.fieldAliases) return;
+        const tk = getActiveRecordTableKey();
+        const tableAliases = fieldAliasesMap[tk];
+        if (!tableAliases) return;
+        for (const row of document.querySelectorAll('.bitable-field-panel-list-field-item[data-field-id]')) {
+            const fid = row.getAttribute('data-field-id') || '';
+            const entry = tableAliases[fid];
+            if (!entry) continue;
+            const host = row.querySelector('.bitable-field-name, .item-name')
+                || Array.from(row.querySelectorAll('[class*="name"], [class*="title"], span')).find(
+                    el => !el.closest('.base-common-drag-drop-indicator') && cleanText(el.textContent || '')
+                );
+            if (!host) continue;
+            const tag = document.createElement('span');
+            tag.className = 'fbe-field-alias-tag';
+            tag.setAttribute('data-fbe-ui', '1');
+            tag.textContent = entry.alias || '注';
+            tag.title = entry.note ? `${entry.alias ? `${entry.alias}：` : ''}${entry.note}` : entry.alias;
+            host.insertAdjacentElement('afterend', tag);
+        }
+    }
+
+    function captureCurrentWorkStateSnapshot() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return { ok: false, message: '未读取到当前视图状态，请确认多维表已加载完成' };
+        const prop = snap.activeView.property || {};
+        const allFields = Array.isArray(snap.ams?.activeViewAllFields) ? snap.ams.activeViewAllFields : Object.keys(snap.fields || {});
+        const visibleSet = new Set(Array.isArray(snap.ams?.activeViewVisibleFields) ? snap.ams.activeViewVisibleFields : allFields);
+        const hiddenFieldIds = allFields.filter(id => !visibleSet.has(id));
+        const state = sanitizeWorkStateSnapshot({
+            filterInfo: prop.filterInfo,
+            sortInfo: prop.sortInfo,
+            autoSort: prop.autoSort,
+            group: prop.group,
+            hiddenFieldIds,
+            rowHeightLevel: prop.rowHeightLevel,
+            frozenColCount: prop.frozenColCount,
+        });
+        const tk = getActiveRecordTableKey();
+        const curList = workStateSnapshotsMap[tk] || [];
+        const badges = summarizeWorkStateBadges(state);
+        const defaultName = `${cleanText(snap.activeView?.name || '视图')} · ${badges.join('/')}`.slice(0, 50);
+        const entry = {
+            id: `ws_${Date.now().toString(36)}`,
+            name: defaultName,
+            state,
+            createdAt: Date.now(),
+        };
+        saveWorkStateSnapshotsMap({
+            ...workStateSnapshotsMap,
+            [tk]: [entry, ...curList].slice(0, 30),
+        });
+        return { ok: true, entry, message: `已保存工作状态快照「${defaultName}」` };
+    }
+
+    function applyWorkStateSnapshot(entry, includeLayout = false) {
+        const snap = getInternalBitableSnapshot();
+        const cm = snap?.commandManager;
+        const tableId = snap?.ams?.activeTableId || snap?.activeTable?.id;
+        const viewId = snap?.ams?.activeViewId || snap?.activeView?.id;
+        if (!cm || !tableId || !viewId) {
+            return { ok: false, message: '未能访问当前视图控制器' };
+        }
+        const st = sanitizeWorkStateSnapshot(entry?.state);
+        const applied = [];
+        try {
+            cm.execute({ cmd: 'SetFilterInfo', tableId, viewId, filterInfo: st.filterInfo });
+            applied.push('筛选');
+        } catch { /* ignore */ }
+        try {
+            cm.execute({ cmd: 'SortRecordV2', tableId, viewId, sortInfo: st.sortInfo, autoSort: st.autoSort });
+            applied.push('排序');
+        } catch { /* ignore */ }
+        try {
+            cm.execute({ cmd: 'SetGroup', tableId, viewId, group: st.group });
+            applied.push('分组');
+        } catch { /* ignore */ }
+        try {
+            const curCols = snap.activeView.property?.colInfos;
+            if (curCols && typeof curCols === 'object') {
+                const nextCols = JSON.parse(JSON.stringify(curCols));
+                const hiddenSet = new Set(st.hiddenFieldIds);
+                const allFields = Array.isArray(snap.ams?.activeViewAllFields) ? snap.ams.activeViewAllFields : Object.keys(snap.fields || {});
+                for (const fid of allFields) {
+                    if (!nextCols[fid] || typeof nextCols[fid] !== 'object') nextCols[fid] = {};
+                    nextCols[fid].hidden = hiddenSet.has(fid);
+                }
+                cm.execute({ cmd: 'SetViewProperty', tableId, viewId, data: { colInfos: nextCols } });
+                applied.push('字段显隐');
+            }
+        } catch { /* ignore */ }
+        if (includeLayout) {
+            if (Number.isInteger(st.rowHeightLevel)) {
+                try { cm.execute({ cmd: 'SetGridRowHeight', tableId, viewId, rowHeightLevel: st.rowHeightLevel }); applied.push('行高'); } catch { /* ignore */ }
+            }
+            if (Number.isInteger(st.frozenColCount)) {
+                try { cm.execute({ cmd: 'SetGridFrozenColumn', tableId, viewId, col: st.frozenColCount }); applied.push('冻结列'); } catch { /* ignore */ }
+            }
+        }
+        return { ok: true, message: `已套用「${entry.name}」（${applied.join(' / ')}）` };
     }
 
     // =========================================================================
@@ -7753,6 +8560,179 @@
                     pluginCard = createPluginFavoritesCard();
                     list.append(pluginCard);
                 }
+                if (item.key === 'fieldAliases') {
+                    const aliasCard = document.createElement('div');
+                    aliasCard.className = 'fbe-alias-card';
+                    const aTitle = document.createElement('div');
+                    aTitle.className = 'fbe-ws-title';
+                    aTitle.textContent = '🏷 个人字段别名与备注';
+                    const aSearch = document.createElement('input');
+                    aSearch.type = 'search';
+                    aSearch.className = 'fbe-alias-input';
+                    aSearch.placeholder = '搜索当前表字段…';
+                    const aList = document.createElement('div');
+                    aList.className = 'fbe-ws-list';
+                    const renderAliasCard = () => {
+                        aliasCard.hidden = settings.fieldAliases !== true;
+                        const snap = getInternalBitableSnapshot();
+                        const tk = getActiveRecordTableKey();
+                        const fields = snap?.fields || {};
+                        const q = cleanText(aSearch.value || '').toLowerCase();
+                        const entries = Object.entries(fields)
+                            .map(([id, f]) => ({ id, name: cleanText(f?.name || id), meta: fieldAliasesMap[tk]?.[id] || { alias: '', note: '' } }))
+                            .filter(e => !q || e.name.toLowerCase().includes(q) || e.meta.alias.toLowerCase().includes(q));
+                        aList.innerHTML = '';
+                        if (entries.length === 0) {
+                            const empty = document.createElement('div');
+                            empty.className = 'fbe-marks-note';
+                            empty.textContent = '未检测到匹配字段';
+                            aList.append(empty);
+                            return;
+                        }
+                        for (const entry of entries.slice(0, 25)) {
+                            const row = document.createElement('div');
+                            row.className = 'fbe-alias-row';
+                            const nameEl = document.createElement('div');
+                            nameEl.className = 'fbe-ws-name';
+                            nameEl.textContent = entry.meta.alias ? `${entry.name} → ${entry.meta.alias}` : entry.name;
+                            const pair = document.createElement('div');
+                            pair.className = 'fbe-alias-pair';
+                            const aliasInp = document.createElement('input');
+                            aliasInp.type = 'text';
+                            aliasInp.className = 'fbe-alias-input';
+                            aliasInp.placeholder = '别名';
+                            aliasInp.value = entry.meta.alias;
+                            const noteInp = document.createElement('input');
+                            noteInp.type = 'text';
+                            noteInp.className = 'fbe-alias-input';
+                            noteInp.placeholder = '备注';
+                            noteInp.value = entry.meta.note;
+                            const saveBtn = document.createElement('button');
+                            saveBtn.type = 'button';
+                            saveBtn.className = 'fbe-plugin-mini-btn';
+                            saveBtn.textContent = '存';
+                            saveBtn.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                saveFieldAliasesMap(setFieldAliasEntry(fieldAliasesMap, tk, entry.id, aliasInp.value, noteInp.value));
+                                showFbeToast(`已更新字段「${entry.name}」的个人别名/备注`);
+                            });
+                            pair.append(aliasInp, noteInp, saveBtn);
+                            row.append(nameEl, pair);
+                            aList.append(row);
+                        }
+                    };
+                    aSearch.addEventListener('input', renderAliasCard);
+                    aliasUIHandles = { render: renderAliasCard };
+                    renderAliasCard();
+                    aliasCard.append(aTitle, aSearch, aList);
+                    list.append(aliasCard);
+                }
+                if (item.key === 'workStateSnapshots') {
+                    const wsCard = document.createElement('div');
+                    wsCard.className = 'fbe-ws-card';
+                    const wsHead = document.createElement('div');
+                    wsHead.className = 'fbe-ws-head';
+                    const wsTitle = document.createElement('span');
+                    wsTitle.className = 'fbe-ws-title';
+                    wsTitle.textContent = '🎛 个人工作状态快照';
+                    const wsSaveBtn = document.createElement('button');
+                    wsSaveBtn.type = 'button';
+                    wsSaveBtn.className = 'fbe-plugin-mini-btn';
+                    wsSaveBtn.textContent = '＋ 保存当前';
+                    wsSaveBtn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const res = captureCurrentWorkStateSnapshot();
+                        showFbeToast(res.message);
+                    });
+                    wsHead.append(wsTitle, wsSaveBtn);
+
+                    const layoutOpt = document.createElement('label');
+                    layoutOpt.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#646a73;cursor:pointer';
+                    const layoutChk = document.createElement('input');
+                    layoutChk.type = 'checkbox';
+                    layoutChk.checked = wsIncludeLayout;
+                    layoutChk.addEventListener('change', () => { wsIncludeLayout = layoutChk.checked; });
+                    layoutOpt.append(layoutChk, document.createTextNode('套用时同时恢复行高/冻结列'));
+
+                    const wsList = document.createElement('div');
+                    wsList.className = 'fbe-ws-list';
+                    const renderWorkStateCard = () => {
+                        wsCard.hidden = settings.workStateSnapshots !== true;
+                        const tk = getActiveRecordTableKey();
+                        const items = workStateSnapshotsMap[tk] || [];
+                        wsTitle.textContent = `🎛 工作状态快照 (${items.length})`;
+                        wsList.innerHTML = '';
+                        if (items.length === 0) {
+                            const empty = document.createElement('div');
+                            empty.className = 'fbe-marks-note';
+                            empty.textContent = '保存当前的筛选 + 排序 + 分组 + 字段显隐组合，随时一键切换';
+                            wsList.append(empty);
+                            return;
+                        }
+                        for (const entry of items) {
+                            const row = document.createElement('div');
+                            row.className = 'fbe-ws-item';
+                            const top = document.createElement('div');
+                            top.className = 'fbe-ws-row-top';
+                            const nameEl = document.createElement('span');
+                            nameEl.className = 'fbe-ws-name';
+                            nameEl.textContent = entry.name;
+                            nameEl.title = entry.name;
+                            const acts = document.createElement('span');
+                            acts.className = 'fbe-plugin-item-actions';
+                            const applyBtn = document.createElement('button');
+                            applyBtn.type = 'button';
+                            applyBtn.className = 'fbe-plugin-mini-btn';
+                            applyBtn.textContent = '套用';
+                            applyBtn.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                const res = applyWorkStateSnapshot(entry, wsIncludeLayout);
+                                showFbeToast(res.message);
+                            });
+                            const renameBtn = document.createElement('button');
+                            renameBtn.type = 'button';
+                            renameBtn.className = 'fbe-plugin-mini-btn';
+                            renameBtn.textContent = '名';
+                            renameBtn.title = '重命名';
+                            renameBtn.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                const nextName = window.prompt('重命名工作状态快照', entry.name);
+                                if (!nextName) return;
+                                const listNext = (workStateSnapshotsMap[tk] || []).map(i => i.id === entry.id ? { ...i, name: cleanText(nextName).slice(0, 60) } : i);
+                                saveWorkStateSnapshotsMap({ ...workStateSnapshotsMap, [tk]: listNext });
+                            });
+                            const delBtn = document.createElement('button');
+                            delBtn.type = 'button';
+                            delBtn.className = 'fbe-plugin-mini-btn is-remove';
+                            delBtn.textContent = '删';
+                            delBtn.addEventListener('click', (ev) => {
+                                ev.stopPropagation();
+                                const listNext = (workStateSnapshotsMap[tk] || []).filter(i => i.id !== entry.id);
+                                const nextMap = { ...workStateSnapshotsMap };
+                                if (listNext.length > 0) nextMap[tk] = listNext;
+                                else delete nextMap[tk];
+                                saveWorkStateSnapshotsMap(nextMap);
+                            });
+                            acts.append(applyBtn, renameBtn, delBtn);
+                            top.append(nameEl, acts);
+
+                            const badgesWrap = document.createElement('div');
+                            badgesWrap.className = 'fbe-ws-badges';
+                            for (const b of summarizeWorkStateBadges(entry.state)) {
+                                const bEl = document.createElement('span');
+                                bEl.className = 'fbe-ws-badge';
+                                bEl.textContent = b;
+                                badgesWrap.append(bEl);
+                            }
+                            row.append(top, badgesWrap);
+                            wsList.append(row);
+                        }
+                    };
+                    workStateUIHandles = { render: renderWorkStateCard };
+                    renderWorkStateCard();
+                    wsCard.append(wsHead, layoutOpt, wsList);
+                    list.append(wsCard);
+                }
                 if (item.key === 'recordMarks') {
                     const marksCard = document.createElement('div');
                     marksCard.className = 'fbe-marks-card';
@@ -7981,6 +8961,9 @@
             launcher.setAttribute('aria-expanded', String(open));
             if (open) {
                 shortcutHandles?.close?.();
+                recordMarksUIHandles?.render?.();
+                aliasUIHandles?.render?.();
+                workStateUIHandles?.render?.();
                 placeMenu();
             }
         }
@@ -8158,6 +9141,10 @@
             closeRecordCompareModal();
         }
         recordMarksUIHandles?.render?.();
+        aliasUIHandles?.render?.();
+        workStateUIHandles?.render?.();
+        renderNavFavoritesBlock();
+        applyFieldAliasesInFieldPanel();
     }
 
     let fieldScanScheduled = false;
@@ -8243,6 +9230,9 @@
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
         scanRecordDetailDrawer();
+        renderNavFavoritesBlock();
+        applyFieldAliasesInFieldPanel();
+        setTimeout(() => { recordCurrentNavVisit(); renderNavFavoritesBlock(); aliasUIHandles?.render?.(); workStateUIHandles?.render?.(); }, 900);
         setTimeout(runFilterCacheTick, 800);
 
         document.addEventListener('mousemove', (event) => {
@@ -8339,6 +9329,9 @@
         setInterval(() => {
             checkViewChanged();
             runFilterCacheTick();
+            recordCurrentNavVisit();
+            if (settings.navFavorites && !document.querySelector('.fbe-nav-fav-block')) renderNavFavoritesBlock();
+            if (settings.fieldAliases && document.querySelector('.bitable-field-panel-v2-container')) applyFieldAliasesInFieldPanel();
             if (document.querySelector('.bitable-drawer-card')) {
                 scheduleRecordDrawerScan();
             }
@@ -8393,6 +9386,23 @@
                 if (!remote) return;
                 recordDrawerWidth = Number(newVal) || 0;
                 scheduleRecordDrawerScan();
+            });
+            GM_addValueChangeListener(NAV_FAVORITES_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                navFavoritesMap = normalizeNavFavorites(newVal);
+                renderNavFavoritesBlock();
+            });
+            GM_addValueChangeListener(FIELD_ALIASES_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                fieldAliasesMap = normalizeFieldAliases(newVal);
+                aliasUIHandles?.render?.();
+                applyFieldAliasesInFieldPanel();
+                scheduleRecordDrawerScan();
+            });
+            GM_addValueChangeListener(WORK_STATE_SNAPSHOTS_KEY, (_key, _oldVal, newVal, remote) => {
+                if (!remote) return;
+                workStateSnapshotsMap = normalizeWorkStateSnapshots(newVal);
+                workStateUIHandles?.render?.();
             });
         }
     }
