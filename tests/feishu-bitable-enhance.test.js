@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.19.1 release and preserves hub update URLs', () => {
+test('metadata defines v0.19.2 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.19.1');
+    assert.equal(meta.version, '0.19.2');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -696,6 +696,15 @@ test('v0.18.0 header copy (Bitable + Excel) and schemaDiff auto-10 / manual long
     assert.ok(!noteCss.includes('text-overflow: ellipsis'));
     assert.match(source, /场景 1 · 复制到另一张多维表/);
     assert.match(source, /场景 2 · 复制到 Excel \/ WPS/);
+    // Regression: schemaDiff snapshot card stays compact without wrapping buttons or truncating field count
+    assert.match(source, /titleEl\.textContent = '🔍 结构快照'/);
+    assert.match(source, /saveSnapBtn\.textContent = '＋ 保存基线'/);
+    const snapMetaCss = source.match(/\.fbe-snap-meta\s*\{[^}]*\}/)?.[0] || '';
+    assert.ok(snapMetaCss.includes('flex-shrink: 0'));
+    assert.ok(snapMetaCss.includes('white-space: nowrap'));
+    const wsBtnCss = source.match(/\.fbe-plugin-item-actions \.fbe-plugin-mini-btn\s*\{[^}]*\}/)?.[0] || '';
+    assert.ok(wsBtnCss.includes('white-space: nowrap'));
+    assert.ok(wsBtnCss.includes('flex-shrink: 0'));
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {

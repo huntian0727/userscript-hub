@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.19.1
-// @description  飞书多维表格增强脚本（v0.19.0，共 18 项功能）：移除「字段别名与备注」，修复「表结构变更对比」在 /wiki/ 链接下的快照键不一致问题，升级「记录个人标记」支持直接在主表格右键一键标记与左侧行标显示。
+// @version      0.19.2
+// @description  飞书多维表格增强脚本（v0.19.2，共 18 项功能）：精简优化「表结构变更对比」快照卡片布局与文案，去除重复标签与按钮换行，字段数完整显示不截断；包含 v0.19.1 表头复制双场景框与说明自动换行。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.19.1';
+        : '0.19.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -6388,10 +6388,16 @@
                 justify-content: space-between;
                 gap: 6px;
             }
+            #${UI_ROOT_ID} .fbe-ws-head .fbe-plugin-mini-btn,
+            #${UI_ROOT_ID} .fbe-plugin-item-actions .fbe-plugin-mini-btn {
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
             #${UI_ROOT_ID} .fbe-ws-title {
                 font-size: 12px;
                 font-weight: 600;
                 color: #1f2329;
+                white-space: nowrap;
             }
             #${UI_ROOT_ID} .fbe-ws-list {
                 display: grid;
@@ -6530,6 +6536,44 @@
                 color: #646a73;
                 white-space: normal;
                 word-break: break-word;
+            }
+            #${UI_ROOT_ID} .fbe-snap-group-title {
+                font-size: 11px;
+                font-weight: 600;
+                color: #646a73;
+                margin-top: 2px;
+            }
+            #${UI_ROOT_ID} .fbe-snap-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 6px;
+                padding: 4px 7px;
+                border: 1px solid #e5e6eb;
+                border-radius: 6px;
+                background: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-snap-info {
+                display: flex;
+                align-items: baseline;
+                gap: 6px;
+                flex: 1;
+                min-width: 0;
+            }
+            #${UI_ROOT_ID} .fbe-snap-label {
+                font-size: 11px;
+                font-weight: 500;
+                color: #1f2329;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                min-width: 0;
+            }
+            #${UI_ROOT_ID} .fbe-snap-meta {
+                font-size: 10px;
+                color: #8f959e;
+                white-space: nowrap;
+                flex-shrink: 0;
             }
 
             /* Schema diff modal (#14) */
@@ -11407,11 +11451,11 @@
                     head.className = 'fbe-ws-head';
                     const titleEl = document.createElement('span');
                     titleEl.className = 'fbe-ws-title';
-                    titleEl.textContent = '🔍 表结构变更对比';
+                    titleEl.textContent = '🔍 结构快照';
                     const saveSnapBtn = document.createElement('button');
                     saveSnapBtn.type = 'button';
                     saveSnapBtn.className = 'fbe-plugin-mini-btn';
-                    saveSnapBtn.textContent = '＋ 手动保存（长期）';
+                    saveSnapBtn.textContent = '＋ 保存基线';
                     saveSnapBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         const s = extractCurrentTableSchema();
@@ -11429,40 +11473,47 @@
 
                     const tip = document.createElement('div');
                     tip.className = 'fbe-marks-note';
-                    tip.textContent = '默认自动记录最近 10 次结构调整（不重复刷屏）；手动保存的快照为长期基线，不会被自动记录覆盖。';
+                    tip.textContent = '自动存最近 10 次变更，手动基线长期保留。';
 
                     const listEl = document.createElement('div');
                     listEl.className = 'fbe-ws-list';
+                    const formatSnapDisplayLabel = (entry) => {
+                        const raw = String(entry?.label || '').trim();
+                        const stripped = raw.replace(/^(手动基线|自动记录)\s+/, '');
+                        return stripped || raw || '未命名';
+                    };
                     const renderDiff = () => {
                         card.hidden = settings.schemaDiff !== true;
                         const { tk, items } = getSchemaSnapshotsForActiveTable();
                         const manualItems = items.filter(i => i.kind === 'manual');
                         const autoItems = items.filter(i => i.kind !== 'manual');
-                        titleEl.textContent = `🔍 快照（长期 ${manualItems.length} / 自动 ${autoItems.length}/10）`;
                         listEl.innerHTML = '';
                         if (items.length === 0) {
                             const empty = document.createElement('div');
                             empty.className = 'fbe-marks-note';
-                            empty.textContent = '等待自动检测或点上方「手动保存（长期）」';
+                            empty.textContent = '暂无快照，变更时自动记录。';
                             listEl.append(empty);
                             return;
                         }
-                        const renderGroup = (labelText, groupItems, badgeText, badgeStyle) => {
+                        const renderGroup = (labelText, groupItems) => {
                             if (groupItems.length === 0) return;
                             const sub = document.createElement('div');
-                            sub.style.cssText = 'font-size:11px;font-weight:600;color:#646a73;margin-top:4px;';
+                            sub.className = 'fbe-snap-group-title';
                             sub.textContent = labelText;
                             listEl.append(sub);
                             for (const entry of groupItems) {
                                 const row = document.createElement('div');
-                                row.className = 'fbe-ws-row-top';
-                                row.style.cssText = 'padding:4px 6px;border:1px solid #e5e6eb;border-radius:6px;background:#fff;gap:6px;';
-                                const nameEl = document.createElement('span');
-                                nameEl.className = 'fbe-ws-name';
-                                const tag = document.createElement('span');
-                                tag.textContent = badgeText;
-                                tag.style.cssText = badgeStyle;
-                                nameEl.append(tag, document.createTextNode(` ${entry.label}（${entry.schema?.fields?.length || 0} 字段）`));
+                                row.className = 'fbe-snap-row';
+                                const info = document.createElement('div');
+                                info.className = 'fbe-snap-info';
+                                info.title = `${entry.label}（${entry.schema?.fields?.length || 0} 字段）`;
+                                const labelEl = document.createElement('span');
+                                labelEl.className = 'fbe-snap-label';
+                                labelEl.textContent = formatSnapDisplayLabel(entry);
+                                const metaEl = document.createElement('span');
+                                metaEl.className = 'fbe-snap-meta';
+                                metaEl.textContent = `${entry.schema?.fields?.length || 0} 字段`;
+                                info.append(labelEl, metaEl);
                                 const acts = document.createElement('span');
                                 acts.className = 'fbe-plugin-item-actions';
                                 const cmpBtn = document.createElement('button');
@@ -11487,12 +11538,12 @@
                                     saveSchemaSnapshotsMap(nextMap);
                                 });
                                 acts.append(cmpBtn, delBtn);
-                                row.append(nameEl, acts);
+                                row.append(info, acts);
                                 listEl.append(row);
                             }
                         };
-                        renderGroup('📌 手动保存（长期保留）', manualItems, '长期', 'display:inline-block;padding:0 5px;border-radius:4px;background:#eef3ff;color:#3370ff;font-size:10px;font-weight:600;');
-                        renderGroup('⏱ 自动记录（最近 10 次）', autoItems, '自动', 'display:inline-block;padding:0 5px;border-radius:4px;background:#f2f3f5;color:#646a73;font-size:10px;font-weight:600;');
+                        renderGroup(`手动基线（${manualItems.length}）`, manualItems);
+                        renderGroup(`自动记录（${autoItems.length}/10）`, autoItems);
                     };
                     schemaDiffUIHandles = { render: renderDiff };
                     renderDiff();
