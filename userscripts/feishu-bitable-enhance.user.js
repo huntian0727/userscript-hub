@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.16.0
-// @description  飞书多维表格增强脚本（含 #18 全局命令搜索 Alt+K）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签共 25 项功能，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查、全局命令搜索，以及一键检查更新。
+// @version      0.17.0
+// @description  飞书多维表格增强脚本（含 #18 全局命令搜索 Alt+K 与 #24 本地 JSON 配置导入导出）：覆盖视图防护、字段效率、个人工作区、插件收藏、快捷工具与专业维护六大页签共 26 项功能，包括人员默认不通知、公共视图防乱改、字段配置「只看显示」、插件收藏置顶、长文本悬停预览、人员常用置顶、个人筛选快照与缓存（含文字摘要与小徽标收纳）、快捷键速查与 Excel 对照、操作影响范围提示、字段类型选择助手、记录详情增强、记录个人标记、两条记录对比、表/视图收藏、字段别名备注、工作状态快照、只读表结构底座、开发者工具箱、表结构文档导出、表结构变更对比、公式工作台与历史版本、字段依赖关系分析、数据质量检查、全局命令搜索、本地 JSON 配置导入导出，以及一键检查更新。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.16.0';
+        : '0.17.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -54,6 +54,7 @@
     const DEP_OVERLAY_ID = 'fbe-dep-overlay';
     const DQ_OVERLAY_ID = 'fbe-dq-overlay';
     const CMD_OVERLAY_ID = 'fbe-cmd-overlay';
+    const BACKUP_OVERLAY_ID = 'fbe-backup-overlay';
     const STYLE_ID = 'fbe-enhance-style';
 
     const DEFAULT_SETTINGS = Object.freeze({
@@ -82,6 +83,7 @@
         fieldDependencyAnalysis: true,
         dataQualityCheck: true,
         globalCommandSearch: true,
+        configBackup: true,
     });
 
     const FEATURE_LIST = [
@@ -234,6 +236,12 @@
             label: '全局命令搜索',
             hint: '按 Alt + K 或点入口统一搜索功能、数据表、视图、字段与个人标记',
             category: 'tools',
+        },
+        {
+            key: 'configBackup',
+            label: '配置导入导出',
+            hint: '导出/导入本地全部开关、收藏、标记、别名、快照与历史（JSON 文件）',
+            category: 'personal',
         },
     ];
 
@@ -2620,6 +2628,148 @@
         return scored.slice(0, Math.max(1, limit)).map(x => x.it);
     }
 
+    const BACKUP_STORAGE_KEYS = Object.freeze([
+        { key: SETTINGS_KEY, label: '功能开关设置' },
+        { key: POSITION_KEY, label: '入口位置记忆' },
+        { key: PLUGIN_FAVORITES_KEY, label: '插件收藏' },
+        { key: FILTER_SNAPSHOTS_KEY, label: '个人筛选快照' },
+        { key: FILTER_CACHE_KEY, label: '个人筛选缓存' },
+        { key: PEOPLE_USAGE_KEY, label: '常用人员记录' },
+        { key: SHORTCUT_PLATFORM_KEY, label: '快捷键平台偏好' },
+        { key: FIELD_HELPER_EXPANDED_KEY, label: '字段助手展开态' },
+        { key: RECORD_DRAWER_WIDTH_KEY, label: '抽屉宽度记忆' },
+        { key: RECORD_PINNED_FIELDS_KEY, label: '记录置顶字段' },
+        { key: RECORD_MARKS_KEY, label: '记录个人标记' },
+        { key: NAV_FAVORITES_KEY, label: '表/视图收藏' },
+        { key: NAV_RECENTS_KEY, label: '最近访问表/视图' },
+        { key: FIELD_ALIASES_KEY, label: '字段别名与备注' },
+        { key: WORK_STATE_SNAPSHOTS_KEY, label: '工作状态快照' },
+        { key: SCHEMA_SNAPSHOTS_KEY, label: '表结构快照' },
+        { key: FORMULA_HISTORY_KEY, label: '公式历史版本' },
+        { key: FORMULA_FAVORITES_KEY, label: '常用公式收藏' },
+    ]);
+
+    const BACKUP_KEY_SET = new Set(BACKUP_STORAGE_KEYS.map(item => item.key));
+
+    function buildConfigBackupPayload(readKeyFn, version = '0.17.0', nowIso = new Date().toISOString()) {
+        const data = {};
+        for (const item of BACKUP_STORAGE_KEYS) {
+            const val = typeof readKeyFn === 'function' ? readKeyFn(item.key) : undefined;
+            if (val !== undefined && val !== null) data[item.key] = val;
+        }
+        return {
+            schemaVersion: 1,
+            scriptId: SCRIPT_ID,
+            scriptVersion: String(version || ''),
+            exportedAt: String(nowIso || ''),
+            data,
+        };
+    }
+
+    function parseConfigBackupPayload(rawText) {
+        let parsed = null;
+        try {
+            parsed = JSON.parse(String(rawText || ''));
+        } catch {
+            return { ok: false, error: 'JSON 格式无效，请确认粘贴或选择的是脚本导出的备份文件' };
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { ok: false, error: '备份内容必须是 JSON 对象' };
+        }
+        const sourceData = parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+            ? parsed.data
+            : null;
+        if (!sourceData) {
+            return { ok: false, error: '缺少 data 字段，请使用本脚本导出的备份 JSON' };
+        }
+        const filteredData = {};
+        let keyCount = 0;
+        for (const [k, v] of Object.entries(sourceData)) {
+            if (!BACKUP_KEY_SET.has(k)) continue;
+            if (v === undefined || v === null) continue;
+            filteredData[k] = v;
+            keyCount += 1;
+        }
+        if (keyCount === 0) {
+            return { ok: false, error: '备份文件中未检测到可识别的配置项' };
+        }
+        return {
+            ok: true,
+            payload: {
+                schemaVersion: Number(parsed.schemaVersion) || 1,
+                scriptId: String(parsed.scriptId || SCRIPT_ID),
+                scriptVersion: String(parsed.scriptVersion || ''),
+                exportedAt: String(parsed.exportedAt || ''),
+                data: filteredData,
+            },
+        };
+    }
+
+    function countBackupEntryItems(val) {
+        if (Array.isArray(val)) return val.length;
+        if (val && typeof val === 'object') {
+            const vals = Object.values(val);
+            if (vals.length === 0) return 0;
+            if (vals.every(v => Array.isArray(v))) return vals.reduce((sum, arr) => sum + arr.length, 0);
+            if (vals.every(v => v && typeof v === 'object' && !Array.isArray(v))) return vals.length;
+            return vals.length;
+        }
+        return val === undefined || val === null ? 0 : 1;
+    }
+
+    function summarizeConfigBackup(payload) {
+        const data = payload?.data || {};
+        const sections = [];
+        for (const meta of BACKUP_STORAGE_KEYS) {
+            if (!Object.prototype.hasOwnProperty.call(data, meta.key)) continue;
+            sections.push({
+                key: meta.key,
+                label: meta.label,
+                count: countBackupEntryItems(data[meta.key]),
+            });
+        }
+        return sections;
+    }
+
+    function mergeConfigBackupValue(key, currentVal, incomingVal) {
+        if (incomingVal === undefined || incomingVal === null) return currentVal;
+        if (currentVal === undefined || currentVal === null) return incomingVal;
+        if (key === SETTINGS_KEY && typeof currentVal === 'object' && typeof incomingVal === 'object') {
+            return normalizeSettings({ ...currentVal, ...incomingVal });
+        }
+        // Flat arrays (plugin favorites, formula favorites)
+        if (Array.isArray(currentVal) && Array.isArray(incomingVal)) {
+            const seen = new Set();
+            const out = [];
+            for (const item of [...currentVal, ...incomingVal]) {
+                const idKey = item && typeof item === 'object'
+                    ? String(item.id || item.recordId || item.name || item.formula || JSON.stringify(item))
+                    : String(item);
+                if (seen.has(idKey)) continue;
+                seen.add(idKey);
+                out.push(item);
+            }
+            return out;
+        }
+        // Maps of arrays or maps of objects (marks, navFavorites, workState, schemaSnapshots, aliases, peopleUsage, pinnedFields)
+        if (typeof currentVal === 'object' && typeof incomingVal === 'object' && !Array.isArray(currentVal) && !Array.isArray(incomingVal)) {
+            const out = { ...currentVal };
+            for (const [k, v] of Object.entries(incomingVal)) {
+                if (!Object.prototype.hasOwnProperty.call(out, k)) {
+                    out[k] = v;
+                } else if (Array.isArray(out[k]) && Array.isArray(v)) {
+                    out[k] = mergeConfigBackupValue('', out[k], v);
+                } else if (out[k] && typeof out[k] === 'object' && v && typeof v === 'object' && !Array.isArray(out[k]) && !Array.isArray(v)) {
+                    out[k] = { ...out[k], ...v };
+                } else {
+                    out[k] = v;
+                }
+            }
+            return out;
+        }
+        return incomingVal;
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             compareScriptVersions,
@@ -2697,6 +2847,11 @@
             runDataQualityScan,
             resolveCanvasScrolledRow,
             filterGlobalCommands,
+            BACKUP_STORAGE_KEYS,
+            buildConfigBackupPayload,
+            parseConfigBackupPayload,
+            summarizeConfigBackup,
+            mergeConfigBackupValue,
             FILTER_OPERATOR_LABELS,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
@@ -6448,6 +6603,70 @@
                 display: flex;
                 justify-content: space-between;
             }
+            #${BACKUP_OVERLAY_ID} {
+                position: fixed;
+                inset: 0;
+                z-index: 2147483095;
+                background: rgba(15, 23, 42, 0.36);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 16px;
+            }
+            #${BACKUP_OVERLAY_ID} .fbe-backup-box {
+                width: min(560px, 100%);
+                max-height: 85vh;
+                display: flex;
+                flex-direction: column;
+                background: #fff;
+                border: 1px solid #dee0e3;
+                border-radius: 12px;
+                box-shadow: 0 18px 48px rgba(15, 23, 42, 0.24);
+                overflow: hidden;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            #${BACKUP_OVERLAY_ID} .fbe-backup-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 11px 16px;
+                border-bottom: 1px solid #eff0f1;
+                font-size: 14px;
+                font-weight: 600;
+            }
+            #${BACKUP_OVERLAY_ID} .fbe-backup-body {
+                padding: 12px 16px;
+                overflow: auto;
+                display: grid;
+                gap: 10px;
+                font-size: 12px;
+                color: #1f2329;
+            }
+            #${BACKUP_OVERLAY_ID} .fbe-backup-textarea {
+                width: 100%;
+                min-height: 110px;
+                resize: vertical;
+                border: 1px solid #d0d3d6;
+                border-radius: 7px;
+                padding: 8px;
+                font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+            }
+            #${BACKUP_OVERLAY_ID} .fbe-backup-summary {
+                background: #f5f6f7;
+                border: 1px solid #dee0e3;
+                border-radius: 8px;
+                padding: 8px 10px;
+                display: grid;
+                gap: 4px;
+                max-height: 160px;
+                overflow: auto;
+            }
+            #${BACKUP_OVERLAY_ID} .fbe-backup-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+                justify-content: flex-end;
+            }
             #${FORMULA_OVERLAY_ID},
             #${DEP_OVERLAY_ID},
             #${DQ_OVERLAY_ID} {
@@ -9578,6 +9797,18 @@
             run: () => uiHandles?.toggleShortcutPanel?.(),
         });
         add({
+            id: 'act:backup-export', categoryLabel: '个人', label: '导出脚本配置备份 (JSON)',
+            subtitle: '本地保存全部开关、收藏、标记、别名、快照与历史',
+            keywords: 'backup export json 备份 导出 配置 云盘',
+            run: () => exportConfigBackupFile(),
+        });
+        add({
+            id: 'act:backup-import', categoryLabel: '个人', label: '导入脚本配置备份 (JSON)',
+            subtitle: '支持选择文件或粘贴 JSON（可选合并/覆盖）',
+            keywords: 'backup import json 恢复 导入 配置',
+            run: () => openConfigBackupImportModal(),
+        });
+        add({
             id: 'act:export-md', categoryLabel: '导出', label: '复制表结构 Markdown 文档',
             subtitle: '含字段名、别名、类型、ID、显隐、选项与公式',
             keywords: 'export markdown schema 导出 文档 字段字典',
@@ -9830,6 +10061,226 @@
         document.body.append(overlay);
         renderList();
         setTimeout(() => input.focus(), 10);
+    }
+
+    // =========================================================================
+    // Feature #24: 本地 JSON 配置导入导出（仅本地文件，不调私有云盘接口）
+    // =========================================================================
+
+    let backupCardUIHandles = null;
+
+    function closeConfigBackupImportModal() {
+        document.getElementById(BACKUP_OVERLAY_ID)?.remove();
+    }
+
+    function createCurrentConfigBackup() {
+        return buildConfigBackupPayload(
+            (key) => {
+                const v = readStorage(key, undefined);
+                return v === undefined ? undefined : v;
+            },
+            LOCAL_VERSION,
+            new Date().toISOString()
+        );
+    }
+
+    function exportConfigBackupFile() {
+        const payload = createCurrentConfigBackup();
+        const sections = summarizeConfigBackup(payload);
+        const text = JSON.stringify(payload, null, 2);
+        const dateTag = new Date().toISOString().slice(0, 10);
+        const filename = `feishu-bitable-enhance-backup-${dateTag}.json`;
+        try {
+            const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            const kb = (text.length / 1024).toFixed(1);
+            showFbeToast(`已导出配置备份（${sections.length} 类，${kb} KB）`);
+        } catch {
+            copyTextToClipboard(text, `已复制配置备份 JSON（${sections.length} 类）`);
+        }
+    }
+
+    function applyImportedConfigBackup(payload, mode = 'merge') {
+        const incoming = payload?.data || {};
+        let appliedCount = 0;
+        for (const meta of BACKUP_STORAGE_KEYS) {
+            if (!Object.prototype.hasOwnProperty.call(incoming, meta.key)) continue;
+            const currentVal = readStorage(meta.key, undefined);
+            const nextVal = mode === 'overwrite'
+                ? incoming[meta.key]
+                : mergeConfigBackupValue(meta.key, currentVal, incoming[meta.key]);
+            writeStorage(meta.key, nextVal);
+            appliedCount += 1;
+        }
+        // Refresh all runtime caches immediately
+        settings = normalizeSettings(readStorage(SETTINGS_KEY, null));
+        launcherPosition = readStorage(POSITION_KEY, null);
+        pluginFavorites = normalizePluginFavorites(readStorage(PLUGIN_FAVORITES_KEY, []));
+        peopleUsage = normalizePeopleUsage(readStorage(PEOPLE_USAGE_KEY, {}));
+        filterSnapshots = normalizeFilterSnapshots(readStorage(FILTER_SNAPSHOTS_KEY, []));
+        filterCache = normalizeFilterCache(readStorage(FILTER_CACHE_KEY, {}));
+        recordMarksMap = normalizeRecordMarks(readStorage(RECORD_MARKS_KEY, {}));
+        const pinnedRaw = readStorage(RECORD_PINNED_FIELDS_KEY, {});
+        recordPinnedFieldsMap = (pinnedRaw && typeof pinnedRaw === 'object' && !Array.isArray(pinnedRaw)) ? pinnedRaw : {};
+        recordDrawerWidth = Number(readStorage(RECORD_DRAWER_WIDTH_KEY, 0)) || 0;
+        navFavoritesMap = normalizeNavFavorites(readStorage(NAV_FAVORITES_KEY, {}));
+        const recentsRaw = readStorage(NAV_RECENTS_KEY, {});
+        navRecentsMap = (recentsRaw && typeof recentsRaw === 'object' && !Array.isArray(recentsRaw)) ? recentsRaw : {};
+        fieldAliasesMap = normalizeFieldAliases(readStorage(FIELD_ALIASES_KEY, {}));
+        workStateSnapshotsMap = normalizeWorkStateSnapshots(readStorage(WORK_STATE_SNAPSHOTS_KEY, {}));
+        const schemaRaw = readStorage(SCHEMA_SNAPSHOTS_KEY, {});
+        schemaSnapshotsMap = (schemaRaw && typeof schemaRaw === 'object' && !Array.isArray(schemaRaw)) ? schemaRaw : {};
+        const fhRaw = readStorage(FORMULA_HISTORY_KEY, {});
+        formulaHistoryMap = (fhRaw && typeof fhRaw === 'object' && !Array.isArray(fhRaw)) ? fhRaw : {};
+        const ffRaw = readStorage(FORMULA_FAVORITES_KEY, []);
+        formulaFavoritesList = Array.isArray(ffRaw) ? ffRaw : [];
+        uiHandles?.restorePosition?.();
+        onSettingsChanged();
+        showFbeToast(`已${mode === 'overwrite' ? '覆盖' : '合并'}导入 ${appliedCount} 类配置`);
+    }
+
+    function openConfigBackupImportModal() {
+        if (!settings.configBackup) return;
+        closeConfigBackupImportModal();
+
+        const overlay = document.createElement('div');
+        overlay.id = BACKUP_OVERLAY_ID;
+        overlay.dataset.fbeUi = '1';
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) closeConfigBackupImportModal();
+        });
+
+        const box = document.createElement('div');
+        box.className = 'fbe-backup-box';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', '导入脚本配置备份');
+
+        const head = document.createElement('div');
+        head.className = 'fbe-backup-head';
+        const title = document.createElement('span');
+        title.textContent = '📥 导入脚本配置备份（本地 JSON）';
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-plugin-mini-btn';
+        closeBtn.textContent = '关闭';
+        closeBtn.addEventListener('click', closeConfigBackupImportModal);
+        head.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'fbe-backup-body';
+
+        const tip = document.createElement('div');
+        tip.style.color = '#646a73';
+        tip.textContent = '请选择之前导出的 .json 备份文件（或直接粘贴 JSON 内容）。备份仅包含本脚本的本地偏好配置，不含飞书账号凭证或业务记录；如需跨电脑备份，可将导出的文件手动存入个人飞书云盘。';
+
+        const fileRow = document.createElement('div');
+        fileRow.style.cssText = 'display:flex;gap:8px;align-items:center;';
+        const fileBtn = document.createElement('button');
+        fileBtn.type = 'button';
+        fileBtn.className = 'fbe-plugin-mini-btn';
+        fileBtn.textContent = '选择 .json 备份文件';
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = '.json,application/json';
+        fileInput.hidden = true;
+        fileBtn.addEventListener('click', () => fileInput.click());
+        fileRow.append(fileBtn, fileInput);
+
+        const textarea = document.createElement('textarea');
+        textarea.className = 'fbe-backup-textarea';
+        textarea.placeholder = '在此粘贴导出的 JSON 内容，或点击上方「选择 .json 备份文件」…';
+
+        const summaryBox = document.createElement('div');
+        summaryBox.className = 'fbe-backup-summary';
+        summaryBox.textContent = '等待读取备份内容…';
+
+        let parsedPayload = null;
+        const refreshPreview = () => {
+            const raw = textarea.value.trim();
+            summaryBox.innerHTML = '';
+            if (!raw) {
+                parsedPayload = null;
+                summaryBox.textContent = '等待读取备份内容…';
+                mergeBtn.disabled = true;
+                overwriteBtn.disabled = true;
+                return;
+            }
+            const res = parseConfigBackupPayload(raw);
+            if (!res.ok) {
+                parsedPayload = null;
+                summaryBox.style.color = '#d83931';
+                summaryBox.textContent = res.error;
+                mergeBtn.disabled = true;
+                overwriteBtn.disabled = true;
+                return;
+            }
+            parsedPayload = res.payload;
+            summaryBox.style.color = '#1f2329';
+            const sections = summarizeConfigBackup(parsedPayload);
+            const metaLine = document.createElement('div');
+            metaLine.style.fontWeight = '600';
+            metaLine.textContent = `检测到 ${sections.length} 类配置（备份版本：${parsedPayload.scriptVersion || '未知'} · 时间：${(parsedPayload.exportedAt || '').slice(0, 19).replace('T', ' ') || '未知'}）`;
+            summaryBox.append(metaLine);
+            for (const sec of sections) {
+                const line = document.createElement('div');
+                line.textContent = `· ${sec.label}：${sec.count} 项`;
+                summaryBox.append(line);
+            }
+            mergeBtn.disabled = false;
+            overwriteBtn.disabled = false;
+        };
+
+        fileInput.addEventListener('change', () => {
+            const file = fileInput.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                textarea.value = String(reader.result || '');
+                refreshPreview();
+            };
+            reader.readAsText(file);
+            fileInput.value = '';
+        });
+        textarea.addEventListener('input', refreshPreview);
+
+        const actions = document.createElement('div');
+        actions.className = 'fbe-backup-actions';
+        const mergeBtn = document.createElement('button');
+        mergeBtn.type = 'button';
+        mergeBtn.className = 'fbe-plugin-mini-btn';
+        mergeBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;padding:5px 12px;';
+        mergeBtn.textContent = '合并导入（推荐）';
+        mergeBtn.disabled = true;
+        mergeBtn.addEventListener('click', () => {
+            if (!parsedPayload) return;
+            applyImportedConfigBackup(parsedPayload, 'merge');
+            closeConfigBackupImportModal();
+        });
+
+        const overwriteBtn = document.createElement('button');
+        overwriteBtn.type = 'button';
+        overwriteBtn.className = 'fbe-plugin-mini-btn is-remove';
+        overwriteBtn.style.padding = '5px 12px';
+        overwriteBtn.textContent = '覆盖导入';
+        overwriteBtn.disabled = true;
+        overwriteBtn.addEventListener('click', () => {
+            if (!parsedPayload) return;
+            applyImportedConfigBackup(parsedPayload, 'overwrite');
+            closeConfigBackupImportModal();
+        });
+        actions.append(mergeBtn, overwriteBtn);
+
+        body.append(tip, fileRow, textarea, summaryBox, actions);
+        box.append(head, body);
+        overlay.append(box);
+        document.body.append(overlay);
     }
 
     // =========================================================================
@@ -10857,6 +11308,41 @@
                     wsCard.append(wsHead, layoutOpt, wsList);
                     list.append(wsCard);
                 }
+                if (item.key === 'configBackup') {
+                    const card = document.createElement('div');
+                    card.className = 'fbe-pro-card';
+                    const head = document.createElement('div');
+                    head.className = 'fbe-ws-title';
+                    head.textContent = '💾 本地配置备份（可手动存入飞书云盘）';
+                    const row = document.createElement('div');
+                    row.className = 'fbe-pro-btn-row';
+                    const expBtn = document.createElement('button');
+                    expBtn.type = 'button';
+                    expBtn.className = 'fbe-plugin-mini-btn';
+                    expBtn.textContent = '📤 导出 JSON';
+                    expBtn.addEventListener('click', (ev) => { ev.stopPropagation(); exportConfigBackupFile(); });
+                    const copyBtn = document.createElement('button');
+                    copyBtn.type = 'button';
+                    copyBtn.className = 'fbe-plugin-mini-btn';
+                    copyBtn.textContent = '复制 JSON';
+                    copyBtn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const payload = createCurrentConfigBackup();
+                        const sections = summarizeConfigBackup(payload);
+                        copyTextToClipboard(JSON.stringify(payload, null, 2), `已复制配置备份 JSON（${sections.length} 类）`);
+                    });
+                    const impBtn = document.createElement('button');
+                    impBtn.type = 'button';
+                    impBtn.className = 'fbe-plugin-mini-btn';
+                    impBtn.textContent = '📥 导入 JSON';
+                    impBtn.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openConfigBackupImportModal(); });
+                    row.append(expBtn, copyBtn, impBtn);
+                    const render = () => { card.hidden = settings.configBackup !== true; };
+                    backupCardUIHandles = { render };
+                    render();
+                    card.append(head, row);
+                    list.append(card);
+                }
                 if (item.key === 'recordMarks') {
                     const marksCard = document.createElement('div');
                     marksCard.className = 'fbe-marks-card';
@@ -11095,6 +11581,7 @@
                 depCardUIHandles?.render?.();
                 dqCardUIHandles?.render?.();
                 cmdCardUIHandles?.render?.();
+                backupCardUIHandles?.render?.();
                 placeMenu();
             }
         }
@@ -11286,10 +11773,12 @@
         depCardUIHandles?.render?.();
         dqCardUIHandles?.render?.();
         cmdCardUIHandles?.render?.();
+        backupCardUIHandles?.render?.();
         if (!settings.formulaEnhancer) document.getElementById(FORMULA_OVERLAY_ID)?.remove();
         if (!settings.fieldDependencyAnalysis) document.getElementById(DEP_OVERLAY_ID)?.remove();
         if (!settings.dataQualityCheck) document.getElementById(DQ_OVERLAY_ID)?.remove();
         if (!settings.globalCommandSearch) closeGlobalCommandSearch();
+        if (!settings.configBackup) closeConfigBackupImportModal();
         renderNavFavoritesBlock();
         applyFieldAliasesInFieldPanel();
     }
@@ -11399,6 +11888,7 @@
                 closeSchemaDiffModal();
                 closePhase5Modals();
                 closeGlobalCommandSearch();
+                closeConfigBackupImportModal();
                 return;
             }
             if (settings.globalCommandSearch && event.altKey && !event.ctrlKey && !event.metaKey && (event.code === 'KeyK' || event.key?.toLowerCase() === 'k')) {
@@ -11484,6 +11974,7 @@
         window.addEventListener('popstate', checkViewChanged);
         window.addEventListener('hashchange', checkViewChanged);
         setInterval(() => {
+            if (document.hidden) return;
             checkViewChanged();
             runFilterCacheTick();
             recordCurrentNavVisit();

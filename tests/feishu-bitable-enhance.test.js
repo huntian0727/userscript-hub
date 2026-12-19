@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.16.0 release with global command search and preserves hub update URLs', () => {
+test('metadata defines v0.17.0 release with local JSON config backup and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.16.0');
+    assert.equal(meta.version, '0.17.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -182,8 +182,11 @@ test('metadata defines v0.16.0 release with global command search and preserves 
         'fieldDependencyAnalysis',
         'dataQualityCheck',
         'globalCommandSearch',
+        'configBackup',
     ]);
     assert.deepEqual(helpers.FEATURE_CATEGORIES.map(c => c.key), ['view', 'field', 'personal', 'plugins', 'tools', 'pro']);
+    assert.equal(helpers.DEFAULT_SETTINGS.configBackup, true);
+    assert.match(source, /fbe-backup-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.globalCommandSearch, true);
     assert.match(source, /fbe-cmd-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.formulaEnhancer, true);
@@ -606,6 +609,57 @@ test('v0.16.0 #18 filterGlobalCommands ranks prefix, substring, keyword, and ali
     assert.deepEqual(helpers.filterGlobalCommands(items, '状态码').map(x => x.id), ['2']);
     assert.deepEqual(helpers.filterGlobalCommands(items, 'SCHEMA').map(x => x.id), ['4']);
     assert.equal(helpers.filterGlobalCommands(items, 'no-such-item').length, 0);
+});
+
+test('v0.17.0 #24 config backup helpers build, validate, strip unknown keys, summarize, and merge safely', () => {
+    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 18);
+    const store = {
+        fbe_settings_v1: { viewGuard: false, configBackup: true },
+        fbe_plugin_favorites_v1: [{ id: 'p1', name: '开发工具' }],
+        fbe_record_marks_v1: { 'b|t': [{ recordId: 'rec1', tag: 'important', title: 'A' }] },
+        evil_secret_key: 'must-not-export',
+    };
+    const payload = helpers.buildConfigBackupPayload((k) => store[k], '0.17.0', '2026-12-19T15:45:00.000Z');
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(payload.data, 'evil_secret_key'), false);
+
+    // Invalid JSON / missing data
+    assert.equal(helpers.parseConfigBackupPayload('{bad json').ok, false);
+    assert.equal(helpers.parseConfigBackupPayload('{"foo":1}').ok, false);
+
+    // Strip unknown keys on import
+    const injected = JSON.stringify({ ...payload, data: { ...payload.data, sneaky_key: 'drop-me' } });
+    const parsed = helpers.parseConfigBackupPayload(injected);
+    assert.equal(parsed.ok, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsed.payload.data, 'sneaky_key'), false);
+
+    const summary = helpers.summarizeConfigBackup(parsed.payload);
+    assert.equal(summary.length, 3);
+    assert.equal(summary.find(s => s.key === 'fbe_record_marks_v1')?.count, 1);
+
+    // Merge dedupes arrays and preserves existing entries
+    const mergedArr = helpers.mergeConfigBackupValue(
+        'fbe_plugin_favorites_v1',
+        [{ id: 'p1', name: '开发工具' }],
+        [{ id: 'p1', name: '开发工具' }, { id: 'p2', name: '视图管理器' }]
+    );
+    assert.equal(mergedArr.length, 2);
+
+    const mergedMarks = helpers.mergeConfigBackupValue(
+        'fbe_record_marks_v1',
+        { 'b|t': [{ recordId: 'rec1', title: 'A' }], 'b|t2': [{ recordId: 'rec9', title: 'Z' }] },
+        { 'b|t': [{ recordId: 'rec1', title: 'A' }, { recordId: 'rec2', title: 'B' }] }
+    );
+    assert.equal(mergedMarks['b|t'].length, 2);
+    assert.equal(mergedMarks['b|t2'].length, 1);
+
+    const mergedSettings = helpers.mergeConfigBackupValue(
+        'fbe_settings_v1',
+        { viewGuard: true, configBackup: true },
+        { viewGuard: false }
+    );
+    assert.equal(mergedSettings.viewGuard, false);
+    assert.equal(mergedSettings.configBackup, true);
 });
 
 test('Phase 1 helpers: Excel guide filtering, action impact classification, and field type recommendations', () => {
