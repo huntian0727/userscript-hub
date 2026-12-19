@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.20.1
-// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；确认解压成功后自动删除源压缩包，工具栏可清空或打开回收站，安全密钥本地保存。
+// @version      2026.12.20.2
+// @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；确认解压结果落地后自动删除源压缩包，兼容 115 改名和截断文件名，工具栏可清空或打开回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=115.com
@@ -484,7 +484,7 @@
         const listing = query === undefined;
         const url = listing ? "//webapi.115.com/files" : "//webapi.115.com/files/search";
         const params = listing ?
-            {show_dir: 1, record_open_time: 0, o: "user_ptime", asc: 0} :
+            {show_dir: 1, record_open_time: 0, format: "json", o: "user_ptime", asc: 0} :
             {search_value: query, format: "json", ...(type == null ? {} : {type})};
         const limit = listing ? 200 : 115;
         const incomplete = operation + (listing ? "失败，115 返回的目录列表不完整" : "失败，115 返回的搜索结果不完整");
@@ -563,6 +563,22 @@
         }
     }
 
+    function normalize115Name(name, isFolder = false) {
+        // 115 云解压会把 <>" 替换为 _，并把超长文件名截到 75 个字符（文件保留扩展名）。
+        const safe = name.replace(/[<>"]/g, "_");
+        const dot = isFolder ? -1 : safe.lastIndexOf(".");
+        const stem = Array.from(dot > 0 ? safe.slice(0, dot) : safe);
+        const ext = dot > 0 ? safe.slice(dot) : "";
+        return (stem.length > 75 ? stem.slice(0, 75).join("") : stem.join("")) + ext;
+    }
+
+    function cloudNameCandidates(name, isFolder = false) {
+        const candidates = [name];
+        const normalized = normalize115Name(name, isFolder);
+        if (!candidates.includes(normalized)) candidates.push(normalized);
+        return candidates;
+    }
+
     async function readCloudFolderChildren(cid, operation) {
         const children = new Map();
         for await (const entry of readCloudItems(cid, operation)) {
@@ -571,22 +587,73 @@
         return children;
     }
 
-    async function verifyExtractedEntries(cid, entries, operation, searchTopLevel) {
-        const children = searchTopLevel ? undefined : await readCloudFolderChildren(cid, operation);
-        for (const expected of entries) {
-            const actual = searchTopLevel ?
-                await findOutputByName(cid, expected.name, operation) :
-                children.get(expected.name);
-            if (!actual) return false;
-            if (actual.isFile !== !expected.isFolder) {
-                throw new Error("目标目录中的「" + expected.name + "」类型与解压结果不符，原压缩包已保留");
-            }
-            if (expected.isFolder && expected.children?.length &&
-                !await verifyExtractedEntries(actual.id, expected.children, operation, false)) {
-                return false;
+    function summarizeExpectedEntries(entries) {
+        const summary = {files: 0, folders: 0, videos: 0};
+        for (const entry of entries) {
+            if (entry.isFolder) {
+                summary.folders++;
+                const nested = summarizeExpectedEntries(entry.children ?? []);
+                summary.files += nested.files;
+                summary.folders += nested.folders;
+                summary.videos += nested.videos;
+            } else {
+                summary.files++;
+                if (videoExtension.test(entry.name)) summary.videos++;
             }
         }
-        return true;
+        return summary;
+    }
+
+    async function summarizeCloudTree(cid, operation) {
+        const children = await readCloudFolderChildren(cid, operation);
+        const summary = {topLevel: children.size, topFolders: 0, files: 0, folders: 0, videos: 0};
+        for (const entry of children.values()) {
+            if (entry.isFile) {
+                summary.files++;
+                if (videoExtension.test(entry.name)) summary.videos++;
+            } else {
+                summary.topFolders++;
+                summary.folders++;
+                const nested = await summarizeCloudTree(entry.id, operation);
+                summary.files += nested.files;
+                summary.folders += nested.folders;
+                summary.videos += nested.videos;
+            }
+        }
+        return summary;
+    }
+
+    function deliveryMatches(actual, expected, expectedTopLevel, expectedTopFolders) {
+        return actual.topLevel >= expectedTopLevel &&
+            actual.topFolders >= expectedTopFolders &&
+            actual.files >= expected.files &&
+            actual.videos >= expected.videos &&
+            (expected.files > 0 || actual.folders >= expected.folders);
+    }
+
+    async function verifyWrappedOutput(cid, entries, operation) {
+        const expected = summarizeExpectedEntries(entries);
+        const actual = await summarizeCloudTree(cid, operation);
+        return deliveryMatches(actual, expected, entries.length, entries.filter(entry => entry.isFolder).length);
+    }
+
+    async function verifyDirectOutput(cid, entries, operation) {
+        if (entries.length !== 1) return false;
+        const expected = entries[0];
+        for (const candidate of cloudNameCandidates(expected.name, expected.isFolder)) {
+            const actual = await findOutputByName(cid, candidate, operation);
+            if (!actual) continue;
+            if (actual.isFile !== !expected.isFolder) {
+                throw new Error("目标目录中的「" + candidate + "」类型与解压结果不符，原压缩包已保留");
+            }
+            if (!expected.isFolder) return true;
+            const children = expected.children ?? [];
+            const expectedSummary = summarizeExpectedEntries(children);
+            const actualSummary = await summarizeCloudTree(actual.id, operation);
+            return deliveryMatches(actualSummary, expectedSummary, children.length,
+                children.filter(entry => entry.isFolder).length);
+        }
+        return false;
     }
 
     function planMatchesReleaseJob(plan, job) {
@@ -599,7 +666,9 @@
         if (!planMatchesReleaseJob(plan, job)) {
             throw new Error("解压任务记录与压缩包内容不符，原压缩包已保留");
         }
-        return verifyExtractedEntries(job.targetCid, plan.entries, "确认解压结果", !plan.wrap);
+        return plan.wrap ?
+            verifyWrappedOutput(job.targetCid, plan.entries, "确认解压结果") :
+            verifyDirectOutput(job.targetCid, plan.entries, "确认解压结果");
     }
 
     async function findCloudArchives(cid) {
@@ -613,9 +682,11 @@
         return archives;
     }
 
-    async function assertOutputAvailable(cid, name) {
-        if (await findOutputByName(cid, name)) {
-            throw new Error("目标目录已有同名文件或文件夹「" + name + "」，请先处理重名");
+    async function assertOutputAvailable(cid, name, isFolder = false) {
+        for (const candidate of cloudNameCandidates(name, isFolder)) {
+            if (await findOutputByName(cid, candidate)) {
+                throw new Error("目标目录已有同名文件或文件夹「" + candidate + "」，请先处理重名");
+            }
         }
     }
 
@@ -811,12 +882,15 @@
     }
 
     async function confirmStagedDestination(cid, job) {
-        const destination = await findOutputByName(cid, job.outputName, "确认结果已移回原目录");
-        if (!destination) return false;
-        if (String(destination.id) !== String(job.outputId)) {
-            throw new Error("原目录里的同名条目与本次解压结果不符");
+        for (const candidate of cloudNameCandidates(job.outputName)) {
+            const destination = await findOutputByName(cid, candidate, "确认结果已移回原目录");
+            if (!destination) continue;
+            if (String(destination.id) === String(job.outputId)) return true;
+            if (candidate === job.outputName) {
+                throw new Error("原目录里的同名条目与本次解压结果不符");
+            }
         }
-        return true;
+        return false;
     }
 
     async function finishAcceptedJob(archive, job, onProgress, plan, prepare) {
@@ -836,6 +910,7 @@
             const expectedPlan = plan ?? planExtraction(archive.file_name,
                 await readArchiveDirectory(archive.pick_code, "", prepare));
             await ensureEmptyFolders(job.targetCid, job.emptyFolders);
+            onProgress("正在确认解压结果");
             const verified = await waitForVisibleResult(
                 () => verifyReleaseOutput(job, expectedPlan),
                 {retryReadErrors: true}
@@ -867,7 +942,7 @@
             }
             job.outputId = output.id;
             writeStagingJob(archive, job);
-            await assertOutputAvailable(cid, job.outputName);
+            await assertOutputAvailable(cid, job.outputName, false);
             if (output.name !== job.outputName) {
                 requireSuccess(await rename(output.id, job.outputName), "重命名解压结果失败");
             }
@@ -906,7 +981,7 @@
         const entries = await readArchiveDirectory(pickCode, "", prepare);
         const plan = planExtraction(archiveName, entries);
         // 新建包名文件夹时由 115 处理重名，只接受成功新建的目录编号。
-        if (!plan.wrap) await assertOutputAvailable(cid, plan.outputName);
+        if (!plan.wrap) await assertOutputAvailable(cid, plan.outputName, Boolean(plan.entries[0]?.isFolder));
 
         const emptyFolders = [];
         collectEmptyFolders(plan.entries, emptyFolders);
@@ -925,6 +1000,12 @@
                 {kind: "release", emptyFolders})
         };
         try {
+            if (plan.wrap) {
+                onProgress("正在确认目标目录");
+                if ((await readCloudFolderChildren(targetCid, "确认新建的目标目录为空")).size) {
+                    throw new Error("新建的目标目录不是空的，已停止解压并保留原包");
+                }
+            }
             if (plan.rename) {
                 onProgress("正在确认临时目录");
                 const ready = await waitForVisibleResult(

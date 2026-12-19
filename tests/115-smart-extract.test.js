@@ -7,6 +7,13 @@ const vm = require("node:vm");
 const script = readFileSync(join(__dirname, "..", "userscripts/115-smart-extract.user.js"), "utf8");
 const file = (name) => ({file_name: name, file_category: "1"});
 const folder = (name) => ({file_name: name, file_category: 0});
+const normalize115Name = (name, isFolder = false) => {
+    const safe = name.replace(/[<>"]/g, "_");
+    const dot = isFolder ? -1 : safe.lastIndexOf(".");
+    const stem = Array.from(dot > 0 ? safe.slice(0, dot) : safe);
+    const ext = dot > 0 ? safe.slice(dot) : "";
+    return (stem.length > 75 ? stem.slice(0, 75).join("") : stem.join("")) + ext;
+};
 
 class FakeElement {
     constructor(tagName) {
@@ -150,12 +157,14 @@ function startScript(archiveName, index, options = {}) {
                 const children = itemIndex[path] ?? [];
                 if (!containsFiles(children, path, itemIndex)) continue;
                 const id = "dir-" + ++nextId;
-                destination.push({n: item.file_name, cid: id});
+                destination.push({n: options.releasedNameTransform?.(item.file_name, true) ?? item.file_name, cid: id});
                 cloud.set(id, []);
                 copyToCloud(id, children, itemIndex, path);
             } else {
                 if (options.omitReleasedNames?.includes(item.file_name)) continue;
-                destination.push({n: options.releasedFileName ?? item.file_name, fid: "file-" + ++nextId, cid, s: item.size});
+                const releasedName = options.releasedNameTransform?.(item.file_name, false) ??
+                    options.releasedFileName ?? item.file_name;
+                destination.push({n: releasedName, fid: "file-" + ++nextId, cid, s: item.size});
             }
         }
     }
@@ -348,7 +357,7 @@ function startScript(archiveName, index, options = {}) {
                 const [id, name] = Object.entries(data.files_new_name)[0];
                 const match = [...cloud.values()].flat().find(entry => getId(entry) === id);
                 assert.ok(match && !match.archive);
-                match.n = name;
+                match.n = options.releasedNameTransform?.(name, false) ?? name;
             }
         } else if (path === "/files/move") {
             if (options.moveTimeout) {
@@ -688,6 +697,73 @@ test("确认结果时目录接口返回 405 保留原包，恢复后沿用原任
     assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
     assert.equal(batch.storage.size, 0);
+});
+
+test("115 替换非法字符并截断超长文件名后，仍确认包名目录内的解压结果并删除原包", async () => {
+    const longName = "很长的视频文件名".repeat(12) + ".mp4";
+    const batch = startScript("电影.zip", {"": [file('片段<1>"特别版".mp4'), file(longName)]}, {
+        releasedNameTransform: name => normalize115Name(name, false)
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(Object.keys(batch.tree()["电影"]), [
+        normalize115Name('片段<1>"特别版".mp4', false),
+        normalize115Name(longName, false)
+    ]);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+});
+
+test("包名目录内嵌套子目录的文件被 115 改名后仍按数量和类型确认成功", async () => {
+    const batch = startScript("合集.zip", {"": [folder("原目录")], 原目录: [folder("子目录"), file("说明.txt")], "原目录/子目录": [
+        file('视频<A>.mp4'),
+        file("视频B.mp4")
+    ]}, {
+        releasedNameTransform: name => normalize115Name(name, false)
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    const output = batch.tree()["合集"];
+    assert.equal(output["说明.txt"], "file");
+    assert.equal(output["子目录"]["视频_A_.mp4"], "file");
+    assert.equal(output["子目录"]["视频B.mp4"], "file");
+});
+
+test("单视频直接解压遇到 115 替换文件名中的非法字符时仍确认成功并删除原包", async () => {
+    const batch = startScript('电<影>.zip', {"": [file('电<影>.mp4')]}, {
+        releasedNameTransform: name => normalize115Name(name, false)
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电_影_.mp4": "file"});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+});
+
+test("单视频改名移回后 115 截断目标文件名时，仍按文件编号确认并删除原包", async () => {
+    const archiveName = "长" + "名".repeat(80) + ".zip";
+    const outputName = archiveName.replace(/\.zip$/, ".mp4");
+    const batch = startScript(archiveName, {"": [file("原名.mp4")]}, {
+        releasedNameTransform: name => normalize115Name(name, false)
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.tree()[normalize115Name(outputName, false)], "file");
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 2);
+});
+
+test("115 只落地部分文件时即使文件名被改名也保留原包", async () => {
+    const batch = startScript("电影.zip", {"": [file('片段<1>.mp4'), file("片段<2>.mp4")]}, {
+        releasedNameTransform: name => normalize115Name(name, false),
+        omitReleasedNames: ['片段<2>.mp4']
+    });
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.match(batch.progress.at(-1), /已解压，待整理.*尚未确认目标目录中的解压结果.*原压缩包已保留/);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
 });
 
 test("原压缩包移入回收站失败时保留原包并提示，不报告为删除成功", async () => {
