@@ -91,7 +91,7 @@ test('v0.22.0 resolveInitialSettings: fresh install defaults to standard (10), e
     assert.equal(partial.schemaDiff, true);
 });
 
-test('v0.22.0 runtime: preset switch previews diff, honors cancel/confirm, and never deletes personal data', () => {
+test('v0.23.4 runtime: launcher omits mode preset row while feature switches keep working and data is preserved', () => {
     const byId = new Map();
     const store = {
         fbe_record_marks_v1: { 'b|t': [{ recordId: 'r1', tag: 'important', title: '重要记录', note: '保留' }] },
@@ -212,57 +212,33 @@ test('v0.22.0 runtime: preset switch previews diff, honors cancel/confirm, and n
         mountLauncherUI();
         globalThis.api = {
             getSettings: () => ({ ...settings }),
-            applyFeaturePreset,
         };
     })();`, env, { timeout: 2000 });
 
     const root = byId.get('fbe-launcher-root');
     assert.ok(root, 'launcher root should mount');
-    const getPresetBtn = (key) => findButtons(root).find(b => b.dataset.presetKey === key);
-    const btnLite = getPresetBtn('lite');
-    const btnStd = getPresetBtn('standard');
-    const btnPro = getPresetBtn('pro');
-    assert.ok(btnLite && btnStd && btnPro, 'all 3 preset buttons should render');
+    // v0.23.4: the legacy "模式：精简/标准/专业" row must no longer render.
+    const buttons = findButtons(root);
+    assert.equal(buttons.some(b => b.dataset && b.dataset.presetKey), false, 'no preset switch buttons should render');
+    assert.equal(buttons.some(b => String(b.className || '').includes('fbe-preset-btn')), false);
+    const rootText = collectText(root);
+    assert.equal(rootText.includes('模式：'), false);
+    assert.equal(rootText.includes('精简('), false);
+    assert.equal(rootText.includes('自定义'), false);
 
-    // Fresh install boot -> standard (10 items)
+    // Fresh install boot -> standard (10 items) via internal default, without any preset row UI.
     assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'standard');
+    assert.equal(helpers.NEW_USER_DEFAULT_PRESET, 'standard');
 
-    // Clicking already active standard preset -> no modal, toast only
-    btnStd.click();
-    assert.equal(byId.get('fbe-modal-overlay'), undefined);
-    assert.match(byId.get('fbe-toast')?.textContent || '', /当前已是「标准模式」/);
-
-    // Clicking pro -> opens diff preview modal; Cancel leaves settings untouched
-    btnPro.click();
-    const modal1 = byId.get('fbe-modal-overlay');
-    assert.ok(modal1, 'should open diff preview modal');
-    const modal1Text = collectText(modal1);
-    assert.match(modal1Text, /将开启（3 项）/);
-    assert.match(modal1Text, /完整保留/);
-    const cancelBtn = findButtons(modal1).find(b => b.textContent === '取消');
-    assert.ok(cancelBtn);
-    cancelBtn.click();
-    assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'standard');
-
-    // Clicking pro -> Confirm applies 13 items and preserves personal data
-    btnPro.click();
-    const modal2 = byId.get('fbe-modal-overlay');
-    const confirmBtn = findButtons(modal2).find(b => b.textContent.includes('确认切换'));
-    assert.ok(confirmBtn);
-    confirmBtn.click();
-    assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'pro');
-    assert.equal(Object.values(env.api.getSettings()).filter(Boolean).length, 13);
-    assert.equal(helpers.detectActivePreset(store.fbe_settings_v1), 'pro');
-
-    // Clicking lite (9 items) -> Confirm disables 6 items, enables 2 items, ZERO personal data deleted
-    btnLite.click();
-    const modal3 = byId.get('fbe-modal-overlay');
-    const modal3Text = collectText(modal3);
-    assert.match(modal3Text, /将开启（2 项）/);
-    assert.match(modal3Text, /将关闭（6 项）/);
-    findButtons(modal3).find(b => b.textContent.includes('确认切换')).click();
-    assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'lite');
-    assert.equal(Object.values(env.api.getSettings()).filter(Boolean).length, 9);
+    // Feature slider switches still mount and work; personal data stays untouched.
+    const pills = buttons.filter(b => String(b.className || '').includes('fbe-feature-pill'));
+    assert.equal(pills.length, helpers.FEATURE_LIST.length);
+    const toggledKey = pills[0].parentElement.dataset.featureKey;
+    assert.ok(toggledKey, 'feature pill should belong to a feature row');
+    const before = env.api.getSettings()[toggledKey];
+    pills[0].click();
+    assert.equal(env.api.getSettings()[toggledKey], !before);
+    assert.equal(store.fbe_settings_v1[toggledKey], !before);
     assert.equal(store.fbe_record_marks_v1['b|t'].length, 1);
     assert.equal(store.fbe_filter_snapshots_v1.length, 1);
     assert.equal(store.fbe_work_state_snapshots_v1['b|t'].length, 1);
@@ -292,5 +268,7 @@ test('v0.22.0 dead-code cleanup: zero legacy symbols, overlays, keys, stubs, or 
     // Active nav helpers required by Alt+K globalCommandSearch must remain intact
     assert.match(source, /function getCurrentNavMeta\(/);
     assert.match(source, /function jumpToNavEntry\(/);
-    assert.match(source, /fbe-preset-bar/);
+    assert.doesNotMatch(source, /fbe-preset-bar/);
+    assert.doesNotMatch(source, /applyFeaturePreset/);
+    assert.match(source, /fbe-feature-pill/);
 });

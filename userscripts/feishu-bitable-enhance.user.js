@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.23.3
-// @description  飞书多维表格增强脚本（v0.23.3，共 20 项功能）：将菜单内全部功能模块开关统一改为滑动开关样式；保留筛选面板只看显示字段开关、个人筛选按钮位置、填色分层修复、大型表格内部状态定位修复、三档预设与历史遗留代码清理。
+// @version      0.23.4
+// @description  飞书多维表格增强脚本（v0.23.4，共 20 项功能）：移除菜单内「模式：精简/标准/专业」预设切换行，保持功能滑块开关与筛选面板只看显示字段开关；保留个人筛选按钮位置、填色分层修复、大型表格内部状态定位修复与历史遗留代码清理。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.23.3';
+        : '0.23.4';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -3010,16 +3010,6 @@
     let settings = resolveInitialSettings(readStorage(SETTINGS_KEY, null));
     let launcherPosition = readStorage(POSITION_KEY, null);
 
-    function applyFeaturePreset(presetKey) {
-        const diff = diffPresetSettings(settings, presetKey);
-        if (!diff) return { ok: false, message: '未找到指定预设模式' };
-        const res = updateSettings(diff.nextSettings);
-        if (res.ok) {
-            showFbeToast(`已切换到「${diff.preset.label}」（开启 ${diff.preset.keys.length} 项，个人数据已保留）`);
-        }
-        return { ok: true, persisted: res.ok, preset: diff.preset, diff };
-    }
-
     function updateSettings(patch) {
         settings = normalizeSettings({ ...settings, ...patch });
         const res = writeStorage(SETTINGS_KEY, settings);
@@ -5897,56 +5887,6 @@
                 padding: 3px;
                 border-radius: 8px;
                 background: #f2f3f5;
-            }
-            #${UI_ROOT_ID} .fbe-preset-bar {
-                display: flex;
-                align-items: center;
-                gap: 4px;
-                margin-bottom: 7px;
-                padding: 4px 6px;
-                border: 1px solid #eff0f1;
-                border-radius: 7px;
-                background: #fafbfc;
-                font-size: 11px;
-            }
-            #${UI_ROOT_ID} .fbe-preset-label {
-                color: #646a73;
-                white-space: nowrap;
-                flex-shrink: 0;
-            }
-            #${UI_ROOT_ID} .fbe-preset-btn {
-                flex: 1;
-                padding: 3px 4px;
-                border: 1px solid #dee0e3;
-                border-radius: 5px;
-                background: #ffffff;
-                color: #4e5969;
-                font: 500 11px/1.3 inherit;
-                cursor: pointer;
-                white-space: nowrap;
-                transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-            }
-            #${UI_ROOT_ID} .fbe-preset-btn:hover {
-                border-color: #3370ff;
-                color: #3370ff;
-            }
-            #${UI_ROOT_ID} .fbe-preset-btn.is-active {
-                background: #eef3ff;
-                border-color: #3370ff;
-                color: #3370ff;
-                font-weight: 600;
-            }
-            #${UI_ROOT_ID} .fbe-preset-custom {
-                padding: 1px 5px;
-                border-radius: 999px;
-                background: #f2f3f5;
-                color: #646a73;
-                font-size: 10px;
-                white-space: nowrap;
-                flex-shrink: 0;
-            }
-            #${UI_ROOT_ID} .fbe-preset-custom[hidden] {
-                display: none !important;
             }
             #${UI_ROOT_ID} .fbe-tab {
                 flex: 1;
@@ -11764,63 +11704,6 @@
 
         header.append(title, versionTag);
 
-        const presetBar = document.createElement('div');
-        presetBar.className = 'fbe-preset-bar';
-        presetBar.setAttribute('aria-label', '使用模式预设');
-        const presetLabel = document.createElement('span');
-        presetLabel.className = 'fbe-preset-label';
-        presetLabel.textContent = '模式：';
-        presetBar.append(presetLabel);
-
-        const presetButtons = new Map();
-        for (const preset of FEATURE_PRESETS) {
-            const pBtn = document.createElement('button');
-            pBtn.type = 'button';
-            pBtn.className = 'fbe-preset-btn';
-            pBtn.dataset.presetKey = preset.key;
-            pBtn.textContent = `${preset.shortLabel}(${preset.keys.length})`;
-            pBtn.title = `${preset.label} · 适用：${preset.audience}`;
-            pBtn.addEventListener('click', (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                const diff = diffPresetSettings(settings, preset.key);
-                if (!diff) return;
-                if (diff.toEnable.length === 0 && diff.toDisable.length === 0) {
-                    showFbeToast(`当前已是「${preset.label}」`);
-                    return;
-                }
-                const lines = [`适用人群：${preset.audience}（开启 ${preset.keys.length} 项）`];
-                if (diff.toEnable.length > 0) {
-                    lines.push(`将开启（${diff.toEnable.length} 项）：${diff.toEnable.map(f => f.label).join('、')}`);
-                }
-                if (diff.toDisable.length > 0) {
-                    lines.push(`将关闭（${diff.toDisable.length} 项）：${diff.toDisable.map(f => f.label).join('、')}`);
-                }
-                lines.push('提示：仅调整功能开关，您的个人标记、筛选、视图设置与快照数据均完整保留。');
-                showModalDialog({
-                    title: `切换到「${preset.label}」`,
-                    body: lines.join('\n'),
-                    danger: false,
-                    buttons: [
-                        { label: '取消', variant: 'secondary' },
-                        {
-                            label: '确认切换',
-                            variant: 'primary',
-                            autoFocus: true,
-                            onClick: () => applyFeaturePreset(preset.key),
-                        },
-                    ],
-                });
-            });
-            presetButtons.set(preset.key, pBtn);
-            presetBar.append(pBtn);
-        }
-        const presetCustomTag = document.createElement('span');
-        presetCustomTag.className = 'fbe-preset-custom';
-        presetCustomTag.textContent = '自定义';
-        presetCustomTag.hidden = true;
-        presetBar.append(presetCustomTag);
-
         const tabBar = document.createElement('div');
         tabBar.className = 'fbe-tabs';
         tabBar.setAttribute('role', 'tablist');
@@ -12539,7 +12422,7 @@
         statusEl.setAttribute('role', 'status');
         statusEl.hidden = true;
 
-        menu.append(header, presetBar, tabBar, ...tabPanels.values(), footer, statusEl);
+        menu.append(header, tabBar, ...tabPanels.values(), footer, statusEl);
         root.append(launcher, menu);
         document.body.append(root);
         shortcutHandles = createShortcutCheatSheet(root, () => {
@@ -12763,13 +12646,6 @@
                 entry.pill.setAttribute('aria-pressed', String(active));
                 entry.pill.title = active ? '点击关闭' : '点击开启';
             }
-            const activePreset = detectActivePreset(settings);
-            for (const [pKey, pBtn] of presetButtons) {
-                const isCur = pKey === activePreset;
-                pBtn.classList.toggle('is-active', isCur);
-                pBtn.setAttribute('aria-pressed', String(isCur));
-            }
-            presetCustomTag.hidden = activePreset !== 'custom';
             if (pluginCard) {
                 pluginCard.hidden = settings.pluginFavorites !== true;
             }
