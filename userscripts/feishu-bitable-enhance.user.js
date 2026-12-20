@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.23.2
-// @description  飞书多维表格增强脚本（v0.23.2，共 20 项功能）：在筛选面板「设置筛选条件」后新增「只看显示字段」滑动开关，可随时切换隐藏或展示本视图隐藏字段；保留个人筛选按钮位置、筛选字段过滤、填色分层、大型表格内部状态定位、三档预设与历史遗留代码清理。
+// @version      0.23.3
+// @description  飞书多维表格增强脚本（v0.23.3，共 20 项功能）：将菜单内全部功能模块开关统一改为滑动开关样式；保留筛选面板只看显示字段开关、个人筛选按钮位置、填色分层修复、大型表格内部状态定位修复、三档预设与历史遗留代码清理。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.23.2';
+        : '0.23.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -6030,19 +6030,38 @@
                 line-height: 1.3;
             }
             #${UI_ROOT_ID} .fbe-feature-pill {
+                position: relative;
                 flex-shrink: 0;
-                padding: 2px 8px;
+                width: 32px;
+                height: 18px;
+                padding: 0;
                 border: none;
-                border-radius: 999px;
-                font-size: 11px;
-                font-weight: 600;
-                background: #f2f3f5;
-                color: #646a73;
+                border-radius: 9px;
+                background: #c9cdd4;
                 cursor: pointer;
+                transition: background-color 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-feature-pill::after {
+                content: '';
+                position: absolute;
+                top: 2px;
+                left: 2px;
+                width: 14px;
+                height: 14px;
+                border-radius: 50%;
+                background: #ffffff;
+                box-shadow: 0 1px 2px rgba(31, 35, 41, 0.25);
+                transition: transform 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-feature-pill:focus-visible {
+                outline: 2px solid #bacefd;
+                outline-offset: 2px;
             }
             #${UI_ROOT_ID} .fbe-feature-btn.is-on .fbe-feature-pill {
                 background: #3370ff;
-                color: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-feature-btn.is-on .fbe-feature-pill::after {
+                transform: translateX(14px);
             }
             #${UI_ROOT_ID} .fbe-plugin-card {
                 display: grid;
@@ -11887,6 +11906,7 @@
             pill.className = 'fbe-feature-pill';
             pill.setAttribute('role', 'switch');
             pill.setAttribute('aria-label', `开关「${item.label}」`);
+            pill.title = '点击开启';
             pill.addEventListener('click', (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -12741,7 +12761,7 @@
                 entry.btn.classList.toggle('is-on', active);
                 entry.pill.setAttribute('aria-checked', String(active));
                 entry.pill.setAttribute('aria-pressed', String(active));
-                entry.pill.textContent = active ? '开' : '关';
+                entry.pill.title = active ? '点击关闭' : '点击开启';
             }
             const activePreset = detectActivePreset(settings);
             for (const [pKey, pBtn] of presetButtons) {
