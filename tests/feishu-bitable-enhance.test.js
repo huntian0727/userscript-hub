@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.21.1 release and preserves hub update URLs', () => {
+test('metadata defines v0.21.4 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.21.1');
+    assert.equal(meta.version, '0.21.4');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -234,8 +234,8 @@ test('metadata defines v0.21.1 release and preserves hub update URLs', () => {
     assert.match(source, /fbe-personal-filter-chip/);
     assert.match(source, /applyPersonalFilterCollapse/);
     assert.match(source, /保存到公共视图/);
-    assert.match(source, /清除筛选/);
-    assert.match(source, /打开筛选快照/);
+    assert.match(source, /清除个人筛选/);
+    assert.match(source, /打开我的筛选/);
     for (const item of helpers.FEATURE_LIST) {
         assert.ok(helpers.FEATURE_CATEGORIES.some(c => c.key === item.category), `${item.key} should belong to a tab`);
     }
@@ -607,16 +607,24 @@ test('v0.17.0 #24 config backup helpers build, validate, strip unknown keys, sum
         fbe_record_marks_v1: { 'b|t': [{ recordId: 'rec1', tag: 'important', title: 'A' }] },
         evil_secret_key: 'must-not-export',
     };
-    const payload = helpers.buildConfigBackupPayload((k) => store[k], '0.17.0', '2026-12-19T15:45:00.000Z');
+    const payload = helpers.buildConfigBackupPayload((k) => store[k], '0.21.3', '2026-12-20T07:00:00.000Z');
     assert.equal(payload.schemaVersion, 1);
+    assert.equal(payload.scope, 'preferences');
+    assert.equal(payload.includesBusinessData, false);
     assert.equal(Object.prototype.hasOwnProperty.call(payload.data, 'evil_secret_key'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(payload.data, 'fbe_record_marks_v1'), false);
+
+    const fullPayload = helpers.buildConfigBackupPayload((k) => store[k], '0.21.3', '2026-12-20T07:00:00.000Z', { includeBusinessData: true });
+    assert.equal(fullPayload.scope, 'full');
+    assert.equal(fullPayload.includesBusinessData, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(fullPayload.data, 'fbe_record_marks_v1'), true);
 
     // Invalid JSON / missing data
     assert.equal(helpers.parseConfigBackupPayload('{bad json').ok, false);
     assert.equal(helpers.parseConfigBackupPayload('{"foo":1}').ok, false);
 
     // Strip unknown keys on import
-    const injected = JSON.stringify({ ...payload, data: { ...payload.data, sneaky_key: 'drop-me' } });
+    const injected = JSON.stringify({ ...fullPayload, data: { ...fullPayload.data, sneaky_key: 'drop-me' } });
     const parsed = helpers.parseConfigBackupPayload(injected);
     assert.equal(parsed.ok, true);
     assert.equal(Object.prototype.hasOwnProperty.call(parsed.payload.data, 'sneaky_key'), false);
@@ -701,7 +709,7 @@ test('v0.18.0 header copy (Bitable + Excel) and schemaDiff auto-10 / manual long
     assert.match(source, /场景 1 · 复制到另一张多维表/);
     assert.match(source, /场景 2 · 复制到 Excel \/ WPS/);
     // Regression: schemaDiff snapshot card stays compact without wrapping buttons or truncating field count
-    assert.match(source, /titleEl\.textContent = '🔍 结构快照'/);
+    assert.match(source, /titleEl\.textContent = '🔍 结构变更记录'/);
     assert.match(source, /saveSnapBtn\.textContent = '＋ 保存基线'/);
     const snapMetaCss = source.match(/\.fbe-snap-meta\s*\{[^}]*\}/)?.[0] || '';
     assert.ok(snapMetaCss.includes('flex-shrink: 0'));
