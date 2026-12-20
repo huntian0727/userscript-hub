@@ -125,6 +125,10 @@ function createSandbox(initialStore = {}, options = {}) {
         getBoundingClientRect: () => ({ top: 0, left: 0, width: 600, height: 400 }),
         __reactFiberTest: { stateNode: { activeModuleStore: ams, getActiveTableAndView() {} } },
     };
+    if (options.canvasFiber) {
+        delete canvas.__reactFiberTest;
+        canvas.parentElement = { __reactFiber$test: options.canvasFiber };
+    }
 
     const body = makeNode('body');
     const document = {
@@ -170,6 +174,7 @@ function createSandbox(initialStore = {}, options = {}) {
         globalThis.api = {
             showTextHoverPreview, hideTextHoverPreview, scheduleHoverPreview, isInsideHoverPreview,
             findTruncatedDomPreviewElement,
+            getInternalBitableFaster,
             isEditableKeyboardTarget,
             saveManualSchemaBaseline,
             buildGlobalCommandItems,
@@ -222,6 +227,38 @@ test('UX-01: long hover preview becomes interactive/scrollable, supports pinning
     s.api.hideTextHoverPreview(true);
     assert.equal(tip.classList.contains('is-visible'), false);
     assert.equal(tip.classList.contains('is-pinned'), false);
+});
+
+test('v0.22.2: internal bitable store is found via canvas ancestor chain even in huge fiber trees', () => {
+    function makeFiber(stateNode = null) {
+        return { stateNode, return: null, sibling: null, child: null };
+    }
+    const activeStore = {
+        activeModuleStore: { activeView: { id: 'A', name: '基础表格-不开放' }, activeTable: { id: 'T', name: '4-1 中心进展&入组数据' } },
+        getActiveTableAndView() { return {}; },
+    };
+    const activeFiber = makeFiber(activeStore);
+    const leaf = makeFiber(null);
+    leaf.return = activeFiber;
+    const branchTop = makeFiber(null);
+    activeFiber.return = branchTop;
+    const root = makeFiber(null);
+    branchTop.return = root;
+
+    // Simulate a large sidebar tree (>30k fibers) that is visited before the canvas branch.
+    let cursor = makeFiber(null);
+    root.child = cursor;
+    cursor.return = root;
+    for (let i = 0; i < 32000; i += 1) {
+        const next = makeFiber(null);
+        next.return = cursor;
+        cursor.child = next;
+        cursor = next;
+    }
+    cursor.sibling = branchTop;
+
+    const s = createSandbox({}, { canvasFiber: leaf });
+    assert.equal(s.api.getInternalBitableFaster(), activeStore);
 });
 
 test('v0.22.1: hover preview never concatenates toolbar/action groups and still previews real truncated text', () => {

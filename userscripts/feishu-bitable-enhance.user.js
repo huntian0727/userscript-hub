@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.22.1
-// @description  飞书多维表格增强脚本（v0.22.1，共 19 项功能）：修复长文本悬停预览误把工具栏标签拼成长提示的问题；保留精简/标准/专业三套使用模式预设（新安装默认标准模式，老用户升级保留原配置）与历史遗留死代码清理。
+// @version      0.22.2
+// @description  飞书多维表格增强脚本（v0.22.2，共 19 项功能）：修复大型多维表格中因侧边栏节点过多导致内部数据定位失败的问题，恢复表格颜色标记、长文本预览、我的筛选、我的视图设置、记录详情、表头复制等功能；保留精简/标准/专业三档预设与工具栏悬停提示修复。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -4147,10 +4147,20 @@
 
     let cachedInternalFaster = null;
 
+    function isInternalBitableFasterNode(node) {
+        return Boolean(
+            node
+            && typeof node === 'object'
+            && node.activeModuleStore?.activeView
+            && typeof node.getActiveTableAndView === 'function'
+        );
+    }
+
     function getInternalBitableFaster() {
-        if (cachedInternalFaster && cachedInternalFaster.activeModuleStore?.activeView) {
+        if (isInternalBitableFasterNode(cachedInternalFaster)) {
             return cachedInternalFaster;
         }
+        cachedInternalFaster = null;
         const canvas = document.querySelector('.faster-view canvas, canvas[faster="1"], #bitable-container canvas');
         if (!canvas) return null;
         let fiber = null;
@@ -4164,19 +4174,28 @@
             if (ck) fiber = canvas[ck];
         }
         if (!fiber) return null;
-        while (fiber.return) fiber = fiber.return;
-        const stack = [fiber];
+        // Fast path: in large bases the sidebar tree can contain thousands of fibers before the
+        // active store, so inspect the canvas ancestor chain first instead of traversing everything.
+        let ancestor = fiber;
+        for (let depth = 0; ancestor && depth < 400; depth += 1, ancestor = ancestor.return) {
+            if (isInternalBitableFasterNode(ancestor.stateNode)) {
+                cachedInternalFaster = ancestor.stateNode;
+                return cachedInternalFaster;
+            }
+        }
+        let root = fiber;
+        while (root.return) root = root.return;
+        const stack = [root];
         const seen = new Set();
         let guard = 0;
-        while (stack.length && guard < 6000) {
+        while (stack.length && guard < 50000) {
             guard += 1;
             const f = stack.pop();
             if (!f || seen.has(f)) continue;
             seen.add(f);
-            const sn = f.stateNode;
-            if (sn && typeof sn === 'object' && sn.activeModuleStore?.activeView && typeof sn.getActiveTableAndView === 'function') {
-                cachedInternalFaster = sn;
-                return sn;
+            if (isInternalBitableFasterNode(f.stateNode)) {
+                cachedInternalFaster = f.stateNode;
+                return cachedInternalFaster;
             }
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
