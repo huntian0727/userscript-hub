@@ -9,12 +9,12 @@ const userscriptPath = require.resolve('../userscripts/feishu-bitable-enhance.us
 const source = fs.readFileSync(userscriptPath, 'utf8');
 const helpers = require(userscriptPath);
 
-test('v0.22.0 presets: exact counts (lite=8, standard=9, pro=12) and valid keys', () => {
+test('v0.22.0 presets: exact counts (lite=9, standard=10, pro=13) and valid keys', () => {
     assert.equal(helpers.NEW_USER_DEFAULT_PRESET, 'standard');
     assert.deepEqual(helpers.FEATURE_PRESETS.map(p => p.key), ['lite', 'standard', 'pro']);
 
     const allKeys = new Set(Object.keys(helpers.DEFAULT_SETTINGS));
-    const expectedCounts = { lite: 8, standard: 9, pro: 12 };
+    const expectedCounts = { lite: 9, standard: 10, pro: 13 };
 
     for (const [presetKey, count] of Object.entries(expectedCounts)) {
         const preset = helpers.FEATURE_PRESETS.find(p => p.key === presetKey);
@@ -67,21 +67,22 @@ test('v0.22.0 presets: detectActivePreset returns custom on tweak and diffPreset
     assert.deepEqual(diffSame.toDisable, []);
 });
 
-test('v0.22.0 resolveInitialSettings: fresh install defaults to standard (9), existing user upgrade preserves all saved toggles', () => {
-    // Fresh install (null / undefined / malformed) -> standard (9 items)
+test('v0.22.0 resolveInitialSettings: fresh install defaults to standard (10), existing user upgrade preserves all saved toggles', () => {
+    // Fresh install (null / undefined / malformed) -> standard (10 items)
     for (const raw of [null, undefined, '', 42, []]) {
         const resolved = helpers.resolveInitialSettings(raw);
         assert.equal(helpers.detectActivePreset(resolved), 'standard');
-        assert.equal(Object.values(resolved).filter(Boolean).length, 9);
+        assert.equal(Object.values(resolved).filter(Boolean).length, 10);
     }
 
-    // Existing user upgrading from v0.21.4 (had all 19 true except 1 manually disabled)
+    // Existing user upgrading from older version (had all 20 true except 1 manually disabled)
     const oldSaved = { ...helpers.DEFAULT_SETTINGS, disableMentionNotify: false };
     const upgraded = helpers.resolveInitialSettings(oldSaved);
     assert.equal(upgraded.disableMentionNotify, false);
     assert.equal(upgraded.cellColorMarks, true);
     assert.equal(upgraded.schemaExport, true);
-    assert.equal(Object.values(upgraded).filter(Boolean).length, 18);
+    assert.equal(upgraded.filterOnlyVisibleFields, true);
+    assert.equal(Object.values(upgraded).filter(Boolean).length, 19);
 
     // Partial legacy object (missing newly added keys) still uses normalizeSettings defaults without clobbering
     const partial = helpers.resolveInitialSettings({ recordMarks: false, viewGuard: true });
@@ -223,7 +224,7 @@ test('v0.22.0 runtime: preset switch previews diff, honors cancel/confirm, and n
     const btnPro = getPresetBtn('pro');
     assert.ok(btnLite && btnStd && btnPro, 'all 3 preset buttons should render');
 
-    // Fresh install boot -> standard (9 items)
+    // Fresh install boot -> standard (10 items)
     assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'standard');
 
     // Clicking already active standard preset -> no modal, toast only
@@ -243,17 +244,17 @@ test('v0.22.0 runtime: preset switch previews diff, honors cancel/confirm, and n
     cancelBtn.click();
     assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'standard');
 
-    // Clicking pro -> Confirm applies 12 items and preserves personal data
+    // Clicking pro -> Confirm applies 13 items and preserves personal data
     btnPro.click();
     const modal2 = byId.get('fbe-modal-overlay');
     const confirmBtn = findButtons(modal2).find(b => b.textContent.includes('确认切换'));
     assert.ok(confirmBtn);
     confirmBtn.click();
     assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'pro');
-    assert.equal(Object.values(env.api.getSettings()).filter(Boolean).length, 12);
+    assert.equal(Object.values(env.api.getSettings()).filter(Boolean).length, 13);
     assert.equal(helpers.detectActivePreset(store.fbe_settings_v1), 'pro');
 
-    // Clicking lite (8 items) -> Confirm disables 6 items, enables 2 items, ZERO personal data deleted
+    // Clicking lite (9 items) -> Confirm disables 6 items, enables 2 items, ZERO personal data deleted
     btnLite.click();
     const modal3 = byId.get('fbe-modal-overlay');
     const modal3Text = collectText(modal3);
@@ -261,7 +262,7 @@ test('v0.22.0 runtime: preset switch previews diff, honors cancel/confirm, and n
     assert.match(modal3Text, /将关闭（6 项）/);
     findButtons(modal3).find(b => b.textContent.includes('确认切换')).click();
     assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'lite');
-    assert.equal(Object.values(env.api.getSettings()).filter(Boolean).length, 8);
+    assert.equal(Object.values(env.api.getSettings()).filter(Boolean).length, 9);
     assert.equal(store.fbe_record_marks_v1['b|t'].length, 1);
     assert.equal(store.fbe_filter_snapshots_v1.length, 1);
     assert.equal(store.fbe_work_state_snapshots_v1['b|t'].length, 1);

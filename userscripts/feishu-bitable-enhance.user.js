@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.22.3
-// @description  飞书多维表格增强脚本（v0.22.3，共 19 项功能）：修复表格填色覆盖层层级过高、盖住筛选弹窗等飞书浮层的问题；保留大型表格内部数据定位修复、三档使用模式预设与工具栏悬停提示修复。
+// @version      0.23.0
+// @description  飞书多维表格增强脚本（v0.23.0，共 20 项功能）：新增「筛选字段只看显示」，筛选条件选择字段时仅列出当前视图可见字段并支持搜索；保留填色分层、大型表格内部状态定位、三档使用模式预设与历史遗留代码清理。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.22.0';
+        : '0.23.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -57,6 +57,7 @@
         textHoverPreview: true,
         recentPeopleFirst: true,
         filterSnapshots: true,
+        filterOnlyVisibleFields: true,
         shortcutCheatSheet: true,
         excelMappingGuide: true,
         impactScopeHints: true,
@@ -100,6 +101,12 @@
             key: 'filterSnapshots',
             label: '我的筛选',
             hint: '仅保存筛选条件（留在飞书筛选面板内，不改动排序/分组或公共视图）',
+            category: 'view',
+        },
+        {
+            key: 'filterOnlyVisibleFields',
+            label: '筛选字段只看显示',
+            hint: '筛选条件选择字段时，下拉仅列出当前视图可见字段（支持搜索）',
             category: 'view',
         },
         {
@@ -205,6 +212,7 @@
             audience: 'Excel 迁移者 / 新员工',
             keys: Object.freeze([
                 'viewGuard',
+                'filterOnlyVisibleFields',
                 'textHoverPreview',
                 'shortcutCheatSheet',
                 'excelMappingGuide',
@@ -222,6 +230,7 @@
             keys: Object.freeze([
                 'viewGuard',
                 'filterSnapshots',
+                'filterOnlyVisibleFields',
                 'textHoverPreview',
                 'shortcutCheatSheet',
                 'impactScopeHints',
@@ -240,6 +249,7 @@
                 'viewGuard',
                 'fieldConfigOnlyVisible',
                 'filterSnapshots',
+                'filterOnlyVisibleFields',
                 'textHoverPreview',
                 'shortcutCheatSheet',
                 'impactScopeHints',
@@ -2927,6 +2937,7 @@
             computeClippedHorizontalSpan,
             computeGridDataBounds,
             FILTER_OPERATOR_LABELS,
+            buildFilterFieldPickerOptions,
             DEFAULT_SETTINGS,
             FEATURE_LIST,
             FEATURE_CATEGORIES,
@@ -5486,6 +5497,225 @@
     }
 
     // =========================================================================
+    // Feature: 筛选字段只看显示（筛选条件下拉仅列出当前视图可见字段）
+    // =========================================================================
+
+    const FILTER_FIELD_NATIVE_HIDDEN_CLASS = 'fbe-filter-field-native-hidden';
+    let filterFieldPickerScanScheduled = false;
+
+    function buildFilterFieldPickerOptions(snap) {
+        const fields = snap?.fields || {};
+        let ids = [];
+        try {
+            const fromView = snap?.activeView?.getVisibleFields?.();
+            if (Array.isArray(fromView)) ids = fromView;
+        } catch { /* ignore */ }
+        if (!ids.length && Array.isArray(snap?.ams?.activeViewVisibleFields)) {
+            ids = snap.ams.activeViewVisibleFields;
+        }
+        if (!ids.length) ids = Object.keys(fields);
+        const seen = new Set();
+        const options = [];
+        for (const id of ids) {
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            const field = fields[id];
+            const name = cleanText(field?.name || field?._name || '');
+            if (!name) continue;
+            options.push({ id, name, type: field?.type });
+        }
+        const totalCount = Object.keys(fields).length;
+        return {
+            options,
+            totalCount,
+            hiddenCount: Math.max(0, totalCount - options.length),
+        };
+    }
+
+    function teardownFilterFieldPickers() {
+        document.querySelectorAll('.fbe-filter-field-picker').forEach(el => el.remove());
+        document.querySelectorAll(`.bitable-auto-test--condition-field-options.${FILTER_FIELD_NATIVE_HIDDEN_CLASS}`)
+            .forEach(el => el.classList.remove(FILTER_FIELD_NATIVE_HIDDEN_CLASS));
+    }
+
+    function setHiddenNativeSearchValue(input, value) {
+        if (!input) return;
+        try {
+            const proto = Object.getPrototypeOf(input);
+            const descriptor = Object.getOwnPropertyDescriptor(proto, 'value')
+                || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+            if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(input, value);
+            else input.value = value;
+        } catch {
+            input.value = value;
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function findNativeFilterFieldOptionItem(root, field) {
+        if (!root) return null;
+        const items = Array.from(root.querySelectorAll('.bitable-dropdown-select__item'));
+        for (const item of items) {
+            const fk = Object.keys(item).find(k => k.startsWith('__reactFiber'));
+            let fiber = fk ? item[fk] : null;
+            for (let depth = 0; fiber && depth < 5; depth += 1, fiber = fiber.return) {
+                const value = fiber.memoizedProps?.value;
+                if (value === field.id || value?.value === field.id) return item;
+            }
+        }
+        // Fallback when React fiber metadata is unavailable: exact visible text.
+        return items.find(item => cleanText(item.textContent) === field.name) || null;
+    }
+
+    function clickNativeFilterFieldOption(root, field) {
+        if (!root || !root.isConnected) return false;
+        const input = root.querySelector('input');
+        if (!input) return false;
+        setHiddenNativeSearchValue(input, field.name);
+        const tryClick = () => {
+            const item = findNativeFilterFieldOptionItem(root, field);
+            if (!item) return false;
+            item.click();
+            return true;
+        };
+        if (tryClick()) return true;
+        let tries = 0;
+        const retry = () => {
+            if (!root.isConnected || tries >= 20) return;
+            tries += 1;
+            if (tryClick()) return;
+            setTimeout(retry, 35);
+        };
+        setTimeout(retry, 35);
+        return true;
+    }
+
+    function renderFilterFieldPickerList(list, emptyEl, fields, query, onSelect) {
+        const q = cleanText(query).toLowerCase();
+        const matched = fields.filter(field => !q || field.name.toLowerCase().includes(q));
+        list.textContent = '';
+        if (matched.length === 0) {
+            emptyEl.hidden = false;
+            emptyEl.textContent = fields.length === 0 ? '当前视图没有可见字段' : '没有匹配的可见字段';
+            return;
+        }
+        emptyEl.hidden = true;
+        const frag = document.createDocumentFragment();
+        for (const field of matched) {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'fbe-filter-field-picker-item';
+            item.dataset.fieldId = field.id;
+            item.title = field.name;
+            item.setAttribute('role', 'option');
+            const name = document.createElement('span');
+            name.className = 'fbe-filter-field-picker-name';
+            name.textContent = field.name;
+            item.append(name);
+            item.addEventListener('mousedown', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+            });
+            item.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onSelect(field);
+            });
+            frag.append(item);
+        }
+        list.append(frag);
+    }
+
+    function enhanceFilterFieldPicker(root) {
+        if (!settings.filterOnlyVisibleFields || !root || !root.isConnected) return;
+        const host = root.parentElement;
+        if (!host) return;
+        const existing = Array.from(host.children || [])
+            .find(child => child.classList?.contains?.('fbe-filter-field-picker'));
+        if (existing) {
+            if (!root.classList.contains(FILTER_FIELD_NATIVE_HIDDEN_CLASS)) {
+                root.classList.add(FILTER_FIELD_NATIVE_HIDDEN_CLASS);
+            }
+            return;
+        }
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return;
+        const data = buildFilterFieldPickerOptions(snap);
+        if (data.options.length === 0 || data.hiddenCount <= 0) return;
+
+        const picker = document.createElement('div');
+        picker.className = 'fbe-filter-field-picker';
+        picker.setAttribute('data-fbe-ui', '1');
+
+        const searchWrap = document.createElement('div');
+        searchWrap.className = 'fbe-filter-field-picker-search';
+        const searchInput = document.createElement('input');
+        searchInput.type = 'search';
+        searchInput.className = 'fbe-filter-field-picker-input';
+        searchInput.placeholder = '搜索当前视图字段';
+        searchInput.setAttribute('aria-label', '搜索当前视图字段');
+        searchWrap.append(searchInput);
+
+        const list = document.createElement('div');
+        list.className = 'fbe-filter-field-picker-list';
+        list.setAttribute('role', 'listbox');
+
+        const empty = document.createElement('div');
+        empty.className = 'fbe-filter-field-picker-empty';
+        empty.hidden = true;
+
+        const foot = document.createElement('div');
+        foot.className = 'fbe-filter-field-picker-foot';
+        foot.textContent = data.hiddenCount > 0
+            ? `仅显示本视图字段 ${data.options.length} 个（已过滤隐藏 ${data.hiddenCount} 个）`
+            : `仅显示本视图字段 ${data.options.length} 个`;
+
+        picker.append(searchWrap, list, empty, foot);
+        root.classList.add(FILTER_FIELD_NATIVE_HIDDEN_CLASS);
+        host.append(picker);
+
+        const rerender = () => renderFilterFieldPickerList(
+            list,
+            empty,
+            data.options,
+            searchInput.value,
+            (field) => {
+                if (!clickNativeFilterFieldOption(root, field)) {
+                    showFbeToast('未能定位飞书字段选项，请重试');
+                }
+            }
+        );
+        searchInput.addEventListener('input', rerender);
+        rerender();
+        setTimeout(() => {
+            try { searchInput.focus({ preventScroll: true }); } catch { /* ignore */ }
+        }, 30);
+    }
+
+    function scanFilterFieldPickers() {
+        if (!settings.filterOnlyVisibleFields || !document.body) return;
+        const roots = Array.from(document.querySelectorAll('.bitable-auto-test--condition-field-options'));
+        for (const root of roots) {
+            if (root.isConnected) enhanceFilterFieldPicker(root);
+        }
+        document.querySelectorAll('.fbe-filter-field-picker').forEach(picker => {
+            const host = picker.parentElement;
+            if (!host || !host.querySelector('.bitable-auto-test--condition-field-options')) {
+                picker.remove();
+            }
+        });
+    }
+
+    function scheduleFilterFieldPickerScan() {
+        if (!settings.filterOnlyVisibleFields || filterFieldPickerScanScheduled) return;
+        filterFieldPickerScanScheduled = true;
+        requestAnimationFrame(() => {
+            filterFieldPickerScanScheduled = false;
+            scanFilterFieldPickers();
+        });
+    }
+
+    // =========================================================================
     // Styles
     // =========================================================================
 
@@ -7177,6 +7407,87 @@
             }
             .fbe-filter-snapshot-status[hidden] {
                 display: none !important;
+            }
+
+            /* Filter condition field picker: only visible fields of the current view */
+            .bitable-dropdown-select__grouped-list.bitable-auto-test--condition-field-options.${FILTER_FIELD_NATIVE_HIDDEN_CLASS} {
+                display: none !important;
+            }
+            .fbe-filter-field-picker {
+                box-sizing: border-box;
+                width: 220px;
+                max-width: calc(100vw - 32px);
+                background: #ffffff;
+                color: #1f2329;
+                font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            .fbe-filter-field-picker-search {
+                padding: 6px 8px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            .fbe-filter-field-picker-input {
+                box-sizing: border-box;
+                width: 100%;
+                height: 28px;
+                padding: 0 8px;
+                border: 1px solid #dee0e3;
+                border-radius: 6px;
+                outline: none;
+                background: #f7f8fa;
+                color: #1f2329;
+                font: inherit;
+            }
+            .fbe-filter-field-picker-input:focus {
+                border-color: #3370ff;
+                background: #ffffff;
+            }
+            .fbe-filter-field-picker-list {
+                max-height: 300px;
+                overflow-y: auto;
+                padding: 4px 0;
+            }
+            .fbe-filter-field-picker-item {
+                display: flex;
+                align-items: center;
+                width: 100%;
+                height: 32px;
+                padding: 0 12px;
+                border: 0;
+                background: transparent;
+                color: #1f2329;
+                font: inherit;
+                text-align: left;
+                cursor: pointer;
+            }
+            .fbe-filter-field-picker-item:hover,
+            .fbe-filter-field-picker-item:focus-visible {
+                background: #f2f3f5;
+                outline: none;
+            }
+            .fbe-filter-field-picker-name {
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .fbe-filter-field-picker-empty {
+                padding: 12px 10px;
+                color: #8f959e;
+                font-size: 12px;
+                text-align: center;
+            }
+            .fbe-filter-field-picker-empty[hidden] {
+                display: none !important;
+            }
+            .fbe-filter-field-picker-foot {
+                padding: 6px 10px;
+                border-top: 1px solid #eff0f1;
+                color: #8f959e;
+                font-size: 11px;
+                line-height: 1.4;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
             }
 
             /* Lightweight toast feedback */
@@ -12367,6 +12678,11 @@
             restoreCollapsedFilterBars();
             removePersonalFilterChip();
         }
+        if (settings.filterOnlyVisibleFields) {
+            scheduleFilterFieldPickerScan();
+        } else {
+            teardownFilterFieldPickers();
+        }
         if (settings.impactScopeHints) {
             scheduleImpactHintsScan();
         } else {
@@ -12438,6 +12754,9 @@
                     if (settings.filterSnapshots) {
                         scheduleFilterSnapshotPanelScan();
                     }
+                    if (settings.filterOnlyVisibleFields) {
+                        scheduleFilterFieldPickerScan();
+                    }
                     if (settings.impactScopeHints) {
                         scheduleImpactHintsScan();
                     }
@@ -12476,6 +12795,7 @@
         applyPinnedFavoritesInRecentSection();
         scanAndInjectRecentPeople();
         scanAndInjectFilterSnapshotPanel();
+        scanFilterFieldPickers();
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
         scanRecordDetailDrawer();

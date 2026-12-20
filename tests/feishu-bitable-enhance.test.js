@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.22.3 release and preserves hub update URLs', () => {
+test('metadata defines v0.23.0 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.22.3');
+    assert.equal(meta.version, '0.23.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -166,6 +166,7 @@ test('metadata defines v0.22.3 release and preserves hub update URLs', () => {
         'fieldConfigOnlyVisible',
         'pluginFavorites',
         'filterSnapshots',
+        'filterOnlyVisibleFields',
         'textHoverPreview',
         'recentPeopleFirst',
         'shortcutCheatSheet',
@@ -205,6 +206,9 @@ test('metadata defines v0.22.3 release and preserves hub update URLs', () => {
     assert.equal(helpers.DEFAULT_SETTINGS.textHoverPreview, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recentPeopleFirst, true);
     assert.equal(helpers.DEFAULT_SETTINGS.filterSnapshots, true);
+    assert.equal(helpers.DEFAULT_SETTINGS.filterOnlyVisibleFields, true);
+    assert.match(source, /bitable-auto-test--condition-field-options/);
+    assert.match(source, /fbe-filter-field-picker/);
     assert.equal(helpers.DEFAULT_SETTINGS.shortcutCheatSheet, true);
     assert.equal(helpers.DEFAULT_SETTINGS.excelMappingGuide, true);
     assert.equal(helpers.DEFAULT_SETTINGS.impactScopeHints, true);
