@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.23.4
-// @description  飞书多维表格增强脚本（v0.23.4，共 20 项功能）：移除菜单内「模式：精简/标准/专业」预设切换行，保持功能滑块开关与筛选面板只看显示字段开关；保留个人筛选按钮位置、填色分层修复、大型表格内部状态定位修复与历史遗留代码清理。
+// @version      0.24.0
+// @description  飞书多维表格增强脚本（v0.24.0，共 20 项功能）：工作状态快照按钮移到个人筛选右侧，快捷键速查移入菜单标题行，新增每日首次打开自动检查更新并显示「有更新 / 已是最新」；保留功能滑块开关、筛选面板只看显示字段开关与历史修复。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.23.4';
+        : '0.24.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -34,6 +34,7 @@
     const FILTER_SNAPSHOTS_KEY = 'fbe_filter_snapshots_v1';
     const FILTER_CACHE_KEY = 'fbe_filter_cache_v1';
     const FILTER_HIDE_HIDDEN_FIELDS_KEY = 'fbe_filter_hide_hidden_fields_v1';
+    const UPDATE_CHECK_STORAGE_KEY = 'fbe_update_check_v1';
     const PEOPLE_USAGE_KEY = 'fbe_recent_people_v1';
     const SHORTCUT_PLATFORM_KEY = 'fbe_shortcut_platform_v1';
     const FIELD_HELPER_EXPANDED_KEY = 'fbe_field_helper_expanded_v1';
@@ -125,7 +126,7 @@
         {
             key: 'shortcutCheatSheet',
             label: '快捷键速查',
-            hint: '右下角 ⌨ 按钮或 Alt + / 呼出多维表格快捷键速查面板',
+            hint: '菜单标题右侧 ⌨ 按钮或 Alt + / 呼出多维表格快捷键速查面板',
             category: 'tools',
         },
         {
@@ -167,7 +168,7 @@
         {
             key: 'workStateSnapshots',
             label: '我的视图设置',
-            hint: '已外置到右下角 🎛 按钮，一键保存/切换「筛选 + 排序 + 分组 + 字段显隐」整套组合',
+            hint: '已外置到工具栏「个人筛选」右侧的 🎛 按钮，一键保存/切换「筛选 + 排序 + 分组 + 字段显隐」整套组合',
             category: 'personal',
         },
         {
@@ -328,6 +329,40 @@
             if (diff !== 0) return diff;
         }
         return 0;
+    }
+
+    function getLocalDateKey(input = new Date()) {
+        const date = input instanceof Date ? input : new Date(input);
+        if (!date || Number.isNaN(date.getTime())) return '';
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, '0');
+        const d = String(date.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+
+    function resolveUpdateCheckStatus(remoteVersion, localVersion) {
+        const remote = cleanText(remoteVersion || '');
+        if (!remote) return { status: 'error', remoteVersion: '' };
+        if (!localVersion || compareScriptVersions(remote, localVersion) > 0) {
+            return { status: 'update', remoteVersion: remote };
+        }
+        return { status: 'latest', remoteVersion: remote };
+    }
+
+    function normalizeUpdateCheckCache(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const status = raw.status === 'update' || raw.status === 'latest' || raw.status === 'error'
+            ? raw.status
+            : '';
+        if (!status) return null;
+        const date = typeof raw.date === 'string' ? raw.date : '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+        return {
+            date,
+            status,
+            remoteVersion: cleanText(raw.remoteVersion || '').slice(0, 40),
+            checkedAt: Number(raw.checkedAt) || 0,
+        };
     }
 
     function normalizeSettings(raw) {
@@ -2853,6 +2888,9 @@
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             compareScriptVersions,
+            getLocalDateKey,
+            resolveUpdateCheckStatus,
+            normalizeUpdateCheckCache,
             normalizeSettings,
             isFieldRowVisible,
             findFieldConfigRows,
@@ -5050,6 +5088,51 @@
     function removePersonalFilterChip() {
         const chip = document.getElementById('fbe-personal-filter-chip');
         if (chip) chip.remove();
+        const wsBtn = dockedWorkStateButton || document.querySelector('.fbe-ws-fab-btn');
+        if (wsBtn) mountWorkStateQuickButton(wsBtn);
+    }
+
+    let dockedWorkStateButton = null;
+    let workStateButtonMountScheduled = false;
+
+    function mountWorkStateQuickButton(btn) {
+        if (!btn) return;
+        const chip = document.getElementById('fbe-personal-filter-chip');
+        if (chip && chip.isConnected && chip.parentElement) {
+            if (chip.nextElementSibling !== btn) chip.insertAdjacentElement('afterend', btn);
+            return;
+        }
+        const colorCandidates = Array.from(document.querySelectorAll(
+            '.bitable-toolbar .toolbar-color-wrapper, .bitable-toolbar #base_view_color_toolbar_entry'
+        )).filter(el => !isFbeUiElement(el));
+        const colorWrapper = colorCandidates.find(isElementVisible) || null;
+        if (colorWrapper && colorWrapper.parentElement) {
+            if (colorWrapper.nextElementSibling !== btn) colorWrapper.insertAdjacentElement('afterend', btn);
+            return;
+        }
+        const toolbarLeft = document.querySelector('.bitable-toolbar .toolbar-left-group');
+        if (toolbarLeft) {
+            if (btn.parentElement !== toolbarLeft || toolbarLeft.lastElementChild !== btn) toolbarLeft.append(btn);
+            return;
+        }
+        const anchor = document.querySelector('.bitable-view-tab-bar')
+            || document.querySelector('.bitable-view-head-wrapper')
+            || document.getElementById(UI_ROOT_ID);
+        if (anchor) {
+            if (btn.parentElement !== anchor) anchor.append(btn);
+        } else if (!btn.isConnected) {
+            document.body.append(btn);
+        }
+    }
+
+    function scheduleWorkStateQuickButtonMount() {
+        if (workStateButtonMountScheduled || !dockedWorkStateButton) return;
+        workStateButtonMountScheduled = true;
+        requestAnimationFrame(() => {
+            workStateButtonMountScheduled = false;
+            if (!dockedWorkStateButton || dockedWorkStateButton.hidden) return;
+            mountWorkStateQuickButton(dockedWorkStateButton);
+        });
     }
 
     function mountPersonalFilterChip(wrap) {
@@ -5146,6 +5229,8 @@
         if (statusEl) statusEl.textContent = statusText || '个人筛选已生效（仅本地）';
         wrap.dataset.statusText = statusText || '';
         mountPersonalFilterChip(wrap);
+        const wsBtn = dockedWorkStateButton || document.querySelector('.fbe-ws-fab-btn');
+        if (wsBtn) mountWorkStateQuickButton(wsBtn);
     }
 
     function executeGlobalFilterSave(info = null, barInfo = null) {
@@ -5861,8 +5946,8 @@
             #${UI_ROOT_ID} .fbe-menu-header {
                 display: flex;
                 align-items: center;
-                justify-content: space-between;
-                gap: 8px;
+                justify-content: flex-start;
+                gap: 6px;
                 margin-bottom: 8px;
                 padding-bottom: 8px;
                 border-bottom: 1px solid #eff0f1;
@@ -5873,6 +5958,7 @@
                 color: #1f2329;
             }
             #${UI_ROOT_ID} .fbe-version-tag {
+                margin-left: auto;
                 padding: 1px 6px;
                 border-radius: 999px;
                 background: #f2f3f5;
@@ -6121,23 +6207,22 @@
             #${UI_ROOT_ID} .fbe-plugin-status {
                 color: #245bdb;
             }
-            /* Shortcut cheat sheet trigger + panel */
+            /* Shortcut cheat sheet trigger (inline in menu header) + panel */
             #${UI_ROOT_ID} .fbe-shortcut-btn {
-                position: absolute;
-                right: 0;
-                bottom: 42px;
-                display: grid;
-                place-items: center;
+                position: static;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                flex-shrink: 0;
                 box-sizing: border-box;
-                width: 32px;
-                height: 32px;
+                width: 24px;
+                height: 22px;
                 padding: 0;
                 border: 1px solid #dee0e3;
-                border-radius: 9px;
+                border-radius: 6px;
                 background: #ffffff;
                 color: #3370ff;
-                box-shadow: 0 2px 10px rgba(31, 35, 41, 0.14);
-                font: 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                font: 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
                 cursor: pointer;
                 transition: background-color 0.15s ease, border-color 0.15s ease;
             }
@@ -6148,41 +6233,45 @@
             #${UI_ROOT_ID} .fbe-shortcut-btn[hidden] {
                 display: none !important;
             }
-            /* Work-state snapshot external quick trigger + popover */
-            #${UI_ROOT_ID} .fbe-ws-fab-btn {
-                position: absolute;
-                right: 0;
-                bottom: 80px;
-                display: grid;
-                place-items: center;
+            /* Work-state snapshot quick trigger (docked in toolbar) + popover */
+            .fbe-ws-fab-btn {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                flex-shrink: 0;
                 box-sizing: border-box;
-                width: 32px;
-                height: 32px;
+                width: 28px;
+                height: 24px;
+                margin-left: 6px;
                 padding: 0;
-                border: 1px solid #dee0e3;
-                border-radius: 9px;
-                background: #ffffff;
-                color: #3370ff;
-                box-shadow: 0 2px 10px rgba(31, 35, 41, 0.14);
-                font: 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                border: 1px solid #bacefd;
+                border-radius: 12px;
+                background: #eef3ff;
+                color: #245bdb;
+                font: 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
                 cursor: pointer;
+                vertical-align: middle;
                 transition: background-color 0.15s ease, border-color 0.15s ease;
             }
-            #${UI_ROOT_ID} .fbe-ws-fab-btn.is-lower {
-                bottom: 42px;
-            }
-            #${UI_ROOT_ID} .fbe-ws-fab-btn:hover,
-            #${UI_ROOT_ID} .fbe-ws-fab-btn.is-open {
-                background: #f5f8ff;
+            .fbe-ws-fab-btn:hover,
+            .fbe-ws-fab-btn.is-open {
+                background: #e0e9ff;
                 border-color: #3370ff;
             }
-            #${UI_ROOT_ID} .fbe-ws-fab-btn[hidden] {
+            .fbe-ws-fab-btn[hidden] {
                 display: none !important;
             }
-            #${UI_ROOT_ID} .fbe-ws-fab-badge {
+            #${UI_ROOT_ID} > .fbe-ws-fab-btn {
                 position: absolute;
-                top: -5px;
-                right: -5px;
+                right: 40px;
+                bottom: 0;
+                margin-left: 0;
+            }
+            .fbe-ws-fab-badge {
+                position: absolute;
+                top: -6px;
+                right: -6px;
                 min-width: 15px;
                 height: 15px;
                 padding: 0 4px;
@@ -6194,7 +6283,7 @@
                 text-align: center;
                 pointer-events: none;
             }
-            #${UI_ROOT_ID} .fbe-ws-fab-badge[hidden] {
+            .fbe-ws-fab-badge[hidden] {
                 display: none !important;
             }
             .fbe-ws-quick-panel {
@@ -7852,6 +7941,37 @@
                 margin-top: 9px;
                 padding-top: 8px;
                 border-top: 1px solid #eff0f1;
+            }
+            #${UI_ROOT_ID} .fbe-update-group {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                min-width: 0;
+            }
+            #${UI_ROOT_ID} .fbe-update-badge {
+                display: inline-flex;
+                align-items: center;
+                padding: 1px 6px;
+                border-radius: 999px;
+                font-size: 11px;
+                font-weight: 500;
+                line-height: 1.5;
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-update-badge[hidden] {
+                display: none !important;
+            }
+            #${UI_ROOT_ID} .fbe-update-badge.is-update {
+                background: #fff3e8;
+                color: #d4380d;
+            }
+            #${UI_ROOT_ID} .fbe-update-badge.is-latest {
+                background: #e8f7ed;
+                color: #137333;
+            }
+            #${UI_ROOT_ID} .fbe-update-badge.is-error {
+                background: #f2f3f5;
+                color: #646a73;
             }
             #${UI_ROOT_ID} .fbe-update-btn {
                 padding: 4px 10px;
@@ -11015,7 +11135,7 @@
 
     let uiHandles = null;
 
-    function createShortcutCheatSheet(root, onOpen) {
+    function createShortcutCheatSheet(root, onOpen, headerEl = null) {
         const savedPlatform = readStorage(SHORTCUT_PLATFORM_KEY, '');
         let platform = savedPlatform === 'mac' || savedPlatform === 'windows'
             ? savedPlatform
@@ -11131,7 +11251,14 @@
         footer.className = 'fbe-shortcut-footer';
 
         panel.append(header, searchWrap, tabsEl, listEl, footer);
-        root.append(btn, panel);
+        root.append(panel);
+        if (headerEl && headerEl.isConnected) {
+            const menuTitle = headerEl.querySelector('.fbe-menu-title');
+            if (menuTitle && menuTitle.parentElement === headerEl) menuTitle.insertAdjacentElement('afterend', btn);
+            else headerEl.append(btn);
+        } else {
+            root.append(btn);
+        }
 
         function renderKeyCombos(combos) {
             const wrap = document.createElement('span');
@@ -11369,7 +11496,7 @@
 
         document.addEventListener('pointerdown', (event) => {
             if (!isOpen) return;
-            if (!root.contains(event.target)) close();
+            if (!root.contains(event.target) && !btn.contains(event.target)) close();
         }, true);
 
         document.addEventListener('keydown', (event) => {
@@ -11517,6 +11644,7 @@
         btn.title = '工作状态快照（一键保存 / 切换筛选、排序、分组、显隐）';
         btn.setAttribute('aria-label', '打开工作状态快照快捷面板');
         btn.setAttribute('aria-expanded', 'false');
+        dockedWorkStateButton = btn;
 
         const badge = document.createElement('span');
         badge.className = 'fbe-ws-fab-badge';
@@ -11577,22 +11705,22 @@
         listEl.className = 'fbe-ws-list';
 
         panel.append(head, layoutOpt, listEl);
-        root.append(btn, panel);
+        root.append(panel);
+        mountWorkStateQuickButton(btn);
 
         function placePanel() {
             if (panel.hidden) return;
             const vw = window.innerWidth || 1280;
             const vh = window.innerHeight || 800;
-            const rr = root.getBoundingClientRect();
+            const rr = btn.getBoundingClientRect();
             const pw = panel.offsetWidth || 312;
             const ph = panel.offsetHeight || 280;
             const gap = 8;
-            let left = rr.left - gap - pw;
-            let top = rr.bottom - ph;
-            if (left < gap) left = rr.right + gap;
-            if (left + pw > vw - gap) left = Math.max(gap, vw - pw - gap);
-            top = clamp(top, vh - ph - gap);
-            if (top < gap) top = gap;
+            const maxLeft = Math.max(gap, vw - pw - gap);
+            const left = Math.min(Math.max(rr.left, gap), maxLeft);
+            let top = rr.bottom + gap;
+            if (top + ph > vh - gap) top = rr.top - gap - ph;
+            top = Math.min(Math.max(top, gap), Math.max(gap, vh - ph - gap));
             panel.style.left = `${Math.round(left)}px`;
             panel.style.top = `${Math.round(top)}px`;
         }
@@ -11600,12 +11728,11 @@
         function render() {
             const enabled = settings.workStateSnapshots === true;
             btn.hidden = !enabled;
-            const anyGuide = settings.shortcutCheatSheet === true || settings.excelMappingGuide === true;
-            btn.classList.toggle('is-lower', !anyGuide);
             if (!enabled) {
                 close();
                 return;
             }
+            mountWorkStateQuickButton(btn);
             const tk = getActiveRecordTableKey();
             const count = (workStateSnapshotsMap[tk] || []).length;
             badge.textContent = count > 99 ? '99+' : String(count);
@@ -11649,7 +11776,7 @@
 
         document.addEventListener('pointerdown', (event) => {
             if (!isOpen) return;
-            if (!root.contains(event.target)) close();
+            if (!root.contains(event.target) && !btn.contains(event.target)) close();
         }, true);
 
         document.addEventListener('keydown', (event) => {
@@ -12152,7 +12279,7 @@
 
                     const extHint = document.createElement('div');
                     extHint.className = 'fbe-marks-note';
-                    extHint.textContent = '已外置到右下角 🎛 按钮，点开即可一键保存和切换，不用每次进菜单。';
+                    extHint.textContent = '已外置到工具栏「个人筛选」右侧的 🎛 按钮，点开即可一键保存和切换，不用每次进菜单。';
 
                     const wsList = document.createElement('div');
                     wsList.className = 'fbe-ws-list';
@@ -12408,6 +12535,14 @@
         updateBtn.className = 'fbe-update-btn';
         updateBtn.textContent = '检查更新';
 
+        const updateBadge = document.createElement('span');
+        updateBadge.className = 'fbe-update-badge';
+        updateBadge.hidden = true;
+
+        const updateGroup = document.createElement('span');
+        updateGroup.className = 'fbe-update-group';
+        updateGroup.append(updateBtn, updateBadge);
+
         const hubLink = document.createElement('a');
         hubLink.href = 'https://huntian0727.github.io/userscript-hub/';
         hubLink.target = '_blank';
@@ -12415,7 +12550,7 @@
         hubLink.textContent = '安装中心';
         hubLink.style.cssText = 'font-size:12px;color:#3370ff;text-decoration:none';
 
-        footer.append(updateBtn, hubLink);
+        footer.append(updateGroup, hubLink);
 
         const statusEl = document.createElement('div');
         statusEl.className = 'fbe-status';
@@ -12428,7 +12563,7 @@
         shortcutHandles = createShortcutCheatSheet(root, () => {
             setMenuOpen(false);
             workStateQuickHandles?.close?.();
-        });
+        }, header);
         workStateQuickHandles = createWorkStateQuickPanel(root, () => {
             setMenuOpen(false);
             shortcutHandles?.close?.();
@@ -12440,29 +12575,65 @@
         }
 
         let forceReinstallUntil = 0;
-        updateBtn.addEventListener('click', () => {
-            if (forceReinstallUntil > Date.now()) {
-                forceReinstallUntil = 0;
-                window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                setStatus('已打开脚本更新安装页。');
+        let updateCheckInFlight = false;
+
+        function applyUpdateBadge(cache) {
+            if (!cache || (cache.status !== 'update' && cache.status !== 'latest' && cache.status !== 'error')) {
+                updateBadge.hidden = true;
+                updateBadge.textContent = '';
+                updateBadge.className = 'fbe-update-badge';
+                updateBadge.removeAttribute?.('title');
                 return;
             }
+            updateBadge.hidden = false;
+            updateBadge.className = `fbe-update-badge is-${cache.status}`;
+            updateBadge.textContent = cache.status === 'update'
+                ? '有更新'
+                : (cache.status === 'latest' ? '已是最新' : '检查失败');
+            updateBadge.title = cache.status === 'update'
+                ? `发现新版本 v${cache.remoteVersion || '?'}，当前 v${LOCAL_VERSION}`
+                : (cache.status === 'latest'
+                    ? `当前已是最新版 v${LOCAL_VERSION}`
+                    : '版本检查失败，可稍后重试');
+        }
+
+        function saveUpdateCheckResult(result) {
+            const cache = {
+                date: getLocalDateKey(new Date()),
+                status: result.status,
+                remoteVersion: result.remoteVersion || '',
+                checkedAt: Date.now(),
+            };
+            writeStorage(UPDATE_CHECK_STORAGE_KEY, cache);
+            applyUpdateBadge(cache);
+            return cache;
+        }
+
+        function finishUpdateCheck(result, message) {
+            updateCheckInFlight = false;
+            updateBtn.disabled = false;
+            updateBtn.textContent = '检查更新';
+            saveUpdateCheckResult(result);
+            if (message) setStatus(message);
+        }
+
+        function performUpdateCheck({ auto = false } = {}) {
+            if (updateCheckInFlight) return;
             if (typeof GM_xmlhttpRequest !== 'function') {
+                if (auto) {
+                    applyUpdateBadge({ status: 'error', remoteVersion: '' });
+                    return;
+                }
                 window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
                 setStatus('已打开脚本安装页。');
                 return;
             }
-
-            updateBtn.disabled = true;
-            updateBtn.textContent = '检查中…';
-            setStatus('正在检查最新版本…');
-
-            const finish = (message) => {
-                updateBtn.disabled = false;
-                updateBtn.textContent = '检查更新';
-                if (message) setStatus(message);
-            };
-
+            updateCheckInFlight = true;
+            if (!auto) {
+                updateBtn.disabled = true;
+                updateBtn.textContent = '检查中…';
+                setStatus('正在检查最新版本…');
+            }
             GM_xmlhttpRequest({
                 method: 'GET',
                 url: `${SCRIPT_META_URL}?t=${Date.now()}`,
@@ -12474,28 +12645,67 @@
                         : null;
                     const remoteVersion = match?.[1]?.trim() ?? '';
                     if (!remoteVersion) {
-                        window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                        finish('未能解析远端版本号，已直接打开最新版安装页。');
+                        if (auto) {
+                            finishUpdateCheck({ status: 'error', remoteVersion: '' });
+                        } else {
+                            window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
+                            finishUpdateCheck({ status: 'error', remoteVersion: '' }, '未能解析远端版本号，已直接打开最新版安装页。');
+                        }
                         return;
                     }
-                    if (!LOCAL_VERSION || compareScriptVersions(remoteVersion, LOCAL_VERSION) > 0) {
+                    const result = resolveUpdateCheckStatus(remoteVersion, LOCAL_VERSION);
+                    if (!auto && result.status === 'update') {
                         window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                        finish(`发现新版本 v${remoteVersion}，已打开更新安装页。`);
+                        finishUpdateCheck(result, `发现新版本 v${remoteVersion}，已打开更新安装页。`);
                         return;
                     }
-                    forceReinstallUntil = Date.now() + 8000;
-                    finish(`当前已是最新版 v${LOCAL_VERSION}（8 秒内再次点击可强制重装）。`);
+                    if (!auto && result.status === 'latest') {
+                        forceReinstallUntil = Date.now() + 8000;
+                        finishUpdateCheck(result, `当前已是最新版 v${LOCAL_VERSION}（8 秒内再次点击可强制重装）。`);
+                        return;
+                    }
+                    finishUpdateCheck(result, '');
                 },
                 onerror: () => {
-                    window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                    finish('检查版本失败，已直接打开最新版安装页。');
+                    if (auto) {
+                        finishUpdateCheck({ status: 'error', remoteVersion: '' });
+                    } else {
+                        window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
+                        finishUpdateCheck({ status: 'error', remoteVersion: '' }, '检查版本失败，已直接打开最新版安装页。');
+                    }
                 },
                 ontimeout: () => {
-                    window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                    finish('检查版本超时，已直接打开最新版安装页。');
+                    if (auto) {
+                        finishUpdateCheck({ status: 'error', remoteVersion: '' });
+                    } else {
+                        window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
+                        finishUpdateCheck({ status: 'error', remoteVersion: '' }, '检查版本超时，已直接打开最新版安装页。');
+                    }
                 },
             });
+        }
+
+        function runDailyUpdateCheck() {
+            const today = getLocalDateKey(new Date());
+            const cached = normalizeUpdateCheckCache(readStorage(UPDATE_CHECK_STORAGE_KEY, null));
+            if (cached && cached.date === today) {
+                applyUpdateBadge(cached);
+                return;
+            }
+            applyUpdateBadge(null);
+            performUpdateCheck({ auto: true });
+        }
+
+        updateBtn.addEventListener('click', () => {
+            if (forceReinstallUntil > Date.now()) {
+                forceReinstallUntil = 0;
+                window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
+                setStatus('已打开脚本更新安装页。');
+                return;
+            }
+            performUpdateCheck({ auto: false });
         });
+        runDailyUpdateCheck();
 
         let drag = null;
         let suppressClick = false;
@@ -12551,6 +12761,7 @@
             if (open) {
                 shortcutHandles?.close?.();
                 workStateQuickHandles?.close?.();
+                runDailyUpdateCheck();
                 recordMarksUIHandles?.render?.();
                 cellColorUIHandles?.render?.();
                 workStateUIHandles?.render?.();
@@ -12670,6 +12881,7 @@
         };
         renderMenu();
         restorePosition();
+        runDailyUpdateCheck();
     }
 
     // =========================================================================
@@ -12818,6 +13030,9 @@
                 if (mutation.removedNodes.length > 0 && settings.filterSnapshots) {
                     scheduleFilterSnapshotPanelScan();
                 }
+                if (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) {
+                    scheduleWorkStateQuickButtonMount();
+                }
             }
             if (needFieldScan) scheduleFieldConfigScan();
         });
@@ -12837,6 +13052,7 @@
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
         scanRecordDetailDrawer();
+        scheduleWorkStateQuickButtonMount();
         setTimeout(() => { workStateUIHandles?.render?.(); }, 900);
         setTimeout(runFilterCacheTick, 800);
 
