@@ -290,7 +290,7 @@ test('BUG-07: storage write failures are surfaced honestly, localStorage fallbac
     assert.equal(cap.persisted, false);
     assert.match(cap.message, /写入失败/);
     const recovery = s2.api.createCurrentConfigBackup({ includeBusinessData: true });
-    assert.equal(recovery.data.fbe_work_state_snapshots_v1['baseA|T'].length, 1);
+    assert.equal(recovery.data.fbe_work_state_snapshots_v1['baseA|T|A'].length, 1);
 });
 
 test('DATA-01: default backup exports preferences only; business data requires explicit opt-in', () => {

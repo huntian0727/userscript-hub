@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.24.3
-// @description  飞书多维表格增强脚本（v0.24.3，共 20 项功能）：筛选面板的「我的筛选」仅展示并操作当前数据表的已保存筛选条件，不再显示其他表快照或「其他表」数量；保留每日自动检查更新与现有功能。
+// @version      0.25.0
+// @description  飞书多维表格增强脚本（v0.25.0，共 20 项功能）：重构视图设置面板，分「当前视图 / 保存视图」两部分，保存视图按当前表+当前视图隔离并展示筛选/分组/排序/行高/冻结/字段显隐详情，支持应用到全局（红色确认）与撤销上一版；原「个人筛选」按钮合并进视图设置，原「我的筛选」保存的筛选条件保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.24.3';
+        : '0.25.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -167,8 +167,8 @@
         },
         {
             key: 'workStateSnapshots',
-            label: '我的视图设置',
-            hint: '已外置到工具栏「个人筛选」右侧的 🎛 按钮，一键保存/切换「筛选 + 排序 + 分组 + 字段显隐」整套组合',
+            label: '视图设置',
+            hint: '在 🎛 面板查看当前视图内容，保存/应用/删除保存视图，支持应用到全局与撤销',
             category: 'personal',
         },
         {
@@ -2030,6 +2030,62 @@
         return badges.length > 0 ? badges : ['默认无调整'];
     }
 
+    function describeViewField(fieldId, fieldNameById = {}) {
+        return cleanText(fieldNameById?.[fieldId] || fieldId || '') || String(fieldId || '');
+    }
+
+    function formatFilterValueText(rawValue) {
+        if (rawValue == null) return '';
+        if (Array.isArray(rawValue)) {
+            return rawValue.map(v => formatFilterValueText(v)).filter(Boolean).join('、');
+        }
+        if (typeof rawValue === 'object') {
+            return cleanText(rawValue.text ?? rawValue.name ?? rawValue.value ?? '');
+        }
+        return cleanText(rawValue);
+    }
+
+    function buildViewStateDetail(state, fieldNameById = {}) {
+        const s = sanitizeWorkStateSnapshot(state);
+        const filterLines = s.filterInfo.conditions.map(cond => {
+            const field = describeViewField(cond.fieldId, fieldNameById);
+            const op = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
+            const value = formatFilterValueText(cond.value);
+            return [field, op, value].filter(Boolean).join(' ');
+        }).filter(Boolean);
+        const sortLines = s.sortInfo.map(item => {
+            const field = describeViewField(item.fieldId, fieldNameById);
+            return `${field} ${item.desc ? '降序' : '升序'}`;
+        }).filter(Boolean);
+        const groupLines = s.group.map(item => {
+            const field = describeViewField(item.fieldId || item.id, fieldNameById);
+            const dir = item.desc == null ? '' : (item.desc ? '降序' : '升序');
+            return [field, dir].filter(Boolean).join(' ');
+        }).filter(Boolean);
+        const hiddenFields = s.hiddenFieldIds.map(id => describeViewField(id, fieldNameById)).filter(Boolean);
+        return {
+            filterLines,
+            sortLines,
+            groupLines,
+            rowHeightLevel: s.rowHeightLevel,
+            frozenColCount: s.frozenColCount,
+            hiddenFields,
+        };
+    }
+
+    function appendViewDetailLine(container, label, value) {
+        const line = document.createElement('div');
+        line.className = 'fbe-ws-detail-line';
+        const lbl = document.createElement('span');
+        lbl.className = 'fbe-ws-detail-label';
+        lbl.textContent = label;
+        const val = document.createElement('span');
+        val.className = 'fbe-ws-detail-value';
+        val.textContent = value || '无';
+        line.append(lbl, val);
+        container.append(line);
+    }
+
     function normalizeWorkStateSnapshots(raw) {
         const out = {};
         if (!raw || typeof raw !== 'object') return out;
@@ -2043,12 +2099,21 @@
                 const id = cleanText(item.id || `ws_${cleaned.length + 1}`).slice(0, 64);
                 if (!id || seen.has(id)) continue;
                 seen.add(id);
-                cleaned.push({
+                const entry = {
                     id,
                     name: cleanText(item.name || summarizeWorkStateBadges(state).join(' / ')).slice(0, 60),
                     state,
                     createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : 0,
-                });
+                };
+                if (item.fieldNames && typeof item.fieldNames === 'object') {
+                    const fieldNames = {};
+                    for (const [fid, fname] of Object.entries(item.fieldNames)) {
+                        const cleaned = cleanText(fname);
+                        if (cleaned) fieldNames[String(fid)] = cleaned;
+                    }
+                    if (Object.keys(fieldNames).length > 0) entry.fieldNames = fieldNames;
+                }
+                cleaned.push(entry);
                 if (cleaned.length >= 30) break;
             }
             if (cleaned.length > 0) out[tableKey] = cleaned;
@@ -2985,6 +3050,7 @@
             computeClippedHorizontalSpan,
             computeGridDataBounds,
             doesFilterSnapshotBelongToTable,
+            buildViewStateDetail,
             FILTER_OPERATOR_LABELS,
             buildFilterFieldPickerOptions,
             DEFAULT_SETTINGS,
@@ -5077,6 +5143,27 @@
         };
     }
 
+    function findViewSaveBarInfo() {
+        const contents = Array.from(document.querySelectorAll('.local-operation-notice-tag-content'))
+            .filter(el => {
+                if (isFbeUiElement(el)) return false;
+                const text = cleanText(el.textContent || '');
+                if (!/(?:Clear|Save|清除|保存)/i.test(text)) return false;
+                const hasViewChangeText = /(调整|修改|更改|排序|筛选|分组|字段配置|视图配置|视图|行高|条件格式|adjusted|changed|modified|updated|sort|filter|group|view)/i.test(text);
+                if (!hasViewChangeText) return false;
+                return isElementVisible(el) || el.dataset.fbeCollapsed === '1' || el.closest?.('[data-fbe-collapsed="1"]');
+            });
+        const content = contents[0];
+        if (!content) return null;
+        const buttons = Array.from(content.querySelectorAll('button, [role="button"]')).filter(el => !isFbeUiElement(el));
+        const findButton = (re) => buttons.find(btn => re.test(cleanText(btn.textContent || '')) || re.test(btn.getAttribute?.('aria-label') || ''));
+        return {
+            content,
+            saveBtn: findButton(/^(Save|Save View|Save Changes|保存|保存视图|保存更改)$/i),
+            clearBtn: findButton(/^(Clear|Discard|Reset|清除|重置|恢复默认|取消修改)$/i),
+        };
+    }
+
     function restoreCollapsedFilterBars() {
         for (const el of document.querySelectorAll('[data-fbe-collapsed="1"]')) {
             if (!el || !el.dataset) continue;
@@ -5316,6 +5403,35 @@
         executeGlobalFilterSave(null, barInfo);
     }
 
+    function applyGlobalSaveNow() {
+        restoreCollapsedFilterBars();
+        const barInfo = findViewSaveBarInfo();
+        if (barInfo?.saveBtn) {
+            const res = performViewSaveClick({ clickable: barInfo.saveBtn, summary: '当前视图设置' });
+            if (res.ok) showFbeToast('已保存当前视图到公共视图（已同步给所有协作者）');
+            else showFbeToast(res.error || '保存失败，请重试');
+            workStateUIHandles?.render?.();
+            return;
+        }
+        showFbeToast('未检测到飞书「保存视图」入口，请先调整视图或打开视图菜单手动保存');
+    }
+
+    function applyCurrentViewToGlobal() {
+        if (!captureUndoViewSnapshot()) {
+            showFbeToast('当前视图未就绪，暂无法应用到全局');
+            return;
+        }
+        showModalDialog({
+            title: '应用到全局',
+            body: '确认后会把当前视图（筛选、分组、排序、行高、字段显示等）保存为公共视图并同步给所有协作者，所有人都将看到此视图。\n\n如非必要，请不要保存。',
+            danger: true,
+            buttons: [
+                { label: '取消', variant: 'secondary', autoFocus: true },
+                { label: '确认应用', variant: 'danger', onClick: () => applyGlobalSaveNow() },
+            ],
+        });
+    }
+
     function clearPersonalFilterState() {
         const barInfo = findLocalFilterBarInfo();
         clearFilterCacheForCurrentView();
@@ -5378,44 +5494,8 @@
 
     function applyPersonalFilterCollapse() {
         if (Date.now() < suppressFilterCacheSyncUntil) return;
-        if (!settings.filterSnapshots) {
-            restoreCollapsedFilterBars();
-            removePersonalFilterChip();
-            return;
-        }
-        const barInfo = findLocalFilterBarInfo();
-        const snap = getInternalBitableSnapshot();
-        if (!barInfo || !snap) {
-            restoreCollapsedFilterBars();
-            removePersonalFilterChip();
-            return;
-        }
-        const current = sanitizeFilterInfoSnapshot(snap.activeView.property?.filterInfo);
-        if (current.conditions.length === 0) {
-            restoreCollapsedFilterBars();
-            removePersonalFilterChip();
-            return;
-        }
-        const key = getFilterCacheViewKey(snap);
-        const cacheEntry = key ? filterCache[key] : null;
-        const currentTableKey = getActiveRecordTableKey(snap);
-        const currentTableId = snap.ams?.activeTableId || snap.activeTable?.id || '';
-        const matchingSnapshot = filterSnapshots.find(item =>
-            doesFilterSnapshotBelongToTable(item, currentTableKey, currentTableId)
-            && areFilterInfosEquivalent(item.filterInfo, current)
-        );
-        const matchesCache = Boolean(cacheEntry && areFilterInfosEquivalent(cacheEntry.filterInfo, current));
-        if (!matchingSnapshot && !matchesCache) {
-            restoreCollapsedFilterBars();
-            removePersonalFilterChip();
-            return;
-        }
-        collapseFilterBar(barInfo);
-        const baseStatus = matchingSnapshot
-            ? `当前：个人快照「${matchingSnapshot.name}」`
-            : '当前：个人筛选缓存（仅本地）';
-        const readable = '';
-        ensurePersonalFilterChip(`${baseStatus}${readable}`);
+        restoreCollapsedFilterBars();
+        removePersonalFilterChip();
     }
 
     function syncFilterCacheFromCurrentView() {
@@ -6307,8 +6387,8 @@
                 flex-direction: column;
                 gap: 8px;
                 box-sizing: border-box;
-                width: min(312px, calc(100vw - 16px));
-                max-height: min(460px, calc(100vh - 16px));
+                width: min(360px, calc(100vw - 16px));
+                max-height: min(560px, calc(100vh - 16px));
                 padding: 10px 12px;
                 border: 1px solid #dee0e3;
                 border-radius: 10px;
@@ -6321,7 +6401,7 @@
                 display: none !important;
             }
             .fbe-ws-quick-panel .fbe-ws-list {
-                max-height: 300px;
+                max-height: 320px;
                 overflow-y: auto;
                 display: grid;
                 gap: 5px;
@@ -7049,6 +7129,51 @@
                 color: #4e5969;
                 font-size: 10px;
                 line-height: 15px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-current {
+                display: grid;
+                gap: 6px;
+                padding-bottom: 8px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            #${UI_ROOT_ID} .fbe-ws-saved-title {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                margin-top: 2px;
+                font-size: 12px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            #${UI_ROOT_ID} .fbe-ws-saved-count {
+                font-weight: 400;
+                color: #646a73;
+                font-size: 11px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 6px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-detail {
+                display: grid;
+                gap: 2px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-detail-line {
+                display: flex;
+                gap: 6px;
+                font-size: 11px;
+                line-height: 1.4;
+                align-items: baseline;
+            }
+            #${UI_ROOT_ID} .fbe-ws-detail-label {
+                color: #646a73;
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
+            #${UI_ROOT_ID} .fbe-ws-detail-value {
+                color: #1f2329;
+                overflow-wrap: anywhere;
             }
             #${UI_ROOT_ID} .fbe-tabs {
                 gap: 2px;
@@ -9845,6 +9970,74 @@
         return res;
     }
 
+    function getCurrentViewSettingsKey(snap = null) {
+        return getFilterCacheViewKey(snap);
+    }
+
+    function getCurrentViewSettingsList() {
+        const key = getCurrentViewSettingsKey();
+        return key ? (workStateSnapshotsMap[key] || []) : [];
+    }
+
+    function setCurrentViewSettingsList(list) {
+        const key = getCurrentViewSettingsKey();
+        if (!key) return { ok: false, backend: 'memory', error: '未识别当前视图' };
+        const next = { ...workStateSnapshotsMap };
+        if (Array.isArray(list) && list.length > 0) next[key] = list;
+        else delete next[key];
+        return saveWorkStateSnapshotsMap(next);
+    }
+
+    let undoViewSnapshot = null;
+
+    function captureUndoViewSnapshot() {
+        const snap = getInternalBitableSnapshot();
+        if (!snap) return false;
+        const prop = snap.activeView.property || {};
+        const allFields = Array.isArray(snap.ams?.activeViewAllFields) ? snap.ams.activeViewAllFields : Object.keys(snap.fields || {});
+        const visibleSet = new Set(Array.isArray(snap.ams?.activeViewVisibleFields) ? snap.ams.activeViewVisibleFields : allFields);
+        const hiddenFieldIds = allFields.filter(id => !visibleSet.has(id));
+        undoViewSnapshot = {
+            state: sanitizeWorkStateSnapshot({
+                filterInfo: prop.filterInfo,
+                sortInfo: prop.sortInfo,
+                autoSort: prop.autoSort,
+                group: prop.group,
+                hiddenFieldIds,
+                rowHeightLevel: prop.rowHeightLevel,
+                frozenColCount: prop.frozenColCount,
+            }),
+            fieldNames: getFieldNameMap(snap.fields),
+            capturedAt: Date.now(),
+        };
+        return true;
+    }
+
+    function applyUndoViewSnapshot() {
+        if (!undoViewSnapshot) {
+            showFbeToast('没有可撤销的上一版视图');
+            return false;
+        }
+        const entry = { id: '__undo__', name: '撤销上一版', state: undoViewSnapshot.state, fieldNames: undoViewSnapshot.fieldNames };
+        const res = applyWorkStateSnapshot(entry, true);
+        if (res.ok) {
+            undoViewSnapshot = null;
+            showFbeToast('已撤销到上一版视图');
+        } else {
+            showFbeToast(res.message);
+        }
+        workStateUIHandles?.render?.();
+        return res.ok;
+    }
+
+    function applyViewSettingEntry(entry) {
+        captureUndoViewSnapshot();
+        const res = applyWorkStateSnapshot(entry, true);
+        showFbeToast(res.message);
+        workStateUIHandles?.render?.();
+        return res;
+    }
+
     function jumpToNavEntry(entry) {
         if (!entry?.tableId) return;
         const tableEl = document.querySelector(`.bitable-new-table-tab-wrap[data-table-id="${entry.tableId}"]`);
@@ -10064,19 +10257,22 @@
             rowHeightLevel: prop.rowHeightLevel,
             frozenColCount: prop.frozenColCount,
         });
-        const tk = getActiveRecordTableKey();
-        const curList = workStateSnapshotsMap[tk] || [];
+        const key = getCurrentViewSettingsKey(snap);
+        if (!key) return { ok: false, message: '未识别当前数据表或视图' };
+        const fieldNames = getFieldNameMap(snap.fields);
+        const curList = workStateSnapshotsMap[key] || [];
         const badges = summarizeWorkStateBadges(state);
         const defaultName = `${cleanText(snap.activeView?.name || '视图')} · ${badges.join('/')}`.slice(0, 50);
         const entry = {
             id: `ws_${Date.now().toString(36)}`,
             name: defaultName,
             state,
+            fieldNames,
             createdAt: Date.now(),
         };
         const persistRes = saveWorkStateSnapshotsMap({
             ...workStateSnapshotsMap,
-            [tk]: [entry, ...curList].slice(0, 30),
+            [key]: [entry, ...curList].slice(0, 30),
         });
         if (!persistRes.ok) {
             return {
@@ -10084,10 +10280,10 @@
                 persisted: false,
                 transient: true,
                 entry,
-                message: `快照「${defaultName}」仅在本次页面生效，本地存储写入失败（建议在「配置导入导出」导出 JSON 备份）`,
+                message: `保存视图「${defaultName}」仅在本次页面生效，本地存储写入失败（建议在「配置导入导出」导出 JSON 备份）`,
             };
         }
-        return { ok: true, persisted: true, entry, message: `已保存工作状态快照「${defaultName}」` };
+        return { ok: true, persisted: true, entry, message: `已保存视图「${defaultName}」` };
     }
 
     function applyWorkStateSnapshot(entry, includeLayout = false, onlySteps = null) {
@@ -11554,14 +11750,13 @@
         };
     }
 
-    function renderWorkStateSnapshotList(listEl, onAfterApply) {
-        const tk = getActiveRecordTableKey();
-        const items = workStateSnapshotsMap[tk] || [];
+    function renderWorkStateSnapshotList(listEl) {
+        const items = getCurrentViewSettingsList();
         listEl.innerHTML = '';
         if (items.length === 0) {
             const empty = document.createElement('div');
             empty.className = 'fbe-marks-note';
-            empty.textContent = '保存当前的筛选 + 排序 + 分组 + 字段显隐组合，随时一键切换。';
+            empty.textContent = '还没有保存视图。先在「当前视图」调好内容，点「保存为视图」。';
             listEl.append(empty);
             return items;
         }
@@ -11579,24 +11774,11 @@
             const applyBtn = document.createElement('button');
             applyBtn.type = 'button';
             applyBtn.className = 'fbe-plugin-mini-btn';
-            applyBtn.textContent = '套用';
+            applyBtn.textContent = '应用';
+            applyBtn.title = '应用此保存视图，应用前会自动记录上一版以便撤销';
             applyBtn.addEventListener('click', (ev) => {
                 ev.stopPropagation();
-                const res = applyWorkStateSnapshot(entry, wsIncludeLayout);
-                showFbeToast(res.message);
-                if (typeof onAfterApply === 'function') onAfterApply(res);
-            });
-            const renameBtn = document.createElement('button');
-            renameBtn.type = 'button';
-            renameBtn.className = 'fbe-plugin-mini-btn';
-            renameBtn.textContent = '重命名';
-            renameBtn.title = '重命名此视图设置';
-            renameBtn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                const nextName = window.prompt('重命名我的视图设置', entry.name);
-                if (!nextName) return;
-                const listNext = (workStateSnapshotsMap[tk] || []).map(i => i.id === entry.id ? { ...i, name: cleanText(nextName).slice(0, 60) } : i);
-                saveWorkStateSnapshotsMap({ ...workStateSnapshotsMap, [tk]: listNext });
+                applyViewSettingEntry(entry);
             });
             const delBtn = document.createElement('button');
             delBtn.type = 'button';
@@ -11605,28 +11787,35 @@
             delBtn.addEventListener('click', (ev) => {
                 ev.stopPropagation();
                 const prevMap = { ...workStateSnapshotsMap };
-                const listNext = (workStateSnapshotsMap[tk] || []).filter(i => i.id !== entry.id);
-                const nextMap = { ...workStateSnapshotsMap };
-                if (listNext.length > 0) nextMap[tk] = listNext;
-                else delete nextMap[tk];
-                saveWorkStateSnapshotsMap(nextMap);
-                showFbeToast(`已删除视图设置「${entry.name}」`, 6500, {
+                const listNext = items.filter(i => i.id !== entry.id);
+                const prevList = items.slice();
+                setCurrentViewSettingsList(listNext);
+                showFbeToast(`已删除保存视图「${entry.name}」`, 6500, {
                     label: entry.name,
-                    restore: () => saveWorkStateSnapshotsMap(prevMap),
+                    restore: () => {
+                        const key = getCurrentViewSettingsKey();
+                        if (key) saveWorkStateSnapshotsMap({ ...workStateSnapshotsMap, [key]: prevList });
+                        else saveWorkStateSnapshotsMap(prevMap);
+                    },
                 });
             });
-            acts.append(applyBtn, renameBtn, delBtn);
+            acts.append(applyBtn, delBtn);
             top.append(nameEl, acts);
 
-            const badgesWrap = document.createElement('div');
-            badgesWrap.className = 'fbe-ws-badges';
-            for (const b of summarizeWorkStateBadges(entry.state)) {
-                const bEl = document.createElement('span');
-                bEl.className = 'fbe-ws-badge';
-                bEl.textContent = b;
-                badgesWrap.append(bEl);
-            }
-            row.append(top, badgesWrap);
+            const detailWrap = document.createElement('div');
+            detailWrap.className = 'fbe-ws-detail';
+            const detail = buildViewStateDetail(entry.state, entry.fieldNames);
+            const conjunction = entry.state?.filterInfo?.conjunction === 'or' ? '（满足任一）' : '（满足全部）';
+            appendViewDetailLine(detailWrap, '筛选', detail.filterLines.length
+                ? `${detail.filterLines.join('；')}${conjunction}`
+                : '无');
+            appendViewDetailLine(detailWrap, '分组', detail.groupLines.join('；'));
+            appendViewDetailLine(detailWrap, '排序', detail.sortLines.join('；'));
+            appendViewDetailLine(detailWrap, '行高', detail.rowHeightLevel == null ? '默认' : `等级 ${detail.rowHeightLevel}`);
+            appendViewDetailLine(detailWrap, '冻结列', detail.frozenColCount ? `冻结 ${detail.frozenColCount} 列` : '无');
+            appendViewDetailLine(detailWrap, '隐藏字段', detail.hiddenFields.join('、'));
+            row.append(top, detailWrap);
+
             const report = lastWorkStateApplyReports.get(entry.id);
             if (report && Array.isArray(report.failed) && report.failed.length > 0) {
                 const errRow = document.createElement('div');
@@ -11634,20 +11823,6 @@
                 const errLbl = document.createElement('span');
                 errLbl.textContent = `未生效：${report.failed.map(f => f.label).join('、')}`;
                 errRow.append(errLbl);
-                for (const item of report.failed) {
-                    const retryBtn = document.createElement('button');
-                    retryBtn.type = 'button';
-                    retryBtn.className = 'fbe-plugin-mini-btn';
-                    retryBtn.style.cssText = 'padding:0 5px;font-size:10px;';
-                    retryBtn.textContent = `重试${item.label}`;
-                    retryBtn.title = item.reason || '';
-                    retryBtn.addEventListener('click', (ev) => {
-                        ev.stopPropagation();
-                        const res = applyWorkStateSnapshot(entry, wsIncludeLayout, [item.key]);
-                        showFbeToast(res.message);
-                    });
-                    errRow.append(retryBtn);
-                }
                 row.append(errRow);
             }
             listEl.append(row);
@@ -11662,8 +11837,8 @@
         btn.type = 'button';
         btn.className = 'fbe-ws-fab-btn';
         btn.textContent = '🎛';
-        btn.title = '工作状态快照（一键保存 / 切换筛选、排序、分组、显隐）';
-        btn.setAttribute('aria-label', '打开工作状态快照快捷面板');
+        btn.title = '视图设置（查看当前视图、保存/应用视图、应用到全局、撤销）';
+        btn.setAttribute('aria-label', '打开视图设置面板');
         btn.setAttribute('aria-expanded', 'false');
         dockedWorkStateButton = btn;
 
@@ -11678,26 +11853,16 @@
         panel.hidden = true;
         panel.setAttribute('data-fbe-ui', '1');
         panel.setAttribute('role', 'dialog');
-        panel.setAttribute('aria-label', '工作状态快照快捷面板');
+        panel.setAttribute('aria-label', '视图设置');
 
         const head = document.createElement('div');
         head.className = 'fbe-ws-head';
         const titleEl = document.createElement('span');
         titleEl.className = 'fbe-ws-title';
-        titleEl.textContent = '🎛 我的视图设置';
+        titleEl.textContent = '🎛 视图设置';
 
         const headActs = document.createElement('span');
         headActs.className = 'fbe-ws-quick-actions';
-        const saveBtn = document.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.className = 'fbe-plugin-mini-btn';
-        saveBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;white-space:nowrap;flex-shrink:0;';
-        saveBtn.textContent = '＋ 保存当前';
-        saveBtn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            const res = captureCurrentWorkStateSnapshot();
-            showFbeToast(res.message);
-        });
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'fbe-ws-quick-close';
@@ -11708,24 +11873,64 @@
             ev.stopPropagation();
             close();
         });
-        headActs.append(saveBtn, closeBtn);
+        headActs.append(closeBtn);
         head.append(titleEl, headActs);
 
-        const layoutOpt = document.createElement('label');
-        layoutOpt.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#646a73;cursor:pointer';
-        const layoutChk = document.createElement('input');
-        layoutChk.type = 'checkbox';
-        layoutChk.checked = wsIncludeLayout;
-        layoutChk.addEventListener('change', () => {
-            wsIncludeLayout = layoutChk.checked;
-            workStateUIHandles?.render?.();
+        const currentBlock = document.createElement('div');
+        currentBlock.className = 'fbe-ws-current';
+        const currentTitle = document.createElement('div');
+        currentTitle.className = 'fbe-ws-saved-title';
+        currentTitle.textContent = '当前视图';
+        const currentDetailEl = document.createElement('div');
+        currentDetailEl.className = 'fbe-ws-detail';
+        const currentActions = document.createElement('div');
+        currentActions.className = 'fbe-ws-actions';
+        const saveViewBtn = document.createElement('button');
+        saveViewBtn.type = 'button';
+        saveViewBtn.className = 'fbe-plugin-mini-btn';
+        saveViewBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;';
+        saveViewBtn.textContent = '保存为视图';
+        saveViewBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const res = captureCurrentWorkStateSnapshot();
+            showFbeToast(res.message);
+            render();
         });
-        layoutOpt.append(layoutChk, document.createTextNode('套用时同时恢复行高/冻结列'));
+        const globalBtn = document.createElement('button');
+        globalBtn.type = 'button';
+        globalBtn.className = 'fbe-plugin-mini-btn';
+        globalBtn.style.cssText = 'border-color:#d83931;color:#d83931;';
+        globalBtn.textContent = '应用到全局';
+        globalBtn.title = '将当前视图保存为公共视图，同步给所有协作者';
+        globalBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            applyCurrentViewToGlobal();
+        });
+        const undoBtn = document.createElement('button');
+        undoBtn.type = 'button';
+        undoBtn.className = 'fbe-plugin-mini-btn';
+        undoBtn.textContent = '撤销';
+        undoBtn.title = '撤销到应用前的上一版视图（本次会话有效）';
+        undoBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            applyUndoViewSnapshot();
+        });
+        currentActions.append(saveViewBtn, globalBtn, undoBtn);
+        currentBlock.append(currentTitle, currentDetailEl, currentActions);
+
+        const savedHead = document.createElement('div');
+        savedHead.className = 'fbe-ws-saved-title';
+        const savedLabel = document.createElement('span');
+        savedLabel.textContent = '保存视图';
+        savedLabel.className = 'fbe-ws-saved-label';
+        const savedCount = document.createElement('span');
+        savedCount.className = 'fbe-ws-saved-count';
+        savedHead.append(savedLabel, savedCount);
 
         const listEl = document.createElement('div');
         listEl.className = 'fbe-ws-list';
 
-        panel.append(head, layoutOpt, listEl);
+        panel.append(head, currentBlock, savedHead, listEl);
         root.append(panel);
         mountWorkStateQuickButton(btn);
 
@@ -11734,8 +11939,8 @@
             const vw = window.innerWidth || 1280;
             const vh = window.innerHeight || 800;
             const rr = btn.getBoundingClientRect();
-            const pw = panel.offsetWidth || 312;
-            const ph = panel.offsetHeight || 280;
+            const pw = panel.offsetWidth || 340;
+            const ph = panel.offsetHeight || 360;
             const gap = 8;
             const maxLeft = Math.max(gap, vw - pw - gap);
             const left = Math.min(Math.max(rr.left, gap), maxLeft);
@@ -11746,6 +11951,37 @@
             panel.style.top = `${Math.round(top)}px`;
         }
 
+        function renderCurrentViewDetail() {
+            currentDetailEl.innerHTML = '';
+            const snap = getInternalBitableSnapshot();
+            if (!snap) {
+                appendViewDetailLine(currentDetailEl, '状态', '读取当前视图中…');
+                return;
+            }
+            const prop = snap.activeView.property || {};
+            const allFields = Array.isArray(snap.ams?.activeViewAllFields) ? snap.ams.activeViewAllFields : Object.keys(snap.fields || {});
+            const visibleSet = new Set(Array.isArray(snap.ams?.activeViewVisibleFields) ? snap.ams.activeViewVisibleFields : allFields);
+            const hiddenFieldIds = allFields.filter(id => !visibleSet.has(id));
+            const state = sanitizeWorkStateSnapshot({
+                filterInfo: prop.filterInfo,
+                sortInfo: prop.sortInfo,
+                autoSort: prop.autoSort,
+                group: prop.group,
+                hiddenFieldIds,
+                rowHeightLevel: prop.rowHeightLevel,
+                frozenColCount: prop.frozenColCount,
+            });
+            const detail = buildViewStateDetail(state, getFieldNameMap(snap.fields));
+            currentTitle.textContent = `当前视图 · ${cleanText(snap.activeView?.name || '') || '未命名'}`;
+            const conjunction = state.filterInfo.conjunction === 'or' ? '（满足任一）' : '（满足全部）';
+            appendViewDetailLine(currentDetailEl, '筛选', detail.filterLines.length ? `${detail.filterLines.join('；')}${conjunction}` : '无');
+            appendViewDetailLine(currentDetailEl, '分组', detail.groupLines.join('；'));
+            appendViewDetailLine(currentDetailEl, '排序', detail.sortLines.join('；'));
+            appendViewDetailLine(currentDetailEl, '行高', detail.rowHeightLevel == null ? '默认' : `等级 ${detail.rowHeightLevel}`);
+            appendViewDetailLine(currentDetailEl, '冻结列', detail.frozenColCount ? `冻结 ${detail.frozenColCount} 列` : '无');
+            appendViewDetailLine(currentDetailEl, '隐藏字段', detail.hiddenFields.join('、'));
+        }
+
         function render() {
             const enabled = settings.workStateSnapshots === true;
             btn.hidden = !enabled;
@@ -11754,13 +11990,12 @@
                 return;
             }
             mountWorkStateQuickButton(btn);
-            const tk = getActiveRecordTableKey();
-            const count = (workStateSnapshotsMap[tk] || []).length;
+            const count = getCurrentViewSettingsList().length;
             badge.textContent = count > 99 ? '99+' : String(count);
             badge.hidden = count === 0;
-            layoutChk.checked = wsIncludeLayout;
-            titleEl.textContent = `🎛 我的视图设置 (${count})`;
+            savedCount.textContent = `（当前视图 ${count}）`;
             if (isOpen) {
+                renderCurrentViewDetail();
                 renderWorkStateSnapshotList(listEl);
                 placePanel();
             }
@@ -12275,11 +12510,11 @@
                     wsHead.className = 'fbe-ws-head';
                     const wsTitle = document.createElement('span');
                     wsTitle.className = 'fbe-ws-title';
-                    wsTitle.textContent = '🎛 我的视图设置';
+                    wsTitle.textContent = '🎛 视图设置';
                     const wsSaveBtn = document.createElement('button');
                     wsSaveBtn.type = 'button';
                     wsSaveBtn.className = 'fbe-plugin-mini-btn';
-                    wsSaveBtn.textContent = '＋ 保存当前';
+                    wsSaveBtn.textContent = '保存为视图';
                     wsSaveBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         const res = captureCurrentWorkStateSnapshot();
@@ -12287,33 +12522,21 @@
                     });
                     wsHead.append(wsTitle, wsSaveBtn);
 
-                    const layoutOpt = document.createElement('label');
-                    layoutOpt.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#646a73;cursor:pointer';
-                    const layoutChk = document.createElement('input');
-                    layoutChk.type = 'checkbox';
-                    layoutChk.checked = wsIncludeLayout;
-                    layoutChk.addEventListener('change', () => {
-                        wsIncludeLayout = layoutChk.checked;
-                        workStateQuickHandles?.render?.();
-                    });
-                    layoutOpt.append(layoutChk, document.createTextNode('套用时同时恢复行高/冻结列'));
-
                     const extHint = document.createElement('div');
                     extHint.className = 'fbe-marks-note';
-                    extHint.textContent = '已外置到工具栏「个人筛选」右侧的 🎛 按钮，点开即可一键保存和切换，不用每次进菜单。';
+                    extHint.textContent = '🎛 视图设置面板：查看当前视图内容、保存/应用/删除保存视图、应用到全局与撤销。';
 
                     const wsList = document.createElement('div');
                     wsList.className = 'fbe-ws-list';
                     const renderWorkStateCard = () => {
                         wsCard.hidden = settings.workStateSnapshots !== true;
-                        layoutChk.checked = wsIncludeLayout;
                         const items = renderWorkStateSnapshotList(wsList);
-                        wsTitle.textContent = `🎛 我的视图设置 (${items.length})`;
+                        wsTitle.textContent = `🎛 视图设置 (${items.length})`;
                         workStateQuickHandles?.render?.();
                     };
                     workStateUIHandles = { render: renderWorkStateCard };
                     renderWorkStateCard();
-                    wsCard.append(wsHead, extHint, layoutOpt, wsList);
+                    wsCard.append(wsHead, extHint, wsList);
                     list.append(wsCard);
                 }
                 if (item.key === 'configBackup') {

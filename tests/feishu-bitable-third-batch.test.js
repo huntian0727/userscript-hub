@@ -417,7 +417,7 @@ test('UX-03: clicking feature label never disables switch; only dedicated switch
 test('UX-04: three snapshot types use distinct content-based names and support undo delete recovery', () => {
     const labelByKey = Object.fromEntries(helpers.FEATURE_LIST.map(f => [f.key, f.label]));
     assert.equal(labelByKey.filterSnapshots, '我的筛选');
-    assert.equal(labelByKey.workStateSnapshots, '我的视图设置');
+    assert.equal(labelByKey.workStateSnapshots, '视图设置');
     assert.equal(labelByKey.schemaDiff, '结构变更记录');
 
     // Undo delete recovery restores deleted snapshot

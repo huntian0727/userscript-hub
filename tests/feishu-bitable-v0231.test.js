@@ -7,12 +7,11 @@ const fs = require('node:fs');
 const userscriptPath = require.resolve('../userscripts/feishu-bitable-enhance.user.js');
 const source = fs.readFileSync(userscriptPath, 'utf8');
 
-test('v0.23.1 personal filter chip mounts right after the toolbar fill-color button', () => {
-    assert.match(source, /function mountPersonalFilterChip\(wrap\)/);
+test('v0.25.0 view settings button docks right after the toolbar fill-color button', () => {
+    assert.match(source, /function mountWorkStateQuickButton\(btn\)/);
     assert.match(source, /\.bitable-toolbar \.toolbar-color-wrapper/);
     assert.match(source, /#base_view_color_toolbar_entry/);
-    assert.match(source, /colorWrapper\.insertAdjacentElement\('afterend', wrap\)/);
-    assert.match(source, /wrap\.dataset\.statusText = statusText \|\| '';\s*mountPersonalFilterChip\(wrap\);/);
-    // Fallback placement stays available when the toolbar fill entry is missing.
-    assert.match(source, /\.bitable-view-tab-bar/);
+    assert.match(source, /colorWrapper\.insertAdjacentElement\('afterend', btn\)/);
+    // View settings trigger still mounts after toolbar fill button.
+    assert.match(source, /mountWorkStateQuickButton\(btn\)/);
 });
