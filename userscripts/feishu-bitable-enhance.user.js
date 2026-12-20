@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.23.0
-// @description  飞书多维表格增强脚本（v0.23.0，共 20 项功能）：新增「筛选字段只看显示」，筛选条件选择字段时仅列出当前视图可见字段并支持搜索；保留填色分层、大型表格内部状态定位、三档使用模式预设与历史遗留代码清理。
+// @version      0.23.1
+// @description  飞书多维表格增强脚本（v0.23.1，共 20 项功能）：将「个人筛选」按钮移动到工具栏「填色」按钮后面；保留筛选字段只看显示、填色分层、大型表格内部状态定位、三档使用模式预设与历史遗留代码清理。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.23.0';
+        : '0.23.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -5061,6 +5061,29 @@
         if (chip) chip.remove();
     }
 
+    function mountPersonalFilterChip(wrap) {
+        if (!wrap) return;
+        const colorCandidates = Array.from(document.querySelectorAll(
+            '.bitable-toolbar .toolbar-color-wrapper, .bitable-toolbar #base_view_color_toolbar_entry'
+        )).filter(el => !isFbeUiElement(el));
+        const colorWrapper = colorCandidates.find(isElementVisible) || null;
+        if (colorWrapper && colorWrapper.parentElement) {
+            if (wrap.parentElement !== colorWrapper.parentElement || colorWrapper.nextElementSibling !== wrap) {
+                colorWrapper.insertAdjacentElement('afterend', wrap);
+            }
+            return;
+        }
+        // Fallback to the original view-tab-bar position when the toolbar fill entry is unavailable.
+        const anchor = document.querySelector('.bitable-view-tab-bar')
+            || document.querySelector('.bitable-view-head-wrapper')
+            || document.querySelector('.bitable-table-container');
+        if (anchor) {
+            if (wrap.parentElement !== anchor) anchor.append(wrap);
+        } else if (!wrap.isConnected) {
+            document.body.append(wrap);
+        }
+    }
+
     function ensurePersonalFilterChip(statusText) {
         let wrap = document.getElementById('fbe-personal-filter-chip');
         if (!wrap || !wrap.isConnected) {
@@ -5126,15 +5149,12 @@
             wrap.addEventListener('mouseleave', () => wrap.classList.remove('is-hover', 'is-open'));
 
             wrap.append(btn, menu);
-            const anchor = document.querySelector('.bitable-view-tab-bar')
-                || document.querySelector('.bitable-view-head-wrapper')
-                || document.querySelector('.bitable-table-container');
-            if (anchor) anchor.append(wrap);
-            else document.body.append(wrap);
+            mountPersonalFilterChip(wrap);
         }
         const statusEl = wrap.querySelector('.fbe-personal-filter-status');
         if (statusEl) statusEl.textContent = statusText || '个人筛选已生效（仅本地）';
         wrap.dataset.statusText = statusText || '';
+        mountPersonalFilterChip(wrap);
     }
 
     function executeGlobalFilterSave(info = null, barInfo = null) {
