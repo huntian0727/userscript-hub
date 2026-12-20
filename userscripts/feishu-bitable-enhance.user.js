@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.24.1
-// @description  飞书多维表格增强脚本（v0.24.1，共 20 项功能）：调整更新检查交互，点击「检查更新」只检查并显示「有更新 / 已是最新」，点击「有更新」标注才跳转更新；保留工作状态快照与快捷键速查位置调整、每日自动检查更新与现有功能。
+// @version      0.24.2
+// @description  飞书多维表格增强脚本（v0.24.2，共 20 项功能）：移除「已是最新」时的强制重装提示与二次点击跳转，仅保留「有更新」标注点击跳转更新；保留每日自动检查更新、工作状态快照与快捷键速查位置调整及现有功能。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.24.1';
+        : '0.24.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -12583,7 +12583,6 @@
             statusEl.hidden = !message;
         }
 
-        let forceReinstallUntil = 0;
         let updateCheckInFlight = false;
 
         function applyUpdateBadge(cache) {
@@ -12626,7 +12625,7 @@
             updateBtn.disabled = false;
             updateBtn.textContent = '检查更新';
             saveUpdateCheckResult(result);
-            if (message) setStatus(message);
+            setStatus(message || '');
         }
 
         function performUpdateCheck({ auto = false } = {}) {
@@ -12668,8 +12667,7 @@
                         return;
                     }
                     if (!auto && result.status === 'latest') {
-                        forceReinstallUntil = Date.now() + 8000;
-                        finishUpdateCheck(result, `当前已是最新版 v${LOCAL_VERSION}（8 秒内再次点击可强制重装）。`);
+                        finishUpdateCheck(result, '');
                         return;
                     }
                     finishUpdateCheck(result, '');
@@ -12701,12 +12699,6 @@
         }
 
         updateBtn.addEventListener('click', () => {
-            if (forceReinstallUntil > Date.now()) {
-                forceReinstallUntil = 0;
-                window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                setStatus('已打开脚本更新安装页。');
-                return;
-            }
             performUpdateCheck({ auto: false });
         });
         updateBadge.addEventListener('click', (event) => {
