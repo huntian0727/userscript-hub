@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.24.0
-// @description  飞书多维表格增强脚本（v0.24.0，共 20 项功能）：工作状态快照按钮移到个人筛选右侧，快捷键速查移入菜单标题行，新增每日首次打开自动检查更新并显示「有更新 / 已是最新」；保留功能滑块开关、筛选面板只看显示字段开关与历史修复。
+// @version      0.24.1
+// @description  飞书多维表格增强脚本（v0.24.1，共 20 项功能）：调整更新检查交互，点击「检查更新」只检查并显示「有更新 / 已是最新」，点击「有更新」标注才跳转更新；保留工作状态快照与快捷键速查位置调整、每日自动检查更新与现有功能。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.24.0';
+        : '0.24.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -7952,11 +7952,11 @@
                 display: inline-flex;
                 align-items: center;
                 padding: 1px 6px;
+                border: 0;
                 border-radius: 999px;
-                font-size: 11px;
-                font-weight: 500;
-                line-height: 1.5;
+                font: 500 11px/1.5 inherit;
                 white-space: nowrap;
+                cursor: default;
             }
             #${UI_ROOT_ID} .fbe-update-badge[hidden] {
                 display: none !important;
@@ -7964,6 +7964,13 @@
             #${UI_ROOT_ID} .fbe-update-badge.is-update {
                 background: #fff3e8;
                 color: #d4380d;
+            }
+            #${UI_ROOT_ID} .fbe-update-badge.is-clickable {
+                cursor: pointer;
+            }
+            #${UI_ROOT_ID} .fbe-update-badge.is-clickable:hover {
+                background: #ffe6d2;
+                text-decoration: underline;
             }
             #${UI_ROOT_ID} .fbe-update-badge.is-latest {
                 background: #e8f7ed;
@@ -12535,9 +12542,11 @@
         updateBtn.className = 'fbe-update-btn';
         updateBtn.textContent = '检查更新';
 
-        const updateBadge = document.createElement('span');
+        const updateBadge = document.createElement('button');
+        updateBadge.type = 'button';
         updateBadge.className = 'fbe-update-badge';
         updateBadge.hidden = true;
+        updateBadge.disabled = true;
 
         const updateGroup = document.createElement('span');
         updateGroup.className = 'fbe-update-group';
@@ -12580,18 +12589,21 @@
         function applyUpdateBadge(cache) {
             if (!cache || (cache.status !== 'update' && cache.status !== 'latest' && cache.status !== 'error')) {
                 updateBadge.hidden = true;
+                updateBadge.disabled = true;
                 updateBadge.textContent = '';
                 updateBadge.className = 'fbe-update-badge';
                 updateBadge.removeAttribute?.('title');
                 return;
             }
+            const clickable = cache.status === 'update';
             updateBadge.hidden = false;
-            updateBadge.className = `fbe-update-badge is-${cache.status}`;
+            updateBadge.disabled = !clickable;
+            updateBadge.className = `fbe-update-badge is-${cache.status}${clickable ? ' is-clickable' : ''}`;
             updateBadge.textContent = cache.status === 'update'
                 ? '有更新'
                 : (cache.status === 'latest' ? '已是最新' : '检查失败');
             updateBadge.title = cache.status === 'update'
-                ? `发现新版本 v${cache.remoteVersion || '?'}，当前 v${LOCAL_VERSION}`
+                ? `发现新版本 v${cache.remoteVersion || '?'}，当前 v${LOCAL_VERSION}，点击前往更新`
                 : (cache.status === 'latest'
                     ? `当前已是最新版 v${LOCAL_VERSION}`
                     : '版本检查失败，可稍后重试');
@@ -12624,8 +12636,7 @@
                     applyUpdateBadge({ status: 'error', remoteVersion: '' });
                     return;
                 }
-                window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                setStatus('已打开脚本安装页。');
+                finishUpdateCheck({ status: 'error', remoteVersion: '' }, '当前环境无法检查更新，请点击安装中心前往更新。');
                 return;
             }
             updateCheckInFlight = true;
@@ -12645,18 +12656,15 @@
                         : null;
                     const remoteVersion = match?.[1]?.trim() ?? '';
                     if (!remoteVersion) {
-                        if (auto) {
-                            finishUpdateCheck({ status: 'error', remoteVersion: '' });
-                        } else {
-                            window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                            finishUpdateCheck({ status: 'error', remoteVersion: '' }, '未能解析远端版本号，已直接打开最新版安装页。');
-                        }
+                        finishUpdateCheck(
+                            { status: 'error', remoteVersion: '' },
+                            auto ? '' : '未能解析远端版本号，请稍后重试或点击安装中心。'
+                        );
                         return;
                     }
                     const result = resolveUpdateCheckStatus(remoteVersion, LOCAL_VERSION);
                     if (!auto && result.status === 'update') {
-                        window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                        finishUpdateCheck(result, `发现新版本 v${remoteVersion}，已打开更新安装页。`);
+                        finishUpdateCheck(result, `发现新版本 v${remoteVersion}，请点击右侧「有更新」前往更新。`);
                         return;
                     }
                     if (!auto && result.status === 'latest') {
@@ -12667,20 +12675,16 @@
                     finishUpdateCheck(result, '');
                 },
                 onerror: () => {
-                    if (auto) {
-                        finishUpdateCheck({ status: 'error', remoteVersion: '' });
-                    } else {
-                        window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                        finishUpdateCheck({ status: 'error', remoteVersion: '' }, '检查版本失败，已直接打开最新版安装页。');
-                    }
+                    finishUpdateCheck(
+                        { status: 'error', remoteVersion: '' },
+                        auto ? '' : '检查版本失败，请稍后重试或点击安装中心。'
+                    );
                 },
                 ontimeout: () => {
-                    if (auto) {
-                        finishUpdateCheck({ status: 'error', remoteVersion: '' });
-                    } else {
-                        window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
-                        finishUpdateCheck({ status: 'error', remoteVersion: '' }, '检查版本超时，已直接打开最新版安装页。');
-                    }
+                    finishUpdateCheck(
+                        { status: 'error', remoteVersion: '' },
+                        auto ? '' : '检查版本超时，请稍后重试或点击安装中心。'
+                    );
                 },
             });
         }
@@ -12704,6 +12708,13 @@
                 return;
             }
             performUpdateCheck({ auto: false });
+        });
+        updateBadge.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (updateBadge.disabled || !updateBadge.classList.contains('is-update')) return;
+            window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
+            setStatus('已打开脚本更新安装页。');
         });
         runDailyUpdateCheck();
 
