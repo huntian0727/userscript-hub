@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.23.1
-// @description  飞书多维表格增强脚本（v0.23.1，共 20 项功能）：将「个人筛选」按钮移动到工具栏「填色」按钮后面；保留筛选字段只看显示、填色分层、大型表格内部状态定位、三档使用模式预设与历史遗留代码清理。
+// @version      0.23.2
+// @description  飞书多维表格增强脚本（v0.23.2，共 20 项功能）：在筛选面板「设置筛选条件」后新增「只看显示字段」滑动开关，可随时切换隐藏或展示本视图隐藏字段；保留个人筛选按钮位置、筛选字段过滤、填色分层、大型表格内部状态定位、三档预设与历史遗留代码清理。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,13 +26,14 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.23.1';
+        : '0.23.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
     const PLUGIN_FAVORITES_KEY = 'fbe_plugin_favorites_v1';
     const FILTER_SNAPSHOTS_KEY = 'fbe_filter_snapshots_v1';
     const FILTER_CACHE_KEY = 'fbe_filter_cache_v1';
+    const FILTER_HIDE_HIDDEN_FIELDS_KEY = 'fbe_filter_hide_hidden_fields_v1';
     const PEOPLE_USAGE_KEY = 'fbe_recent_people_v1';
     const SHORTCUT_PLATFORM_KEY = 'fbe_shortcut_platform_v1';
     const FIELD_HELPER_EXPANDED_KEY = 'fbe_field_helper_expanded_v1';
@@ -5522,6 +5523,64 @@
 
     const FILTER_FIELD_NATIVE_HIDDEN_CLASS = 'fbe-filter-field-native-hidden';
     let filterFieldPickerScanScheduled = false;
+    let filterHideHiddenFields = readStorage(FILTER_HIDE_HIDDEN_FIELDS_KEY, true) !== false;
+
+    function syncFilterVisibleFieldToggles() {
+        document.querySelectorAll('.fbe-filter-visible-toggle').forEach(wrap => {
+            const sw = wrap.querySelector('.fbe-filter-visible-switch');
+            const checked = String(filterHideHiddenFields);
+            if (sw) {
+                if (sw.getAttribute('aria-checked') !== checked) sw.setAttribute('aria-checked', checked);
+                sw.title = filterHideHiddenFields
+                    ? '当前：仅显示本视图可见字段'
+                    : '当前：显示全部字段（含本视图已隐藏字段）';
+            }
+            wrap.classList.toggle('is-active', filterHideHiddenFields);
+        });
+    }
+
+    function ensureFilterVisibleFieldsToggle(panel) {
+        if (!settings.filterOnlyVisibleFields || !panel || !panel.isConnected) return;
+        const title = panel.querySelector('.bitable-intelligent-filter__title');
+        if (!title) return;
+        let wrap = Array.from(title.children || [])
+            .find(child => child.classList?.contains?.('fbe-filter-visible-toggle'));
+        if (!wrap) {
+            wrap = document.createElement('div');
+            wrap.className = 'fbe-filter-visible-toggle';
+            wrap.setAttribute('data-fbe-ui', '1');
+            wrap.title = '开启后字段下拉仅显示当前视图可见字段；关闭后显示全部字段（含本视图已隐藏字段）';
+            const label = document.createElement('span');
+            label.className = 'fbe-filter-visible-toggle-label';
+            label.textContent = '只看显示字段';
+            const sw = document.createElement('button');
+            sw.type = 'button';
+            sw.className = 'fbe-filter-visible-switch';
+            sw.setAttribute('role', 'switch');
+            sw.setAttribute('aria-label', '只看显示字段');
+            sw.setAttribute('aria-checked', String(filterHideHiddenFields));
+            wrap.append(label, sw);
+            wrap.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                filterHideHiddenFields = !filterHideHiddenFields;
+                writeStorage(FILTER_HIDE_HIDDEN_FIELDS_KEY, filterHideHiddenFields);
+                syncFilterVisibleFieldToggles();
+                if (!filterHideHiddenFields) {
+                    teardownFilterFieldPickers();
+                } else {
+                    scheduleFilterFieldPickerScan();
+                }
+            });
+            title.append(wrap);
+        }
+        syncFilterVisibleFieldToggles();
+    }
+
+    function teardownFilterOnlyVisibleFieldsUI() {
+        teardownFilterFieldPickers();
+        document.querySelectorAll('.fbe-filter-visible-toggle').forEach(el => el.remove());
+    }
 
     function buildFilterFieldPickerOptions(snap) {
         const fields = snap?.fields || {};
@@ -5647,7 +5706,7 @@
     }
 
     function enhanceFilterFieldPicker(root) {
-        if (!settings.filterOnlyVisibleFields || !root || !root.isConnected) return;
+        if (!settings.filterOnlyVisibleFields || !filterHideHiddenFields || !root || !root.isConnected) return;
         const host = root.parentElement;
         if (!host) return;
         const existing = Array.from(host.children || [])
@@ -5714,6 +5773,10 @@
 
     function scanFilterFieldPickers() {
         if (!settings.filterOnlyVisibleFields || !document.body) return;
+        if (!filterHideHiddenFields) {
+            teardownFilterFieldPickers();
+            return;
+        }
         const roots = Array.from(document.querySelectorAll('.bitable-auto-test--condition-field-options'));
         for (const root of roots) {
             if (root.isConnected) enhanceFilterFieldPicker(root);
@@ -5726,12 +5789,21 @@
         });
     }
 
+    function scanFilterVisibleFieldControls() {
+        if (!settings.filterOnlyVisibleFields || !document.body) return;
+        const panels = Array.from(document.querySelectorAll('.bitable-intelligent-filter')).filter(isElementVisible);
+        for (const panel of panels) {
+            ensureFilterVisibleFieldsToggle(panel);
+        }
+        scanFilterFieldPickers();
+    }
+
     function scheduleFilterFieldPickerScan() {
         if (!settings.filterOnlyVisibleFields || filterFieldPickerScanScheduled) return;
         filterFieldPickerScanScheduled = true;
         requestAnimationFrame(() => {
             filterFieldPickerScanScheduled = false;
-            scanFilterFieldPickers();
+            scanFilterVisibleFieldControls();
         });
     }
 
@@ -7427,6 +7499,56 @@
             }
             .fbe-filter-snapshot-status[hidden] {
                 display: none !important;
+            }
+
+            /* Filter panel inline toggle: hide / show hidden fields in the field dropdown */
+            .fbe-filter-visible-toggle {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                margin-left: auto;
+                flex-shrink: 0;
+                cursor: pointer;
+                color: #646a73;
+                font: 500 11px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                user-select: none;
+            }
+            .fbe-filter-visible-toggle-label {
+                white-space: nowrap;
+            }
+            .fbe-filter-visible-switch {
+                position: relative;
+                width: 28px;
+                height: 16px;
+                padding: 0;
+                border: 0;
+                border-radius: 9px;
+                background: #c9cdd4;
+                cursor: pointer;
+                transition: background-color 0.15s ease;
+                flex-shrink: 0;
+            }
+            .fbe-filter-visible-switch::after {
+                content: '';
+                position: absolute;
+                top: 2px;
+                left: 2px;
+                width: 12px;
+                height: 12px;
+                border-radius: 50%;
+                background: #ffffff;
+                box-shadow: 0 1px 2px rgba(31, 35, 41, 0.25);
+                transition: transform 0.15s ease;
+            }
+            .fbe-filter-visible-switch[aria-checked="true"] {
+                background: #3370ff;
+            }
+            .fbe-filter-visible-switch[aria-checked="true"]::after {
+                transform: translateX(12px);
+            }
+            .fbe-filter-visible-switch:focus-visible {
+                outline: 2px solid #bacefd;
+                outline-offset: 2px;
             }
 
             /* Filter condition field picker: only visible fields of the current view */
@@ -12701,7 +12823,7 @@
         if (settings.filterOnlyVisibleFields) {
             scheduleFilterFieldPickerScan();
         } else {
-            teardownFilterFieldPickers();
+            teardownFilterOnlyVisibleFieldsUI();
         }
         if (settings.impactScopeHints) {
             scheduleImpactHintsScan();
@@ -12815,7 +12937,7 @@
         applyPinnedFavoritesInRecentSection();
         scanAndInjectRecentPeople();
         scanAndInjectFilterSnapshotPanel();
-        scanFilterFieldPickers();
+        scanFilterVisibleFieldControls();
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
         scanRecordDetailDrawer();
