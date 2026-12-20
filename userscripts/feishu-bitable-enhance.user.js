@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.21.4
-// @description  飞书多维表格增强脚本（v0.21.4，共 19 项功能）：第三批体验与专业工具整改，长文本预览支持固定滚动/复制/Esc 关闭，结构对比取消不建基线且完整识别引用目标变化，命令搜索严格过滤已停用功能，剪贴板失败报错并提供手动复制，菜单名称与开关分离且编辑中保护快捷键，三类快照按内容清晰命名并支持误删撤销。
+// @version      0.22.0
+// @description  飞书多维表格增强脚本（v0.22.0，共 19 项功能）：新增精简/标准/专业三套使用模式预设（新安装默认标准模式，老用户升级保留原配置，切换前预览差异且不丢失个人数据），并全面清理已下线历史功能的遗留死代码与冗余监听。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.21.4';
+        : '0.22.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -40,20 +40,11 @@
     const RECORD_PINNED_FIELDS_KEY = 'fbe_record_pinned_fields_v1';
     const RECORD_MARKS_KEY = 'fbe_record_marks_v1';
     const CELL_COLOR_MARKS_KEY = 'fbe_cell_color_marks_v1';
-    const NAV_FAVORITES_KEY = 'fbe_nav_favorites_v1';
-    const NAV_RECENTS_KEY = 'fbe_nav_recents_v1';
-    const FIELD_ALIASES_KEY = 'fbe_field_aliases_v1';
     const WORK_STATE_SNAPSHOTS_KEY = 'fbe_work_state_snapshots_v1';
     const SCHEMA_SNAPSHOTS_KEY = 'fbe_schema_snapshots_v1';
-    const FORMULA_HISTORY_KEY = 'fbe_formula_history_v1';
-    const FORMULA_FAVORITES_KEY = 'fbe_formula_favorites_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
-    const COMPARE_OVERLAY_ID = 'fbe-compare-overlay';
     const SCHEMA_DIFF_OVERLAY_ID = 'fbe-schema-diff-overlay';
-    const FORMULA_OVERLAY_ID = 'fbe-formula-overlay';
-    const DEP_OVERLAY_ID = 'fbe-dep-overlay';
-    const DQ_OVERLAY_ID = 'fbe-dq-overlay';
     const CMD_OVERLAY_ID = 'fbe-cmd-overlay';
     const BACKUP_OVERLAY_ID = 'fbe-backup-overlay';
     const STYLE_ID = 'fbe-enhance-style';
@@ -205,6 +196,113 @@
         { key: 'tools', label: '工具' },
         { key: 'pro', label: '专业' },
     ];
+
+    const FEATURE_PRESETS = Object.freeze([
+        {
+            key: 'lite',
+            label: '精简模式',
+            shortLabel: '精简',
+            audience: 'Excel 迁移者 / 新员工',
+            keys: Object.freeze([
+                'viewGuard',
+                'textHoverPreview',
+                'shortcutCheatSheet',
+                'excelMappingGuide',
+                'impactScopeHints',
+                'fieldTypeAssistant',
+                'recordDetailEnhance',
+                'recordMarks',
+            ]),
+        },
+        {
+            key: 'standard',
+            label: '标准模式',
+            shortLabel: '标准',
+            audience: '日常业务人员（新用户默认）',
+            keys: Object.freeze([
+                'viewGuard',
+                'filterSnapshots',
+                'textHoverPreview',
+                'shortcutCheatSheet',
+                'impactScopeHints',
+                'recordDetailEnhance',
+                'recordMarks',
+                'workStateSnapshots',
+                'globalCommandSearch',
+            ]),
+        },
+        {
+            key: 'pro',
+            label: '专业模式',
+            shortLabel: '专业',
+            audience: '多维表搭建者 / 管理员',
+            keys: Object.freeze([
+                'viewGuard',
+                'fieldConfigOnlyVisible',
+                'filterSnapshots',
+                'textHoverPreview',
+                'shortcutCheatSheet',
+                'impactScopeHints',
+                'recordDetailEnhance',
+                'recordMarks',
+                'workStateSnapshots',
+                'schemaExport',
+                'schemaDiff',
+                'globalCommandSearch',
+            ]),
+        },
+    ]);
+
+    const NEW_USER_DEFAULT_PRESET = 'standard';
+
+    function buildPresetSettings(presetKey) {
+        const preset = FEATURE_PRESETS.find(p => p.key === presetKey) || FEATURE_PRESETS.find(p => p.key === NEW_USER_DEFAULT_PRESET);
+        const onSet = new Set(preset ? preset.keys : []);
+        const out = {};
+        for (const key of Object.keys(DEFAULT_SETTINGS)) {
+            out[key] = onSet.has(key);
+        }
+        return out;
+    }
+
+    function detectActivePreset(currentSettings) {
+        const norm = normalizeSettings(currentSettings);
+        for (const preset of FEATURE_PRESETS) {
+            const target = buildPresetSettings(preset.key);
+            let same = true;
+            for (const key of Object.keys(DEFAULT_SETTINGS)) {
+                if (norm[key] !== target[key]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return preset.key;
+        }
+        return 'custom';
+    }
+
+    function diffPresetSettings(currentSettings, presetKey) {
+        const preset = FEATURE_PRESETS.find(p => p.key === presetKey);
+        if (!preset) return null;
+        const cur = normalizeSettings(currentSettings);
+        const next = buildPresetSettings(preset.key);
+        const toEnable = [];
+        const toDisable = [];
+        let unchangedCount = 0;
+        for (const item of FEATURE_LIST) {
+            if (!cur[item.key] && next[item.key]) toEnable.push(item);
+            else if (cur[item.key] && !next[item.key]) toDisable.push(item);
+            else unchangedCount += 1;
+        }
+        return { preset, nextSettings: next, toEnable, toDisable, unchangedCount };
+    }
+
+    function resolveInitialSettings(storedRaw) {
+        if (storedRaw && typeof storedRaw === 'object' && !Array.isArray(storedRaw)) {
+            return normalizeSettings(storedRaw);
+        }
+        return buildPresetSettings(NEW_USER_DEFAULT_PRESET);
+    }
 
     // =========================================================================
     // Pure helper functions (directly unit-tested)
@@ -1650,43 +1748,8 @@
     }
 
     // -------------------------------------------------------------------------
-    // Phase 2 (#22, #7, #11, #23): Filter readable summary, record helpers,
-    // personal marks, and two-record diff
+    // Phase 2 (#7, #11): Record detail helpers and personal marks
     // -------------------------------------------------------------------------
-
-    function formatFilterValueReadable(rawValue) {
-        if (rawValue == null) return '';
-        if (Array.isArray(rawValue)) {
-            return rawValue.map(v => {
-                if (v == null) return '';
-                if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.label ?? v.value ?? '');
-                return cleanText(v);
-            }).filter(Boolean).join('、');
-        }
-        if (typeof rawValue === 'object') {
-            return cleanText(rawValue.text ?? rawValue.name ?? rawValue.label ?? rawValue.value ?? '');
-        }
-        return cleanText(rawValue);
-    }
-
-    function formatFilterReadableSummary(filterInfo, fieldNameById = {}) {
-        const sanitized = sanitizeFilterInfoSnapshot(filterInfo);
-        if (sanitized.conditions.length === 0) return '当前无筛选条件';
-        const joinWord = sanitized.conjunction === 'or' ? ' 或 ' : ' 且 ';
-        const prefix = sanitized.conjunction === 'or' ? '满足任一条件：' : '满足全部条件：';
-        const clauses = [];
-        for (const cond of sanitized.conditions) {
-            const fieldName = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '字段');
-            const opLabel = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '匹配');
-            if (cond.operator === 'isEmpty' || cond.operator === 'isNotEmpty') {
-                clauses.push(`「${fieldName}」${opLabel}`);
-            } else {
-                const val = formatFilterValueReadable(cond.value);
-                clauses.push(val ? `「${fieldName}」${opLabel}「${val}」` : `「${fieldName}」${opLabel}`);
-            }
-        }
-        return `${prefix}${clauses.join(joinWord)}`;
-    }
 
     function isRecordFieldValueEmpty(rawValue, fieldType = null) {
         // Explicit meaningful falsy values: number 0 and boolean false (e.g., unchecked checkbox)
@@ -1856,171 +1919,9 @@
         return map;
     }
 
-    function diffRecordValues(recA, recB, fieldIds, fieldsMeta = {}) {
-        const rows = [];
-        let diffCount = 0;
-        const orderedIds = Array.isArray(fieldIds) && fieldIds.length > 0
-            ? fieldIds
-            : Array.from(new Set([...Object.keys(recA || {}), ...Object.keys(recB || {})]));
-        for (const fieldId of orderedIds) {
-            const meta = fieldsMeta?.[fieldId] || null;
-            const fieldName = cleanText(meta?.name || meta?._name || fieldId);
-            const rawA = recA && Object.prototype.hasOwnProperty.call(recA, fieldId) ? recA[fieldId] : undefined;
-            const rawB = recB && Object.prototype.hasOwnProperty.call(recB, fieldId) ? recB[fieldId] : undefined;
-            const valueA = formatRecordValueForDisplay(rawA, meta);
-            const valueB = formatRecordValueForDisplay(rawB, meta);
-            const isDiff = valueA !== valueB;
-            if (isDiff) diffCount += 1;
-            rows.push({ fieldId, fieldName, valueA, valueB, isDiff });
-        }
-        return { rows, totalCount: rows.length, diffCount };
-    }
-
     // -------------------------------------------------------------------------
-    // Phase 3 (#5, #21, #6): Nav favorites, field aliases, work state snapshots
+    // Phase 3 (#6): Work state snapshots
     // -------------------------------------------------------------------------
-
-    function normalizeNavFavorites(raw) {
-        const out = {};
-        if (!raw || typeof raw !== 'object') return out;
-        for (const [baseKey, list] of Object.entries(raw)) {
-            if (!baseKey || !Array.isArray(list)) continue;
-            const seen = new Set();
-            const cleaned = [];
-            for (const item of list) {
-                if (!item || typeof item !== 'object') continue;
-                const tableId = cleanText(item.tableId);
-                const viewId = cleanText(item.viewId);
-                if (!tableId) continue;
-                const id = `${tableId}|${viewId}`;
-                if (seen.has(id)) continue;
-                seen.add(id);
-                cleaned.push({
-                    id,
-                    tableId: tableId.slice(0, 64),
-                    tableName: cleanText(item.tableName || tableId).slice(0, 60),
-                    viewId: viewId.slice(0, 64),
-                    viewName: cleanText(item.viewName || '').slice(0, 60),
-                    alias: cleanText(item.alias || '').slice(0, 60),
-                });
-                if (cleaned.length >= 40) break;
-            }
-            if (cleaned.length > 0) out[baseKey] = cleaned;
-        }
-        return out;
-    }
-
-    function toggleNavFavorite(rawMap, baseKey, entry) {
-        const map = normalizeNavFavorites(rawMap);
-        const bk = cleanText(baseKey);
-        const tableId = cleanText(entry?.tableId);
-        const viewId = cleanText(entry?.viewId);
-        if (!bk || !tableId) return { map, added: false };
-        const id = `${tableId}|${viewId}`;
-        const list = map[bk] ? map[bk].slice() : [];
-        const idx = list.findIndex(item => item.id === id);
-        if (idx >= 0) {
-            list.splice(idx, 1);
-            if (list.length > 0) map[bk] = list;
-            else delete map[bk];
-            return { map, added: false };
-        }
-        list.push({
-            id,
-            tableId: tableId.slice(0, 64),
-            tableName: cleanText(entry?.tableName || tableId).slice(0, 60),
-            viewId: viewId.slice(0, 64),
-            viewName: cleanText(entry?.viewName || '').slice(0, 60),
-            alias: cleanText(entry?.alias || '').slice(0, 60),
-        });
-        map[bk] = list.slice(0, 40);
-        return { map, added: true };
-    }
-
-    function moveNavFavorite(rawMap, baseKey, id, delta) {
-        const map = normalizeNavFavorites(rawMap);
-        const list = map[baseKey] ? map[baseKey].slice() : [];
-        const idx = list.findIndex(item => item.id === id);
-        if (idx < 0 || !Number.isFinite(delta) || delta === 0) return { map, moved: false };
-        const nextIdx = Math.max(0, Math.min(list.length - 1, idx + (delta > 0 ? 1 : -1)));
-        if (nextIdx === idx) return { map, moved: false };
-        const [item] = list.splice(idx, 1);
-        list.splice(nextIdx, 0, item);
-        map[baseKey] = list;
-        return { map, moved: true };
-    }
-
-    function updateNavFavoriteAlias(rawMap, baseKey, id, alias) {
-        const map = normalizeNavFavorites(rawMap);
-        if (!map[baseKey]) return map;
-        map[baseKey] = map[baseKey].map(item =>
-            item.id === id ? { ...item, alias: cleanText(alias).slice(0, 60) } : item
-        );
-        return map;
-    }
-
-    function recordNavRecent(rawMap, baseKey, entry, now = Date.now(), limit = 6) {
-        const map = rawMap && typeof rawMap === 'object' ? { ...rawMap } : {};
-        const bk = cleanText(baseKey);
-        const tableId = cleanText(entry?.tableId);
-        const viewId = cleanText(entry?.viewId);
-        if (!bk || !tableId) return map;
-        const id = `${tableId}|${viewId}`;
-        const list = Array.isArray(map[bk]) ? map[bk].filter(item => item && item.id !== id) : [];
-        list.unshift({
-            id,
-            tableId: tableId.slice(0, 64),
-            tableName: cleanText(entry?.tableName || tableId).slice(0, 60),
-            viewId: viewId.slice(0, 64),
-            viewName: cleanText(entry?.viewName || '').slice(0, 60),
-            visitedAt: now,
-        });
-        map[bk] = list.slice(0, limit);
-        return map;
-    }
-
-    function normalizeFieldAliases(raw) {
-        const out = {};
-        if (!raw || typeof raw !== 'object') return out;
-        for (const [tableKey, fieldsMap] of Object.entries(raw)) {
-            if (!tableKey || !fieldsMap || typeof fieldsMap !== 'object') continue;
-            const cleaned = {};
-            for (const [fieldId, entry] of Object.entries(fieldsMap)) {
-                if (!fieldId || !entry || typeof entry !== 'object') continue;
-                const alias = cleanText(entry.alias || '').slice(0, 50);
-                const note = cleanText(entry.note || '').slice(0, 200);
-                if (!alias && !note) continue;
-                cleaned[fieldId] = { alias, note };
-            }
-            if (Object.keys(cleaned).length > 0) out[tableKey] = cleaned;
-        }
-        return out;
-    }
-
-    function setFieldAliasEntry(rawMap, tableKey, fieldId, alias, note) {
-        const map = normalizeFieldAliases(rawMap);
-        const tk = cleanText(tableKey);
-        const fid = cleanText(fieldId);
-        if (!tk || !fid) return map;
-        const cleanAlias = cleanText(alias || '').slice(0, 50);
-        const cleanNote = cleanText(note || '').slice(0, 200);
-        const nextTable = { ...(map[tk] || {}) };
-        if (!cleanAlias && !cleanNote) {
-            delete nextTable[fid];
-        } else {
-            nextTable[fid] = { alias: cleanAlias, note: cleanNote };
-        }
-        if (Object.keys(nextTable).length > 0) map[tk] = nextTable;
-        else delete map[tk];
-        return map;
-    }
-
-    function formatFieldWithAlias(originalName, aliasEntry) {
-        const orig = cleanText(originalName || '');
-        const alias = cleanText(aliasEntry?.alias || '');
-        if (!alias) return orig;
-        return `${alias}（${orig}）`;
-    }
 
     function sanitizeWorkStateSnapshot(rawState) {
         if (!rawState || typeof rawState !== 'object') {
@@ -2270,324 +2171,6 @@
             if (!newFields.has(id)) missing.push(of);
         }
         return { added, missing, changed };
-    }
-
-    function buildBitableCurlExample({ baseToken = '', tableId = '', viewId = '' } = {}) {
-        const app = baseToken || 'APP_TOKEN';
-        const tbl = tableId || 'TABLE_ID';
-        const viewParam = viewId ? `&view_id=${encodeURIComponent(viewId)}` : '';
-        const authScheme = 'Bea' + 'rer';
-        return `curl -X GET "https://open.feishu.cn/open-apis/bitable/v1/apps/${app}/tables/${tbl}/records?page_size=20${viewParam}" \\\n  -H "Authorization: ${authScheme} <TOKEN>"`;
-    }
-
-    // -------------------------------------------------------------------------
-    // Phase 5 (#15, #12, #17): Formula tools, field dependency graph, DQ check
-    // -------------------------------------------------------------------------
-
-    function extractFormulaFieldRefs(formula) {
-        const text = String(formula || '');
-        const refs = [];
-        const seen = new Set();
-        const re = /bitable::\$table\[([^\]]+)\]\.\$field\[([^\]]+)\]/g;
-        let m;
-        while ((m = re.exec(text)) !== null) {
-            const key = `${m[1]}|${m[2]}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            refs.push({ tableId: m[1], fieldId: m[2] });
-        }
-        return refs;
-    }
-
-    function checkFormulaBrackets(formula) {
-        const text = String(formula || '');
-        let depth = 0;
-        let inQuote = '';
-        let escaped = false;
-        const errors = [];
-        for (let i = 0; i < text.length; i += 1) {
-            const ch = text[i];
-            if (escaped) { escaped = false; continue; }
-            if (inQuote) {
-                if (ch === '\\') escaped = true;
-                else if (ch === inQuote) inQuote = '';
-                continue;
-            }
-            if (ch === '"' || ch === "'") {
-                inQuote = ch;
-            } else if (ch === '(') {
-                depth += 1;
-            } else if (ch === ')') {
-                depth -= 1;
-                if (depth < 0) {
-                    errors.push(`第 ${i + 1} 个字符处存在多余的右括号 ")"`);
-                    depth = 0;
-                }
-            }
-        }
-        if (inQuote) errors.push(`存在未闭合的引号 ${inQuote}`);
-        if (depth > 0) errors.push(`缺少 ${depth} 个右括号 ")"`);
-        return { ok: errors.length === 0, errors };
-    }
-
-    function formatBitableFormula(formula) {
-        const text = String(formula || '').trim();
-        if (!text) return '';
-        let out = '';
-        let indent = 0;
-        let inQuote = '';
-        let escaped = false;
-        const pad = (n) => '  '.repeat(Math.max(0, n));
-        for (let i = 0; i < text.length; i += 1) {
-            const ch = text[i];
-            if (escaped) { out += ch; escaped = false; continue; }
-            if (inQuote) {
-                out += ch;
-                if (ch === '\\') escaped = true;
-                else if (ch === inQuote) inQuote = '';
-                continue;
-            }
-            if (ch === '"' || ch === "'") {
-                inQuote = ch;
-                out += ch;
-            } else if (ch === '(') {
-                indent += 1;
-                out += `(\n${pad(indent)}`;
-            } else if (ch === ')') {
-                indent = Math.max(0, indent - 1);
-                out = out.trimEnd() + `\n${pad(indent)})`;
-            } else if (ch === ',') {
-                out = out.trimEnd() + `,\n${pad(indent)}`;
-                while (text[i + 1] === ' ') i += 1;
-            } else if (ch === '\n' || ch === '\r') {
-                continue;
-            } else {
-                out += ch;
-            }
-        }
-        return out.replace(/\(\s*\n\s*\)/g, '()').trim();
-    }
-
-    function collectFilterConditionFieldIds(node, set) {
-        if (!node || typeof node !== 'object') return;
-        if (node.fieldId) set.add(String(node.fieldId));
-        if (Array.isArray(node.conditions)) {
-            for (const c of node.conditions) collectFilterConditionFieldIds(c, set);
-        }
-        if (Array.isArray(node.children)) {
-            for (const c of node.children) collectFilterConditionFieldIds(c, set);
-        }
-    }
-
-    function buildFieldDependencyGraph(fieldsMeta = {}, views = []) {
-        const forward = {}; // fieldId -> [{ targetFieldId, targetName, tableId, via }]
-        const reverse = {}; // fieldId -> [{ sourceId, sourceName, via }]
-        const ensure = (obj, k) => { if (!obj[k]) obj[k] = []; return obj[k]; };
-        const fieldName = (id) => cleanText(fieldsMeta?.[id]?.name || fieldsMeta?.[id]?._name || id);
-
-        for (const [fid, f] of Object.entries(fieldsMeta || {})) {
-            if (!f || typeof f !== 'object') continue;
-            const prop = f.property || f._property || {};
-            const addEdge = (targetId, via, tableId = '') => {
-                if (!targetId || targetId === fid) return;
-                const fwd = ensure(forward, fid);
-                if (!fwd.some(e => e.targetFieldId === targetId && e.via === via)) {
-                    fwd.push({ targetFieldId: targetId, targetName: fieldName(targetId), tableId, via });
-                }
-                const rev = ensure(reverse, targetId);
-                if (!rev.some(e => e.sourceId === fid && e.via === via)) {
-                    rev.push({ sourceId: fid, sourceName: fieldName(fid), via });
-                }
-            };
-
-            if (typeof prop.formula === 'string' && prop.formula) {
-                for (const ref of extractFormulaFieldRefs(prop.formula)) {
-                    addEdge(ref.fieldId, '公式引用', ref.tableId);
-                }
-            }
-            if (typeof prop.targetField === 'string' && prop.targetField) {
-                addEdge(prop.targetField, '查找引用目标');
-            }
-            if (prop.filterInfo) {
-                const condIds = new Set();
-                collectFilterConditionFieldIds(prop.filterInfo, condIds);
-                for (const cid of condIds) addEdge(cid, '查找引用筛选');
-            }
-            if (prop.optionsRule?.targetField) {
-                addEdge(prop.optionsRule.targetField, '动态选项', prop.optionsRule.targetTable || '');
-            }
-        }
-
-        for (const v of Array.isArray(views) ? views : []) {
-            if (!v || typeof v !== 'object') continue;
-            const vName = cleanText(v.name || v.id || '视图');
-            const filterIds = new Set();
-            collectFilterConditionFieldIds(v.property?.filterInfo, filterIds);
-            for (const fid of filterIds) {
-                ensure(reverse, fid).push({ sourceId: v.id || vName, sourceName: `视图「${vName}」`, via: '筛选条件' });
-            }
-            for (const s of Array.isArray(v.property?.sortInfo) ? v.property.sortInfo : []) {
-                if (s?.fieldId) {
-                    ensure(reverse, s.fieldId).push({ sourceId: v.id || vName, sourceName: `视图「${vName}」`, via: '排序规则' });
-                }
-            }
-            for (const g of Array.isArray(v.property?.group) ? v.property.group : []) {
-                if (g?.fieldId) {
-                    ensure(reverse, g.fieldId).push({ sourceId: v.id || vName, sourceName: `视图「${vName}」`, via: '分组规则' });
-                }
-            }
-        }
-
-        return { forward, reverse };
-    }
-
-    function runDataQualityScan({
-        recordsMap = {},
-        fieldsMeta = {},
-        primaryFieldId = '',
-        filterSnapshots = [],
-        workStateSnapshots = [],
-    } = {}) {
-        const issues = [];
-        const recEntries = Object.entries(recordsMap || {}).filter(([, rec]) => rec && typeof rec === 'object');
-        const fieldIds = Object.keys(fieldsMeta || {});
-        const fieldSet = new Set(fieldIds);
-        const fieldName = (id) => cleanText(fieldsMeta?.[id]?.name || fieldsMeta?.[id]?._name || id);
-        const primaryId = primaryFieldId || fieldIds.find(id => fieldsMeta[id]?.isPrimary) || fieldIds[0] || '';
-        const getTitle = (rid, rec) => {
-            if (!primaryId) return rid;
-            return formatRecordValueForDisplay(rec[primaryId], fieldsMeta[primaryId]).slice(0, 36) || rid;
-        };
-
-        if (primaryId) {
-            for (const [rid, rec] of recEntries) {
-                if (isRecordFieldValueEmpty(rec[primaryId], fieldsMeta[primaryId]?.type)) {
-                    issues.push({
-                        category: 'empty',
-                        label: '关键字段为空',
-                        recordId: rid,
-                        recordTitle: rid,
-                        fieldId: primaryId,
-                        fieldName: fieldName(primaryId),
-                        detail: `索引列「${fieldName(primaryId)}」为空`,
-                    });
-                }
-            }
-            const seen = new Map();
-            for (const [rid, rec] of recEntries) {
-                const val = formatRecordValueForDisplay(rec[primaryId], fieldsMeta[primaryId]).trim();
-                if (!val) continue;
-                if (!seen.has(val)) seen.set(val, []);
-                seen.get(val).push({ rid, title: getTitle(rid, rec) });
-            }
-            for (const [val, group] of seen) {
-                if (group.length > 1) {
-                    for (const item of group) {
-                        issues.push({
-                            category: 'duplicate',
-                            label: '疑似重复',
-                            recordId: item.rid,
-                            recordTitle: item.title,
-                            fieldId: primaryId,
-                            fieldName: fieldName(primaryId),
-                            detail: `「${val.slice(0, 28)}」共出现 ${group.length} 次`,
-                        });
-                    }
-                }
-            }
-        }
-
-        const phoneFieldRe = /手机|电话|phone|mobile|tel/i;
-        const formulaErrRe = /(#ERROR|#REF!|#VALUE!|#DIV\/0!|#NAME\?|#N\/A|^NaN$)/i;
-        for (const [rid, rec] of recEntries) {
-            const title = getTitle(rid, rec);
-            for (const fid of fieldIds) {
-                const meta = fieldsMeta[fid];
-                const fname = fieldName(fid);
-                const rawVal = rec[fid];
-                if (rawVal === null || rawVal === undefined) continue;
-                const display = formatRecordValueForDisplay(rawVal, meta);
-                if (!display) continue;
-
-                if (formulaErrRe.test(display.trim())) {
-                    issues.push({
-                        category: 'formula',
-                        label: '公式异常',
-                        recordId: rid,
-                        recordTitle: title,
-                        fieldId: fid,
-                        fieldName: fname,
-                        detail: `结果异常：${display.slice(0, 40)}`,
-                    });
-                }
-                const rawTextForSpace = typeof rawVal === 'string'
-                    ? rawVal
-                    : (Array.isArray(rawVal) ? rawVal.map(it => (it && typeof it === 'object' && typeof it.text === 'string' ? it.text : '')).join('') : '');
-                if (meta?.type === 1 && rawTextForSpace && rawTextForSpace !== rawTextForSpace.trim()) {
-                    issues.push({
-                        category: 'space',
-                        label: '首尾空格',
-                        recordId: rid,
-                        recordTitle: title,
-                        fieldId: fid,
-                        fieldName: fname,
-                        detail: `值含首尾空格：「${rawTextForSpace.slice(0, 32)}」`,
-                    });
-                }
-                if (phoneFieldRe.test(fname)) {
-                    const digits = display.replace(/\D/g, '');
-                    if (digits.length > 0 && digits.length !== 11 && (digits.length < 7 || digits.length > 15)) {
-                        issues.push({
-                            category: 'format',
-                            label: '格式异常',
-                            recordId: rid,
-                            recordTitle: title,
-                            fieldId: fid,
-                            fieldName: fname,
-                            detail: `电话位数异常（${digits.length} 位）：${display.slice(0, 24)}`,
-                        });
-                    }
-                }
-            }
-        }
-
-        for (const snap of Array.isArray(filterSnapshots) ? filterSnapshots : []) {
-            const missing = (snap?.filterInfo?.conditions || [])
-                .map(c => c.fieldId)
-                .filter(fid => fid && !fieldSet.has(fid));
-            if (missing.length > 0) {
-                issues.push({
-                    category: 'snapshot',
-                    label: '失效快照',
-                    recordId: '',
-                    recordTitle: snap.name || '筛选快照',
-                    fieldId: missing[0],
-                    fieldName: missing.join(', '),
-                    detail: `个人筛选快照「${snap.name}」引用的字段当前未检测到：${missing.join('、')}`,
-                });
-            }
-        }
-        for (const ws of Array.isArray(workStateSnapshots) ? workStateSnapshots : []) {
-            const refs = [
-                ...(ws?.state?.filterInfo?.conditions || []).map(c => c.fieldId),
-                ...(ws?.state?.sortInfo || []).map(s => s.fieldId),
-                ...(ws?.state?.group || []).map(g => g.fieldId),
-            ];
-            const missing = Array.from(new Set(refs.filter(fid => fid && !fieldSet.has(fid))));
-            if (missing.length > 0) {
-                issues.push({
-                    category: 'snapshot',
-                    label: '失效快照',
-                    recordId: '',
-                    recordTitle: ws.name || '工作状态快照',
-                    fieldId: missing[0],
-                    fieldName: missing.join(', '),
-                    detail: `工作状态快照「${ws.name}」引用的字段当前未检测到：${missing.join('、')}`,
-                });
-            }
-        }
-
-        return { scannedRecords: recEntries.length, scannedFields: fieldIds.length, issues };
     }
 
     // =========================================================================
@@ -2911,7 +2494,7 @@
             }
             return normalizeCellColorMarks(out);
         }
-        // Maps of arrays or maps of objects (marks, navFavorites, workState, schemaSnapshots, aliases, peopleUsage, pinnedFields)
+        // Maps of arrays or maps of objects (marks, workState, schemaSnapshots, peopleUsage, pinnedFields)
         if (typeof currentVal === 'object' && typeof incomingVal === 'object' && !Array.isArray(currentVal) && !Array.isArray(incomingVal)) {
             const out = { ...currentVal };
             for (const [k, v] of Object.entries(incomingVal)) {
@@ -3299,7 +2882,6 @@
             classifyActionImpact,
             FIELD_TYPE_RECOMMENDATIONS,
             recommendFieldTypes,
-            formatFilterReadableSummary,
             isRecordFieldValueEmpty,
             formatRecordValueForDisplay,
             togglePinnedRecordField,
@@ -3307,15 +2889,6 @@
             normalizeRecordMarks,
             upsertRecordMark,
             removeRecordMark,
-            diffRecordValues,
-            normalizeNavFavorites,
-            toggleNavFavorite,
-            moveNavFavorite,
-            updateNavFavoriteAlias,
-            recordNavRecent,
-            normalizeFieldAliases,
-            setFieldAliasEntry,
-            formatFieldWithAlias,
             sanitizeWorkStateSnapshot,
             summarizeWorkStateBadges,
             normalizeWorkStateSnapshots,
@@ -3326,12 +2899,6 @@
             formatSchemaAsTsv,
             normalizeSchemaFieldForCompare,
             diffTableSchemas,
-            buildBitableCurlExample,
-            extractFormulaFieldRefs,
-            checkFormulaBrackets,
-            formatBitableFormula,
-            buildFieldDependencyGraph,
-            runDataQualityScan,
             resolveCanvasScrolledRow,
             filterGlobalCommands,
             BACKUP_STORAGE_KEYS,
@@ -3363,6 +2930,12 @@
             DEFAULT_SETTINGS,
             FEATURE_LIST,
             FEATURE_CATEGORIES,
+            FEATURE_PRESETS,
+            NEW_USER_DEFAULT_PRESET,
+            buildPresetSettings,
+            detectActivePreset,
+            diffPresetSettings,
+            resolveInitialSettings,
         };
         return;
     }
@@ -3422,8 +2995,18 @@
         return { ok: false, backend: 'memory', error: msg };
     }
 
-    let settings = normalizeSettings(readStorage(SETTINGS_KEY, null));
+    let settings = resolveInitialSettings(readStorage(SETTINGS_KEY, null));
     let launcherPosition = readStorage(POSITION_KEY, null);
+
+    function applyFeaturePreset(presetKey) {
+        const diff = diffPresetSettings(settings, presetKey);
+        if (!diff) return { ok: false, message: '未找到指定预设模式' };
+        const res = updateSettings(diff.nextSettings);
+        if (res.ok) {
+            showFbeToast(`已切换到「${diff.preset.label}」（开启 ${diff.preset.keys.length} 项，个人数据已保留）`);
+        }
+        return { ok: true, persisted: res.ok, preset: diff.preset, diff };
+    }
 
     function updateSettings(patch) {
         settings = normalizeSettings({ ...settings, ...patch });
@@ -5847,35 +5430,6 @@
             const content = panel.querySelector('.bitable-intelligent-filter__content');
             if (!content || isFbeUiElement(content)) continue;
 
-            // #22 Filter condition readable natural-language summary
-            let summaryBox = content.querySelector(':scope > .fbe-filter-summary-box');
-            if (false) {
-                const snap = getInternalBitableSnapshot();
-                const filterInfo = sanitizeFilterInfoSnapshot(snap?.activeView?.property?.filterInfo);
-                if (filterInfo.conditions.length > 0) {
-                    const fieldNames = getFieldNameMap(snap?.fields);
-                    const summaryText = formatFilterReadableSummary(filterInfo, fieldNames);
-                    if (!summaryBox) {
-                        summaryBox = document.createElement('div');
-                        summaryBox.className = 'fbe-filter-summary-box';
-                        summaryBox.setAttribute('data-fbe-ui', '1');
-                        content.insertBefore(summaryBox, content.firstChild);
-                    }
-                    if (summaryBox.dataset.summary !== summaryText) {
-                        summaryBox.dataset.summary = summaryText;
-                        summaryBox.innerHTML = '';
-                        const labelEl = document.createElement('span');
-                        labelEl.className = 'fbe-filter-summary-label';
-                        labelEl.textContent = '筛选摘要：';
-                        summaryBox.append(labelEl, document.createTextNode(summaryText));
-                    }
-                } else if (summaryBox) {
-                    summaryBox.remove();
-                }
-            } else if (summaryBox) {
-                summaryBox.remove();
-            }
-
             if (settings.filterSnapshots) {
                 let block = content.querySelector(':scope > .fbe-filter-snapshot-panel');
                 if (!block) {
@@ -5991,6 +5545,56 @@
                 padding: 3px;
                 border-radius: 8px;
                 background: #f2f3f5;
+            }
+            #${UI_ROOT_ID} .fbe-preset-bar {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+                margin-bottom: 7px;
+                padding: 4px 6px;
+                border: 1px solid #eff0f1;
+                border-radius: 7px;
+                background: #fafbfc;
+                font-size: 11px;
+            }
+            #${UI_ROOT_ID} .fbe-preset-label {
+                color: #646a73;
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
+            #${UI_ROOT_ID} .fbe-preset-btn {
+                flex: 1;
+                padding: 3px 4px;
+                border: 1px solid #dee0e3;
+                border-radius: 5px;
+                background: #ffffff;
+                color: #4e5969;
+                font: 500 11px/1.3 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+                transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+            }
+            #${UI_ROOT_ID} .fbe-preset-btn:hover {
+                border-color: #3370ff;
+                color: #3370ff;
+            }
+            #${UI_ROOT_ID} .fbe-preset-btn.is-active {
+                background: #eef3ff;
+                border-color: #3370ff;
+                color: #3370ff;
+                font-weight: 600;
+            }
+            #${UI_ROOT_ID} .fbe-preset-custom {
+                padding: 1px 5px;
+                border-radius: 999px;
+                background: #f2f3f5;
+                color: #646a73;
+                font-size: 10px;
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
+            #${UI_ROOT_ID} .fbe-preset-custom[hidden] {
+                display: none !important;
             }
             #${UI_ROOT_ID} .fbe-tab {
                 flex: 1;
@@ -6790,24 +6394,7 @@
                 border-radius: 6px !important;
             }
 
-            /* Filter readable summary box (#22) */
-            .fbe-filter-summary-box {
-                margin: 0 0 8px;
-                padding: 7px 10px;
-                border: 1px solid #d6e4ff;
-                border-radius: 7px;
-                background: #f5f8ff;
-                color: #1f2329;
-                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-                word-break: break-word;
-            }
-            .fbe-filter-summary-label {
-                font-weight: 600;
-                color: #245bdb;
-                margin-right: 4px;
-            }
-
-            /* Record detail drawer enhancement toolbar (#7, #11, #23) */
+            /* Record detail drawer enhancement toolbar (#7, #11) */
             .fbe-record-toolbar {
                 display: grid;
                 gap: 6px;
@@ -6979,210 +6566,8 @@
                 overflow-wrap: anywhere;
             }
 
-            /* Two-record comparison modal (#23) */
-            #${COMPARE_OVERLAY_ID} {
-                position: fixed;
-                inset: 0;
-                z-index: 2147483006;
-                display: grid;
-                place-items: center;
-                padding: 18px;
-                background: rgba(31, 35, 41, 0.45);
-                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-card {
-                display: flex;
-                flex-direction: column;
-                width: min(820px, 100%);
-                max-height: min(82vh, 720px);
-                border-radius: 12px;
-                background: #ffffff;
-                color: #1f2329;
-                box-shadow: 0 14px 36px rgba(31, 35, 41, 0.28);
-                overflow: hidden;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-header {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 10px;
-                padding: 12px 16px;
-                border-bottom: 1px solid #eff0f1;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-title {
-                font-size: 14px;
-                font-weight: 600;
-                color: #1f2329;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-actions {
-                display: inline-flex;
-                align-items: center;
-                gap: 6px;
-                flex-wrap: wrap;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-body {
-                flex: 1;
-                min-height: 0;
-                overflow: auto;
-                padding: 0 16px 14px;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-table {
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 12px;
-                table-layout: fixed;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-table th {
-                position: sticky;
-                top: 0;
-                z-index: 1;
-                padding: 8px 8px;
-                background: #fafbfc;
-                border-bottom: 1px solid #dee0e3;
-                text-align: left;
-                font-weight: 600;
-                color: #1f2329;
-                word-break: break-word;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-table td {
-                padding: 7px 8px;
-                border-bottom: 1px solid #f0f1f3;
-                vertical-align: top;
-                word-break: break-word;
-                white-space: pre-wrap;
-                color: #1f2329;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-table tr.is-diff td {
-                background: #fff9eb;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-field {
-                width: 24%;
-                font-weight: 500;
-                color: #4e5969;
-            }
-            #${COMPARE_OVERLAY_ID} .fbe-compare-empty {
-                padding: 28px 12px;
-                text-align: center;
-                color: #8f959e;
-            }
-
-            /* Left sidebar personal table/view favorites (#5) */
-            .fbe-nav-fav-block {
-                margin: 4px 8px 6px;
-                padding: 7px 8px;
-                border: 1px solid #e5e6eb;
-                border-radius: 8px;
-                background: #fafbfc;
-                font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-                flex-shrink: 0;
-            }
-            .fbe-nav-fav-head {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 6px;
-                margin-bottom: 4px;
-            }
-            .fbe-nav-fav-title {
-                font-size: 11px;
-                font-weight: 600;
-                color: #4e5969;
-            }
-            .fbe-nav-fav-add {
-                padding: 1px 6px;
-                border: 1px solid #bacefd;
-                border-radius: 4px;
-                background: #f0f4ff;
-                color: #245bdb;
-                font: 500 10px/1.5 inherit;
-                cursor: pointer;
-                white-space: nowrap;
-            }
-            .fbe-nav-fav-add:hover {
-                background: #e1eaff;
-            }
-            .fbe-nav-fav-list {
-                display: grid;
-                gap: 3px;
-                max-height: 150px;
-                overflow-y: auto;
-            }
-            .fbe-nav-fav-row {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 4px;
-                padding: 3px 5px;
-                border-radius: 5px;
-                background: #ffffff;
-                border: 1px solid transparent;
-                cursor: pointer;
-            }
-            .fbe-nav-fav-row:hover {
-                border-color: #dee0e3;
-                background: #f5f8ff;
-            }
-            .fbe-nav-fav-row.is-active {
-                border-color: #bacefd;
-                background: #eef4ff;
-            }
-            .fbe-nav-fav-label {
-                flex: 1;
-                min-width: 0;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-                font-size: 11px;
-                color: #1f2329;
-            }
-            .fbe-nav-fav-acts {
-                display: inline-flex;
-                gap: 2px;
-                opacity: 0;
-                flex-shrink: 0;
-            }
-            .fbe-nav-fav-row:hover .fbe-nav-fav-acts {
-                opacity: 1;
-            }
-            .fbe-nav-fav-act {
-                padding: 0 3px;
-                border: 0;
-                border-radius: 3px;
-                background: transparent;
-                color: #646a73;
-                font-size: 10px;
-                cursor: pointer;
-            }
-            .fbe-nav-fav-act:hover {
-                background: #e5e6eb;
-                color: #1f2329;
-            }
-            .fbe-nav-fav-sub {
-                margin: 5px 0 2px;
-                font-size: 10px;
-                color: #8f959e;
-            }
-
-            /* Field alias pill & tooltip (#21) */
-            .fbe-field-alias-tag {
-                display: inline-flex;
-                align-items: center;
-                margin-left: 4px;
-                padding: 0 4px;
-                border-radius: 3px;
-                background: #eef4ff;
-                color: #245bdb;
-                font-size: 10px;
-                font-weight: 500;
-                line-height: 15px;
-                white-space: nowrap;
-                vertical-align: middle;
-                flex-shrink: 0;
-            }
-
-            /* Phase 3 launcher cards (#6, #21) */
-            #${UI_ROOT_ID} .fbe-ws-card,
-            #${UI_ROOT_ID} .fbe-alias-card {
+            /* Phase 3 launcher card (#6) */
+            #${UI_ROOT_ID} .fbe-ws-card {
                 display: grid;
                 gap: 6px;
                 padding: 9px 10px;
@@ -7190,8 +6575,7 @@
                 border-radius: 9px;
                 background: #fafbfc;
             }
-            #${UI_ROOT_ID} .fbe-ws-card[hidden],
-            #${UI_ROOT_ID} .fbe-alias-card[hidden] {
+            #${UI_ROOT_ID} .fbe-ws-card[hidden] {
                 display: none !important;
             }
             #${UI_ROOT_ID} .fbe-ws-head {
@@ -7252,32 +6636,6 @@
                 font-size: 10px;
                 line-height: 15px;
             }
-            #${UI_ROOT_ID} .fbe-alias-input {
-                width: 100%;
-                box-sizing: border-box;
-                padding: 4px 7px;
-                border: 1px solid #dee0e3;
-                border-radius: 5px;
-                background: #ffffff;
-                color: #1f2329;
-                font: 11px/1.4 inherit;
-                outline: none;
-            }
-            #${UI_ROOT_ID} .fbe-alias-input:focus {
-                border-color: #3370ff;
-            }
-            #${UI_ROOT_ID} .fbe-alias-row {
-                display: grid;
-                gap: 3px;
-                padding: 5px 6px;
-                border: 1px solid #e5e6eb;
-                border-radius: 6px;
-                background: #ffffff;
-            }
-            #${UI_ROOT_ID} .fbe-alias-pair {
-                display: flex;
-                gap: 4px;
-            }
             #${UI_ROOT_ID} .fbe-tabs {
                 gap: 2px;
                 padding: 2px;
@@ -7287,7 +6645,7 @@
                 font-size: 12px;
             }
 
-            /* Phase 4 professional cards (#16, #13, #14) */
+            /* Phase 4 professional cards (#13, #14) */
             #${UI_ROOT_ID} .fbe-pro-card {
                 display: grid;
                 gap: 6px;
@@ -7298,31 +6656,6 @@
             }
             #${UI_ROOT_ID} .fbe-pro-card[hidden] {
                 display: none !important;
-            }
-            #${UI_ROOT_ID} .fbe-pro-kv {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 6px;
-                padding: 3px 6px;
-                border: 1px solid #e5e6eb;
-                border-radius: 5px;
-                background: #ffffff;
-                font-size: 11px;
-            }
-            #${UI_ROOT_ID} .fbe-pro-k {
-                color: #646a73;
-                flex-shrink: 0;
-            }
-            #${UI_ROOT_ID} .fbe-pro-v {
-                flex: 1;
-                min-width: 0;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                font-size: 10px;
-                color: #1f2329;
             }
             #${UI_ROOT_ID} .fbe-pro-btn-row {
                 display: flex;
@@ -7626,104 +6959,6 @@
                 flex-wrap: wrap;
                 gap: 8px;
                 justify-content: flex-end;
-            }
-            #${FORMULA_OVERLAY_ID},
-            #${DEP_OVERLAY_ID},
-            #${DQ_OVERLAY_ID} {
-                position: fixed;
-                inset: 0;
-                z-index: 2147483006;
-                display: grid;
-                place-items: center;
-                padding: 18px;
-                background: rgba(31, 35, 41, 0.45);
-                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-            }
-            .fbe-p5-card {
-                display: flex;
-                flex-direction: column;
-                width: min(840px, 100%);
-                max-height: min(86vh, 740px);
-                border-radius: 12px;
-                background: #ffffff;
-                color: #1f2329;
-                box-shadow: 0 14px 36px rgba(31, 35, 41, 0.28);
-                overflow: hidden;
-            }
-            .fbe-p5-header {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 10px;
-                padding: 12px 16px;
-                border-bottom: 1px solid #eff0f1;
-            }
-            .fbe-p5-body {
-                flex: 1;
-                min-height: 0;
-                overflow: auto;
-                padding: 12px 16px;
-                display: grid;
-                gap: 10px;
-            }
-            .fbe-p5-textarea {
-                width: 100%;
-                min-height: 150px;
-                box-sizing: border-box;
-                padding: 9px 10px;
-                border: 1px solid #dee0e3;
-                border-radius: 8px;
-                background: #fafbfc;
-                color: #1f2329;
-                font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                resize: vertical;
-                outline: none;
-            }
-            .fbe-p5-textarea:focus {
-                border-color: #3370ff;
-                background: #ffffff;
-            }
-            .fbe-p5-note {
-                padding: 6px 9px;
-                border-radius: 6px;
-                background: #fff7e6;
-                color: #874d00;
-                font-size: 11px;
-                line-height: 1.45;
-            }
-            .fbe-p5-ok {
-                padding: 6px 9px;
-                border-radius: 6px;
-                background: #e8ffea;
-                color: #006622;
-                font-size: 11px;
-            }
-            .fbe-p5-err {
-                padding: 6px 9px;
-                border-radius: 6px;
-                background: #ffece8;
-                color: #a8071a;
-                font-size: 11px;
-            }
-            .fbe-p5-row {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 8px;
-                padding: 6px 8px;
-                border: 1px solid #e5e6eb;
-                border-radius: 6px;
-                background: #ffffff;
-                font-size: 12px;
-            }
-            .fbe-p5-chip {
-                padding: 1px 6px;
-                border-radius: 4px;
-                background: #eef4ff;
-                color: #245bdb;
-                font-size: 10px;
-                font-weight: 500;
-                flex-shrink: 0;
             }
 
             /* Compact personal-filter chip replacing the native long notice bar */
@@ -8799,9 +8034,6 @@
                 mountFieldConfigFilterBar(panel);
             }
         }
-        if (settings.fieldAliases && panels.length > 0) {
-            applyFieldAliasesInFieldPanel();
-        }
     }
 
     // =========================================================================
@@ -9148,7 +8380,6 @@
     let colorOverlayRaf = 0;
     let recordHideEmpty = false;
     let recordFieldQuery = '';
-    let compareRecordA = null; // { recordId, title, tableKey }
     let recordMarksUIHandles = null;
     let recordDrawerObserver = null;
     let activeDrawerWrapper = null;
@@ -9651,149 +8882,6 @@
         writeStorage(RECORD_PINNED_FIELDS_KEY, recordPinnedFieldsMap);
     }
 
-    function closeRecordCompareModal() {
-        document.getElementById(COMPARE_OVERLAY_ID)?.remove();
-    }
-
-    function openRecordCompareModal(recAInfo, recBInfo, onlyDiffDefault = true) {
-        if (!recAInfo?.recordId || !recBInfo?.recordId) {
-            showFbeToast('请先在两条记录详情中分别选择对比对象');
-            return;
-        }
-        const snap = getInternalBitableSnapshot();
-        const recA = getRecordObject(recAInfo.recordId);
-        const recB = getRecordObject(recBInfo.recordId);
-        if (!recA || !recB) {
-            showFbeToast('未能读取到记录数据，请先在当前表打开对应记录后重试');
-            return;
-        }
-        const fields = snap?.fields || {};
-        const orderedIds = Array.isArray(snap?.ams?.activeViewAllFields) && snap.ams.activeViewAllFields.length > 0
-            ? snap.ams.activeViewAllFields
-            : Object.keys(fields);
-
-        let curA = recAInfo;
-        let curB = recBInfo;
-        let curDataA = recA;
-        let curDataB = recB;
-        let onlyDiff = onlyDiffDefault;
-
-        closeRecordCompareModal();
-        ensureStyles();
-
-        const overlay = document.createElement('div');
-        overlay.id = COMPARE_OVERLAY_ID;
-        overlay.setAttribute('data-fbe-ui', '1');
-        overlay.setAttribute('role', 'dialog');
-        overlay.setAttribute('aria-modal', 'true');
-
-        const card = document.createElement('div');
-        card.className = 'fbe-compare-card';
-
-        const header = document.createElement('div');
-        header.className = 'fbe-compare-header';
-        const titleEl = document.createElement('div');
-        titleEl.className = 'fbe-compare-title';
-        const actions = document.createElement('div');
-        actions.className = 'fbe-compare-actions';
-
-        const diffToggle = document.createElement('button');
-        diffToggle.type = 'button';
-        diffToggle.className = 'fbe-record-tool-btn';
-
-        const swapBtn = document.createElement('button');
-        swapBtn.type = 'button';
-        swapBtn.className = 'fbe-record-tool-btn';
-        swapBtn.textContent = '⇄ 交换';
-
-        const clearBtn = document.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.className = 'fbe-record-tool-btn';
-        clearBtn.textContent = '清除对比';
-
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'fbe-record-tool-btn';
-        closeBtn.textContent = '关闭';
-
-        actions.append(diffToggle, swapBtn, clearBtn, closeBtn);
-        header.append(titleEl, actions);
-
-        const body = document.createElement('div');
-        body.className = 'fbe-compare-body';
-
-        function renderCompare() {
-            const diff = diffRecordValues(curDataA, curDataB, orderedIds, fields);
-            titleEl.textContent = `记录对比（共 ${diff.totalCount} 字段，${diff.diffCount} 项有差异）`;
-            diffToggle.classList.toggle('is-active', onlyDiff);
-            diffToggle.textContent = onlyDiff ? `✓ 仅看差异 (${diff.diffCount})` : '仅看差异';
-
-            const displayRows = onlyDiff ? diff.rows.filter(r => r.isDiff) : diff.rows;
-            body.innerHTML = '';
-            if (displayRows.length === 0) {
-                const empty = document.createElement('div');
-                empty.className = 'fbe-compare-empty';
-                empty.textContent = '两条记录在当前所有字段上内容完全一致';
-                body.append(empty);
-                return;
-            }
-            const table = document.createElement('table');
-            table.className = 'fbe-compare-table';
-            const thead = document.createElement('thead');
-            const headRow = document.createElement('tr');
-            const thField = document.createElement('th');
-            thField.className = 'fbe-compare-field';
-            thField.textContent = '字段';
-            const thA = document.createElement('th');
-            thA.textContent = `A：${curA.title || curA.recordId}`;
-            const thB = document.createElement('th');
-            thB.textContent = `B：${curB.title || curB.recordId}`;
-            headRow.append(thField, thA, thB);
-            thead.append(headRow);
-
-            const tbody = document.createElement('tbody');
-            for (const row of displayRows) {
-                const tr = document.createElement('tr');
-                if (row.isDiff) tr.className = 'is-diff';
-                const tdF = document.createElement('td');
-                tdF.className = 'fbe-compare-field';
-                const aliasEntry = settings.fieldAliases ? fieldAliasesMap[getActiveRecordTableKey()]?.[row.fieldId] : null;
-                tdF.textContent = aliasEntry?.alias ? formatFieldWithAlias(row.fieldName, aliasEntry) : row.fieldName;
-                if (aliasEntry?.note) tdF.title = aliasEntry.note;
-                const tdA = document.createElement('td');
-                tdA.textContent = row.valueA || '（空）';
-                const tdB = document.createElement('td');
-                tdB.textContent = row.valueB || '（空）';
-                tr.append(tdF, tdA, tdB);
-                tbody.append(tr);
-            }
-            table.append(thead, tbody);
-            body.append(table);
-        }
-
-        diffToggle.addEventListener('click', () => { onlyDiff = !onlyDiff; renderCompare(); });
-        swapBtn.addEventListener('click', () => {
-            [curA, curB] = [curB, curA];
-            [curDataA, curDataB] = [curDataB, curDataA];
-            renderCompare();
-        });
-        clearBtn.addEventListener('click', () => {
-            compareRecordA = null;
-            updateRecordToolbarCompareState();
-            overlay.remove();
-            showFbeToast('已清除对比记录 A');
-        });
-        closeBtn.addEventListener('click', () => overlay.remove());
-        overlay.addEventListener('click', (event) => {
-            if (event.target === overlay) overlay.remove();
-        });
-
-        card.append(header, body);
-        overlay.append(card);
-        document.body.append(overlay);
-        renderCompare();
-    }
-
     function applyRecordDrawerFiltersAndPins(drawerCard) {
         if (!drawerCard || !drawerCard.isConnected) return;
         const firstWrapper = drawerCard.querySelector('.base_record_card_field_editor_wrapper');
@@ -9824,26 +8912,6 @@
             const fieldId = editor?.getAttribute('data-field-id') || '';
             const labelEl = editor?.querySelector('.bitable-card-field-name');
             const fieldName = cleanText(fields[fieldId]?.name || labelEl?.textContent || '').replace(/📌/g, '').trim();
-
-            // #21 Personal field alias badge inside record drawer
-            if (settings.fieldAliases && labelEl && fieldId) {
-                const aliasEntry = fieldAliasesMap[tableKey]?.[fieldId];
-                let aliasTag = labelEl.querySelector(':scope > .fbe-field-alias-tag');
-                if (aliasEntry) {
-                    if (!aliasTag) {
-                        aliasTag = document.createElement('span');
-                        aliasTag.className = 'fbe-field-alias-tag';
-                        aliasTag.setAttribute('data-fbe-ui', '1');
-                        labelEl.append(aliasTag);
-                    }
-                    aliasTag.textContent = aliasEntry.alias || '注';
-                    aliasTag.title = aliasEntry.note ? `${aliasEntry.alias ? `${aliasEntry.alias}：` : ''}${aliasEntry.note}` : aliasEntry.alias;
-                } else if (aliasTag) {
-                    aliasTag.remove();
-                }
-            } else {
-                labelEl?.querySelector(':scope > .fbe-field-alias-tag')?.remove();
-            }
 
             // Per-field pin button (only when recordDetailEnhance is ON)
             if (settings.recordDetailEnhance && labelEl && fieldId) {
@@ -9945,28 +9013,6 @@
         if (clearBtn) clearBtn.hidden = !existing;
     }
 
-    function updateRecordToolbarCompareState() {
-        const toolbar = document.querySelector('.bitable-drawer-card .fbe-record-toolbar');
-        if (!toolbar || !settings.recordCompare) return;
-        const recordId = getActiveRecordIdFromDrawer();
-        const tableKey = getActiveRecordTableKey();
-        const btnA = toolbar.querySelector('.fbe-record-compare-set');
-        const btnRun = toolbar.querySelector('.fbe-record-compare-run');
-        const sameTableA = compareRecordA && compareRecordA.tableKey === tableKey;
-        if (btnA) {
-            const isSelfA = sameTableA && compareRecordA.recordId === recordId;
-            btnA.classList.toggle('is-active', Boolean(isSelfA));
-            btnA.textContent = isSelfA ? '✓ 已设为 A' : '设为对比 A';
-        }
-        if (btnRun) {
-            const canCompare = Boolean(sameTableA && recordId && compareRecordA.recordId !== recordId);
-            btnRun.hidden = !canCompare;
-            if (canCompare) {
-                btnRun.textContent = `对比 A（${(compareRecordA.title || '').slice(0, 8)}）`;
-            }
-        }
-    }
-
     function teardownRecordDrawerUI() {
         document.querySelectorAll('.fbe-record-toolbar').forEach(el => el.remove());
         document.querySelectorAll('.fbe-record-pin-btn').forEach(el => el.remove());
@@ -9979,7 +9025,7 @@
 
     function mountRecordDrawerToolbar(drawerCard) {
         if (!drawerCard || !drawerCard.isConnected) return;
-        if (!settings.recordDetailEnhance && !settings.recordMarks && !settings.recordCompare) {
+        if (!settings.recordDetailEnhance && !settings.recordMarks) {
             teardownRecordDrawerUI();
             return;
         }
@@ -9987,7 +9033,7 @@
         if (!header) return;
 
         let toolbar = drawerCard.querySelector('.fbe-record-toolbar');
-        const sig = `${Number(settings.recordDetailEnhance)}${Number(settings.recordMarks)}${Number(settings.recordCompare)}`;
+        const sig = `${Number(settings.recordDetailEnhance)}${Number(settings.recordMarks)}`;
         if (toolbar && toolbar.dataset.sig !== sig) {
             toolbar.remove();
             toolbar = null;
@@ -9999,7 +9045,7 @@
             toolbar.setAttribute('data-fbe-ui', '1');
             toolbar.dataset.sig = sig;
 
-            if (settings.recordDetailEnhance || settings.recordCompare) {
+            if (settings.recordDetailEnhance) {
                 const row1 = document.createElement('div');
                 row1.className = 'fbe-record-toolbar-row';
 
@@ -10070,44 +9116,6 @@
                     });
 
                     row1.append(hideBtn, searchInput, prevBtn, nextBtn, widthBtn);
-                }
-
-                if (false && settings.recordCompare) {
-                    const setABtn = document.createElement('button');
-                    setABtn.type = 'button';
-                    setABtn.className = 'fbe-record-tool-btn fbe-record-compare-set';
-                    setABtn.textContent = '设为对比 A';
-                    setABtn.addEventListener('click', (event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const rid = getActiveRecordIdFromDrawer();
-                        if (!rid) {
-                            showFbeToast('未检测到当前记录 ID');
-                            return;
-                        }
-                        const title = getRecordDisplayTitle(rid);
-                        compareRecordA = { recordId: rid, title, tableKey: getActiveRecordTableKey() };
-                        updateRecordToolbarCompareState();
-                        showFbeToast(`已设为对比 A：「${title.slice(0, 20)}」，打开另一条记录即可对比`);
-                    });
-
-                    const runCompareBtn = document.createElement('button');
-                    runCompareBtn.type = 'button';
-                    runCompareBtn.className = 'fbe-record-tool-btn fbe-record-compare-run is-active';
-                    runCompareBtn.hidden = true;
-                    runCompareBtn.addEventListener('click', (event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const rid = getActiveRecordIdFromDrawer();
-                        if (!rid || !compareRecordA) return;
-                        openRecordCompareModal(compareRecordA, {
-                            recordId: rid,
-                            title: getRecordDisplayTitle(rid),
-                            tableKey: getActiveRecordTableKey(),
-                        }, true);
-                    });
-
-                    row1.append(setABtn, runCompareBtn);
                 }
 
                 toolbar.append(row1);
@@ -10200,7 +9208,6 @@
         applySavedDrawerWidth(drawerCard);
         applyRecordDrawerFiltersAndPins(drawerCard);
         updateRecordToolbarMarkState();
-        updateRecordToolbarCompareState();
     }
 
     function scanRecordDetailDrawer() {
@@ -10217,7 +9224,7 @@
 
     let recordDrawerScanScheduled = false;
     function scheduleRecordDrawerScan() {
-        if (!settings.recordDetailEnhance && !settings.recordMarks && !settings.recordCompare) return;
+        if (!settings.recordDetailEnhance && !settings.recordMarks) return;
         if (recordDrawerScanScheduled) return;
         recordDrawerScanScheduled = true;
         requestAnimationFrame(() => {
@@ -10227,20 +9234,12 @@
     }
 
     // =========================================================================
-    // Feature: 表/视图收藏 (#5)、个人字段别名和备注 (#21)、个人工作状态快照 (#6)
+    // Feature: 导航跳转辅助（供全局命令搜索使用）& 个人工作状态快照 (#6)
     // =========================================================================
 
-    let navFavoritesMap = normalizeNavFavorites(readStorage(NAV_FAVORITES_KEY, {}));
-    let navRecentsMap = (() => {
-        const raw = readStorage(NAV_RECENTS_KEY, {});
-        return raw && typeof raw === 'object' ? raw : {};
-    })();
-    let fieldAliasesMap = normalizeFieldAliases(readStorage(FIELD_ALIASES_KEY, {}));
     let workStateSnapshotsMap = normalizeWorkStateSnapshots(readStorage(WORK_STATE_SNAPSHOTS_KEY, {}));
     let wsIncludeLayout = false;
-    let aliasUIHandles = null;
     let workStateUIHandles = null;
-    let lastRecordedNavKey = '';
 
     function getCurrentNavMeta() {
         const snap = getInternalBitableSnapshot();
@@ -10252,20 +9251,6 @@
         return { baseKey, tableId, tableName, viewId, viewName };
     }
 
-    function saveNavFavoritesMap(nextMap) {
-        navFavoritesMap = normalizeNavFavorites(nextMap);
-        writeStorage(NAV_FAVORITES_KEY, navFavoritesMap);
-        renderNavFavoritesBlock();
-    }
-
-    function saveFieldAliasesMap(nextMap) {
-        fieldAliasesMap = normalizeFieldAliases(nextMap);
-        writeStorage(FIELD_ALIASES_KEY, fieldAliasesMap);
-        aliasUIHandles?.render?.();
-        applyFieldAliasesInFieldPanel();
-        scheduleRecordDrawerScan();
-    }
-
     const lastWorkStateApplyReports = new Map();
 
     function saveWorkStateSnapshotsMap(nextMap) {
@@ -10273,19 +9258,6 @@
         const res = writeStorage(WORK_STATE_SNAPSHOTS_KEY, workStateSnapshotsMap);
         workStateUIHandles?.render?.();
         return res;
-    }
-
-    function recordCurrentNavVisit() { /* removed in v0.18.0 */ }
-    function _unusedRecordNavVisit() {
-        if (!settings.navFavorites) return;
-        const meta = getCurrentNavMeta();
-        if (!meta.baseKey || !meta.tableId) return;
-        const key = `${meta.baseKey}|${meta.tableId}|${meta.viewId}`;
-        if (key === lastRecordedNavKey) return;
-        lastRecordedNavKey = key;
-        navRecentsMap = recordNavRecent(navRecentsMap, meta.baseKey, meta, Date.now(), 6);
-        writeStorage(NAV_RECENTS_KEY, navRecentsMap);
-        renderNavFavoritesBlock();
     }
 
     function jumpToNavEntry(entry) {
@@ -10314,125 +9286,6 @@
             return;
         }
         clickViewTab();
-    }
-
-    function renderNavFavoritesBlock() {
-        document.querySelectorAll('.fbe-nav-fav-block').forEach(el => el.remove());
-    }
-    function _unusedNavFavStart() {
-        if (!settings.navFavorites) {
-            document.querySelectorAll('.fbe-nav-fav-block').forEach(el => el.remove());
-            return;
-        }
-        const host = document.querySelector('.bitable-new-table-tab');
-        const content = host?.querySelector(':scope > .bitable-new-table-tab-content');
-        if (!host || !content) return;
-
-        let block = host.querySelector(':scope > .fbe-nav-fav-block');
-        if (!block) {
-            block = document.createElement('div');
-            block.className = 'fbe-nav-fav-block';
-            block.setAttribute('data-fbe-ui', '1');
-            host.insertBefore(block, content);
-        }
-
-        const meta = getCurrentNavMeta();
-        const curId = `${meta.tableId}|${meta.viewId}`;
-        const favs = navFavoritesMap[meta.baseKey] || [];
-        const recents = (navRecentsMap[meta.baseKey] || []).filter(r => !favs.some(f => f.id === r.id)).slice(0, 4);
-        const isCurrentFav = favs.some(f => f.id === curId);
-
-        const sig = JSON.stringify([meta.baseKey, curId, favs, recents]);
-        if (block.dataset.sig === sig) return;
-        block.dataset.sig = sig;
-        block.innerHTML = '';
-
-        const head = document.createElement('div');
-        head.className = 'fbe-nav-fav-head';
-        const title = document.createElement('span');
-        title.className = 'fbe-nav-fav-title';
-        title.textContent = `⭐ 我的收藏 (${favs.length})`;
-        const addBtn = document.createElement('button');
-        addBtn.type = 'button';
-        addBtn.className = 'fbe-nav-fav-add';
-        addBtn.textContent = isCurrentFav ? '★ 已收藏' : '＋ 收藏当前';
-        addBtn.addEventListener('click', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const cur = getCurrentNavMeta();
-            if (!cur.baseKey || !cur.tableId) {
-                showFbeToast('未检测到当前数据表信息');
-                return;
-            }
-            const res = toggleNavFavorite(navFavoritesMap, cur.baseKey, cur);
-            saveNavFavoritesMap(res.map);
-            showFbeToast(res.added ? `已收藏「${cur.tableName}${cur.viewName ? ` / ${cur.viewName}` : ''}」` : '已取消收藏当前视图');
-        });
-        head.append(title, addBtn);
-        block.append(head);
-
-        const listEl = document.createElement('div');
-        listEl.className = 'fbe-nav-fav-list';
-
-        if (favs.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'fbe-nav-fav-sub';
-            empty.textContent = '点上方收藏常用表/视图（仅本地）';
-            listEl.append(empty);
-        } else {
-            favs.forEach((fav, idx) => {
-                const row = document.createElement('div');
-                row.className = `fbe-nav-fav-row${fav.id === curId ? ' is-active' : ''}`;
-                const displayText = fav.alias || `${fav.tableName}${fav.viewName ? ` / ${fav.viewName}` : ''}`;
-                const labelEl = document.createElement('span');
-                labelEl.className = 'fbe-nav-fav-label';
-                labelEl.textContent = displayText;
-                labelEl.title = fav.alias ? `${fav.alias}（${fav.tableName} / ${fav.viewName}）` : displayText;
-
-                const acts = document.createElement('span');
-                acts.className = 'fbe-nav-fav-acts';
-                const makeAct = (txt, tip, fn) => {
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.className = 'fbe-nav-fav-act';
-                    b.textContent = txt;
-                    b.title = tip;
-                    b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
-                    return b;
-                };
-                if (idx > 0) acts.append(makeAct('↑', '上移', () => saveNavFavoritesMap(moveNavFavorite(navFavoritesMap, meta.baseKey, fav.id, -1).map)));
-                if (idx < favs.length - 1) acts.append(makeAct('↓', '下移', () => saveNavFavoritesMap(moveNavFavorite(navFavoritesMap, meta.baseKey, fav.id, 1).map)));
-                acts.append(makeAct('✎', '设置个人别名', () => {
-                    const input = window.prompt('设置个人显示别名（留空恢复原名）', fav.alias || '');
-                    if (input === null) return;
-                    saveNavFavoritesMap(updateNavFavoriteAlias(navFavoritesMap, meta.baseKey, fav.id, input));
-                }));
-                acts.append(makeAct('×', '取消收藏', () => saveNavFavoritesMap(toggleNavFavorite(navFavoritesMap, meta.baseKey, fav).map)));
-
-                row.addEventListener('click', () => jumpToNavEntry(fav));
-                row.append(labelEl, acts);
-                listEl.append(row);
-            });
-        }
-
-        if (recents.length > 0) {
-            const sub = document.createElement('div');
-            sub.className = 'fbe-nav-fav-sub';
-            sub.textContent = '🕘 最近访问';
-            listEl.append(sub);
-            for (const rec of recents) {
-                const row = document.createElement('div');
-                row.className = `fbe-nav-fav-row${rec.id === curId ? ' is-active' : ''}`;
-                const labelEl = document.createElement('span');
-                labelEl.className = 'fbe-nav-fav-label';
-                labelEl.textContent = `${rec.tableName}${rec.viewName ? ` / ${rec.viewName}` : ''}`;
-                row.addEventListener('click', () => jumpToNavEntry(rec));
-                row.append(labelEl);
-                listEl.append(row);
-            }
-        }
-
-        block.append(listEl);
     }
 
     function resolveCanvasRecordAtPoint(canvas, clientX, clientY) {
@@ -10608,33 +9461,6 @@
         }
 
         menu.prepend(wrap);
-    }
-
-    function applyFieldAliasesInFieldPanel() {
-        document.querySelectorAll('.fbe-alias-badge').forEach(el => el.remove());
-    }
-    function _unusedApplyFieldAliasesInFieldPanel() {
-        document.querySelectorAll('.bitable-field-panel-list-field-item .fbe-field-alias-tag').forEach(el => el.remove());
-        if (!settings.fieldAliases) return;
-        const tk = getActiveRecordTableKey();
-        const tableAliases = fieldAliasesMap[tk];
-        if (!tableAliases) return;
-        for (const row of document.querySelectorAll('.bitable-field-panel-list-field-item[data-field-id]')) {
-            const fid = row.getAttribute('data-field-id') || '';
-            const entry = tableAliases[fid];
-            if (!entry) continue;
-            const host = row.querySelector('.bitable-field-name, .item-name')
-                || Array.from(row.querySelectorAll('[class*="name"], [class*="title"], span')).find(
-                    el => !el.closest('.base-common-drag-drop-indicator') && cleanText(el.textContent || '')
-                );
-            if (!host) continue;
-            const tag = document.createElement('span');
-            tag.className = 'fbe-field-alias-tag';
-            tag.setAttribute('data-fbe-ui', '1');
-            tag.textContent = entry.alias || '注';
-            tag.title = entry.note ? `${entry.alias ? `${entry.alias}：` : ''}${entry.note}` : entry.alias;
-            host.insertAdjacentElement('afterend', tag);
-        }
     }
 
     function captureCurrentWorkStateSnapshot() {
@@ -10822,7 +9648,6 @@
             saveSchemaSnapshotsMap(res.map);
         }
     }
-    let devToolboxUIHandles = null;
     let schemaExportUIHandles = null;
     let schemaDiffUIHandles = null;
 
@@ -10840,15 +9665,12 @@
             ? ams.activeViewAllFields
             : Object.keys(rawFields);
         const visibleSet = new Set(Array.isArray(ams.activeViewVisibleFields) ? ams.activeViewVisibleFields : allFieldIds);
-        const tk = `${baseToken}|${tableId}`;
-        const aliases = fieldAliasesMap[tk] || {};
 
         const fields = allFieldIds.map((fid) => {
             const f = rawFields[fid] || {};
             const prop = f.property || f._property || {};
             const rawOpts = Array.isArray(prop.options) ? prop.options : [];
             const options = rawOpts.map(o => cleanText(o?.name || o?.id || '')).filter(Boolean);
-            const aliasEntry = aliases[fid] || null;
             return {
                 fieldId: fid,
                 name: cleanText(f.name || f._name || fid),
@@ -10861,8 +9683,8 @@
                 formula: typeof prop.formula === 'string' ? prop.formula : '',
                 linkTableId: typeof prop.tableId === 'string' ? prop.tableId : (prop.optionsRule?.targetTable || ''),
                 targetField: typeof prop.targetField === 'string' ? prop.targetField : (prop.optionsRule?.targetField || ''),
-                alias: aliasEntry?.alias || '',
-                personalNote: aliasEntry?.note || '',
+                alias: '',
+                personalNote: '',
             };
         });
 
@@ -11165,478 +9987,6 @@
     }
 
     // =========================================================================
-    // Feature: Phase 5 — 公式工作台 (#15)、字段依赖分析 (#12)、数据质量检查 (#17)
-    // =========================================================================
-
-    let formulaHistoryMap = (() => {
-        const raw = readStorage(FORMULA_HISTORY_KEY, {});
-        return raw && typeof raw === 'object' ? raw : {};
-    })();
-    let formulaFavoritesList = (() => {
-        const raw = readStorage(FORMULA_FAVORITES_KEY, []);
-        return Array.isArray(raw) ? raw : [];
-    })();
-    let formulaCardUIHandles = null;
-    let depCardUIHandles = null;
-    let dqCardUIHandles = null;
-
-    function closePhase5Modals() {
-        document.getElementById(FORMULA_OVERLAY_ID)?.remove();
-        document.getElementById(DEP_OVERLAY_ID)?.remove();
-        document.getElementById(DQ_OVERLAY_ID)?.remove();
-    }
-
-    function snapshotCurrentFormulasIntoHistory() {
-        const snap = getInternalBitableSnapshot();
-        if (!snap?.fields) return 0;
-        const tk = getActiveRecordTableKey();
-        const tableHist = formulaHistoryMap[tk] ? { ...formulaHistoryMap[tk] } : {};
-        let savedCount = 0;
-        for (const [fid, f] of Object.entries(snap.fields)) {
-            const formula = f?.property?.formula || f?._property?.formula;
-            if (typeof formula !== 'string' || !formula.trim()) continue;
-            const list = Array.isArray(tableHist[fid]) ? tableHist[fid].slice() : [];
-            if (list[0]?.formula === formula) continue;
-            list.unshift({
-                name: cleanText(f?.name || fid),
-                formula,
-                savedAt: Date.now(),
-            });
-            tableHist[fid] = list.slice(0, 12);
-            savedCount += 1;
-        }
-        if (savedCount > 0) {
-            formulaHistoryMap = { ...formulaHistoryMap, [tk]: tableHist };
-            writeStorage(FORMULA_HISTORY_KEY, formulaHistoryMap);
-        }
-        return savedCount;
-    }
-
-    function openFormulaWorkbenchModal() {
-        const snap = getInternalBitableSnapshot();
-        if (!snap) return showFbeToast('未读取到当前表信息');
-        const addedHist = snapshotCurrentFormulasIntoHistory();
-        const fields = snap.fields || {};
-        const tk = getActiveRecordTableKey();
-        const formulaFields = Object.entries(fields)
-            .map(([fid, f]) => ({ fieldId: fid, name: cleanText(f?.name || fid), formula: f?.property?.formula || f?._property?.formula || '' }))
-            .filter(item => typeof item.formula === 'string' && item.formula.trim());
-
-        closePhase5Modals();
-        ensureStyles();
-
-        const overlay = document.createElement('div');
-        overlay.id = FORMULA_OVERLAY_ID;
-        overlay.setAttribute('data-fbe-ui', '1');
-        overlay.setAttribute('role', 'dialog');
-        overlay.setAttribute('aria-modal', 'true');
-
-        const card = document.createElement('div');
-        card.className = 'fbe-p5-card';
-        const header = document.createElement('div');
-        header.className = 'fbe-p5-header';
-        const title = document.createElement('div');
-        title.style.cssText = 'font-size:14px;font-weight:600';
-        title.textContent = `🧮 公式工作台（当前表 ${formulaFields.length} 个公式字段${addedHist ? ` · 已自动备份 ${addedHist} 项变更` : ''}）`;
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'fbe-record-tool-btn';
-        closeBtn.textContent = '关闭';
-        closeBtn.addEventListener('click', () => overlay.remove());
-        header.append(title, closeBtn);
-
-        const body = document.createElement('div');
-        body.className = 'fbe-p5-body';
-
-        const pickerRow = document.createElement('div');
-        pickerRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
-        const select = document.createElement('select');
-        select.style.cssText = 'padding:4px 8px;border:1px solid #dee0e3;border-radius:6px;font-size:12px;max-width:260px';
-        const emptyOpt = document.createElement('option');
-        emptyOpt.value = '';
-        emptyOpt.textContent = formulaFields.length > 0 ? '选择公式字段载入…' : '当前表暂无公式字段（可手动粘贴编辑）';
-        select.append(emptyOpt);
-        for (const ff of formulaFields) {
-            const opt = document.createElement('option');
-            opt.value = ff.fieldId;
-            opt.textContent = `${ff.name} (${ff.fieldId})`;
-            select.append(opt);
-        }
-
-        const textarea = document.createElement('textarea');
-        textarea.className = 'fbe-p5-textarea';
-        textarea.placeholder = '粘贴或从上方选择公式，支持自动格式化、括号校验、字段引用解析与收藏复用…';
-
-        const statusBox = document.createElement('div');
-        const refsBox = document.createElement('div');
-        refsBox.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px';
-        const histBox = document.createElement('div');
-        histBox.style.cssText = 'display:grid;gap:4px';
-        const favBox = document.createElement('div');
-        favBox.style.cssText = 'display:grid;gap:4px';
-
-        const updateAnalysis = () => {
-            const val = textarea.value || '';
-            const chk = checkFormulaBrackets(val);
-            if (!val.trim()) {
-                statusBox.className = '';
-                statusBox.textContent = '';
-            } else if (chk.ok) {
-                statusBox.className = 'fbe-p5-ok';
-                statusBox.textContent = '✓ 括号与引号成对匹配正常';
-            } else {
-                statusBox.className = 'fbe-p5-err';
-                statusBox.textContent = `⚠ ${chk.errors.join('；')}`;
-            }
-            refsBox.innerHTML = '';
-            const refs = extractFormulaFieldRefs(val);
-            if (refs.length > 0) {
-                const lbl = document.createElement('span');
-                lbl.style.cssText = 'font-size:11px;color:#646a73;margin-right:4px';
-                lbl.textContent = '引用字段：';
-                refsBox.append(lbl);
-                for (const r of refs) {
-                    const chip = document.createElement('span');
-                    chip.className = 'fbe-p5-chip';
-                    const fname = cleanText(fields[r.fieldId]?.name || r.fieldId);
-                    chip.textContent = `${fname} (${r.fieldId})`;
-                    refsBox.append(chip);
-                }
-            }
-        };
-
-        const renderHist = () => {
-            histBox.innerHTML = '';
-            const fid = select.value;
-            const list = fid ? (formulaHistoryMap[tk]?.[fid] || []) : [];
-            if (list.length === 0) return;
-            const h = document.createElement('div');
-            h.style.cssText = 'font-size:12px;font-weight:600;color:#4e5969';
-            h.textContent = `历史版本备份（${list.length}）`;
-            histBox.append(h);
-            for (const entry of list) {
-                const row = document.createElement('div');
-                row.className = 'fbe-p5-row';
-                const d = new Date(entry.savedAt || 0);
-                const ts = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-                const txt = document.createElement('span');
-                txt.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:monospace;font-size:11px';
-                txt.textContent = `[${ts}] ${entry.formula}`;
-                const loadBtn = document.createElement('button');
-                loadBtn.type = 'button';
-                loadBtn.className = 'fbe-record-tool-btn';
-                loadBtn.textContent = '载入';
-                loadBtn.addEventListener('click', () => { textarea.value = entry.formula; updateAnalysis(); });
-                row.append(txt, loadBtn);
-                histBox.append(row);
-            }
-        };
-
-        const renderFavs = () => {
-            favBox.innerHTML = '';
-            if (formulaFavoritesList.length === 0) return;
-            const h = document.createElement('div');
-            h.style.cssText = 'font-size:12px;font-weight:600;color:#4e5969';
-            h.textContent = `常用公式收藏（${formulaFavoritesList.length}）`;
-            favBox.append(h);
-            for (const fav of formulaFavoritesList) {
-                const row = document.createElement('div');
-                row.className = 'fbe-p5-row';
-                const txt = document.createElement('span');
-                txt.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-                txt.textContent = `${fav.label}：${fav.formula}`;
-                const acts = document.createElement('span');
-                acts.style.cssText = 'display:inline-flex;gap:4px;flex-shrink:0';
-                const copyBtn = document.createElement('button');
-                copyBtn.type = 'button';
-                copyBtn.className = 'fbe-record-tool-btn';
-                copyBtn.textContent = '复制';
-                copyBtn.addEventListener('click', () => copyTextToClipboard(fav.formula, '已复制收藏公式'));
-                const delBtn = document.createElement('button');
-                delBtn.type = 'button';
-                delBtn.className = 'fbe-record-tool-btn';
-                delBtn.textContent = '删';
-                delBtn.addEventListener('click', () => {
-                    formulaFavoritesList = formulaFavoritesList.filter(i => i.id !== fav.id);
-                    writeStorage(FORMULA_FAVORITES_KEY, formulaFavoritesList);
-                    renderFavs();
-                });
-                acts.append(copyBtn, delBtn);
-                row.append(txt, acts);
-                favBox.append(row);
-            }
-        };
-
-        const makeToolBtn = (label, fn) => {
-            const b = document.createElement('button');
-            b.type = 'button';
-            b.className = 'fbe-record-tool-btn';
-            b.textContent = label;
-            b.addEventListener('click', fn);
-            return b;
-        };
-
-        pickerRow.append(
-            select,
-            makeToolBtn('自动格式化', () => { textarea.value = formatBitableFormula(textarea.value); updateAnalysis(); }),
-            makeToolBtn('复制公式', () => copyTextToClipboard(textarea.value, '已复制公式')),
-            makeToolBtn('收藏常用', () => {
-                const formula = (textarea.value || '').trim();
-                if (!formula) return showFbeToast('公式为空');
-                const label = window.prompt('给常用公式起个名字', '常用公式');
-                if (!label) return;
-                formulaFavoritesList = [{ id: `ff_${Date.now().toString(36)}`, label: cleanText(label).slice(0, 40), formula }, ...formulaFavoritesList].slice(0, 30);
-                writeStorage(FORMULA_FAVORITES_KEY, formulaFavoritesList);
-                renderFavs();
-                showFbeToast('已收藏常用公式');
-            })
-        );
-
-        select.addEventListener('change', () => {
-            const ff = formulaFields.find(i => i.fieldId === select.value);
-            if (ff) {
-                textarea.value = ff.formula;
-                updateAnalysis();
-            }
-            renderHist();
-        });
-        textarea.addEventListener('input', updateAnalysis);
-
-        if (formulaFields[0]) {
-            select.value = formulaFields[0].fieldId;
-            textarea.value = formulaFields[0].formula;
-        }
-        updateAnalysis();
-        renderHist();
-        renderFavs();
-
-        overlay.addEventListener('click', (event) => {
-            if (event.target === overlay) overlay.remove();
-        });
-        body.append(pickerRow, textarea, statusBox, refsBox, histBox, favBox);
-        card.append(header, body);
-        overlay.append(card);
-        document.body.append(overlay);
-    }
-
-    function openFieldDependencyModal() {
-        const snap = getInternalBitableSnapshot();
-        if (!snap) return showFbeToast('未读取到当前表信息');
-        const fields = snap.fields || {};
-        const views = Object.values(snap.ams?.activeTableViews || {});
-        const graph = buildFieldDependencyGraph(fields, views);
-        const fieldIds = Object.keys(fields);
-
-        closePhase5Modals();
-        ensureStyles();
-
-        const overlay = document.createElement('div');
-        overlay.id = DEP_OVERLAY_ID;
-        overlay.setAttribute('data-fbe-ui', '1');
-        overlay.setAttribute('role', 'dialog');
-        overlay.setAttribute('aria-modal', 'true');
-
-        const card = document.createElement('div');
-        card.className = 'fbe-p5-card';
-        const header = document.createElement('div');
-        header.className = 'fbe-p5-header';
-        const title = document.createElement('div');
-        title.style.cssText = 'font-size:14px;font-weight:600';
-        title.textContent = `🕸 字段依赖关系分析（${fieldIds.length} 字段 · ${views.length} 视图）`;
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'fbe-record-tool-btn';
-        closeBtn.textContent = '关闭';
-        closeBtn.addEventListener('click', () => overlay.remove());
-        header.append(title, closeBtn);
-
-        const body = document.createElement('div');
-        body.className = 'fbe-p5-body';
-        const disclaimer = document.createElement('div');
-        disclaimer.className = 'fbe-p5-note';
-        disclaimer.textContent = '已覆盖范围：当前表公式字段、查找引用、动态单/多选、本表各视图筛选/排序/分组。未覆盖范围：自动化、工作流、仪表盘、表单及外部 API 引用（删除字段前请务必人工确认）。';
-
-        const select = document.createElement('select');
-        select.style.cssText = 'padding:5px 8px;border:1px solid #dee0e3;border-radius:6px;font-size:12px;max-width:340px';
-        for (const fid of fieldIds) {
-            const fname = cleanText(fields[fid]?.name || fid);
-            const fwdCount = (graph.forward[fid] || []).length;
-            const revCount = (graph.reverse[fid] || []).length;
-            const opt = document.createElement('option');
-            opt.value = fid;
-            opt.textContent = `${fname}（依赖 ${fwdCount} / 被引用 ${revCount}）`;
-            select.append(opt);
-        }
-
-        const resultBox = document.createElement('div');
-        resultBox.style.cssText = 'display:grid;gap:10px';
-        const renderFieldDep = () => {
-            const fid = select.value;
-            const fname = cleanText(fields[fid]?.name || fid);
-            const fwd = graph.forward[fid] || [];
-            const rev = graph.reverse[fid] || [];
-            resultBox.innerHTML = '';
-
-            const buildSection = (heading, list, emptyText, formatter) => {
-                const sec = document.createElement('div');
-                sec.style.cssText = 'display:grid;gap:4px';
-                const h = document.createElement('div');
-                h.style.cssText = 'font-size:12px;font-weight:600;color:#1f2329';
-                h.textContent = `${heading}（${list.length}）`;
-                sec.append(h);
-                if (list.length === 0) {
-                    const e = document.createElement('div');
-                    e.style.cssText = 'font-size:11px;color:#8f959e;padding:4px 0';
-                    e.textContent = emptyText;
-                    sec.append(e);
-                } else {
-                    for (const item of list) {
-                        const r = document.createElement('div');
-                        r.className = 'fbe-p5-row';
-                        const left = document.createElement('span');
-                        left.textContent = formatter(item);
-                        const chip = document.createElement('span');
-                        chip.className = 'fbe-p5-chip';
-                        chip.textContent = item.via;
-                        r.append(left, chip);
-                        sec.append(r);
-                    }
-                }
-                resultBox.append(sec);
-            };
-
-            buildSection(`→ 「${fname}」依赖了谁`, fwd, '当前未检测到上游字段依赖', e => `${e.targetName} (${e.targetFieldId})`);
-            buildSection(`← 谁依赖了「${fname}」`, rev, '当前未检测到本表公式、查找引用或视图依赖', e => `${e.sourceName}`);
-        };
-        select.addEventListener('change', renderFieldDep);
-        const firstInteresting = fieldIds.find(fid => (graph.forward[fid]?.length || 0) + (graph.reverse[fid]?.length || 0) > 0);
-        if (firstInteresting) select.value = firstInteresting;
-        renderFieldDep();
-
-        overlay.addEventListener('click', (event) => {
-            if (event.target === overlay) overlay.remove();
-        });
-        body.append(disclaimer, select, resultBox);
-        card.append(header, body);
-        overlay.append(card);
-        document.body.append(overlay);
-    }
-
-    function openDataQualityModal() {
-        const snap = getInternalBitableSnapshot();
-        if (!snap) return showFbeToast('未读取到当前表信息');
-        const tk = getActiveRecordTableKey();
-        const report = runDataQualityScan({
-            recordsMap: snap.activeTable?.records || {},
-            fieldsMeta: snap.fields || {},
-            primaryFieldId: snap.ams?.activeViewAllFields?.[0] || '',
-            filterSnapshots,
-            workStateSnapshots: workStateSnapshotsMap[tk] || [],
-        });
-
-        closePhase5Modals();
-        ensureStyles();
-
-        const overlay = document.createElement('div');
-        overlay.id = DQ_OVERLAY_ID;
-        overlay.setAttribute('data-fbe-ui', '1');
-        overlay.setAttribute('role', 'dialog');
-        overlay.setAttribute('aria-modal', 'true');
-
-        const card = document.createElement('div');
-        card.className = 'fbe-p5-card';
-        const header = document.createElement('div');
-        header.className = 'fbe-p5-header';
-        const title = document.createElement('div');
-        title.style.cssText = 'font-size:14px;font-weight:600';
-        title.textContent = `🧹 数据质量检查报告（发现 ${report.issues.length} 项提示）`;
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'fbe-record-tool-btn';
-        closeBtn.textContent = '关闭';
-        closeBtn.addEventListener('click', () => overlay.remove());
-        header.append(title, closeBtn);
-
-        const body = document.createElement('div');
-        body.className = 'fbe-p5-body';
-        const scope = document.createElement('div');
-        scope.className = 'fbe-p5-note';
-        scope.textContent = `检查范围：当前浏览器已加载的 ${report.scannedRecords} 条记录、${report.scannedFields} 个字段（非全表服务端数据；未滚动加载的记录不在本次检查范围内）。`;
-        body.append(scope);
-
-        const filterRow = document.createElement('div');
-        filterRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px';
-        const cats = [
-            { key: 'all', label: `全部 (${report.issues.length})` },
-            { key: 'duplicate', label: `重复 (${report.issues.filter(i => i.category === 'duplicate').length})` },
-            { key: 'empty', label: `空值 (${report.issues.filter(i => i.category === 'empty').length})` },
-            { key: 'space', label: `空格 (${report.issues.filter(i => i.category === 'space').length})` },
-            { key: 'format', label: `格式 (${report.issues.filter(i => i.category === 'format').length})` },
-            { key: 'formula', label: `公式 (${report.issues.filter(i => i.category === 'formula').length})` },
-            { key: 'snapshot', label: `失效快照 (${report.issues.filter(i => i.category === 'snapshot').length})` },
-        ];
-        let activeCat = 'all';
-        const listBox = document.createElement('div');
-        listBox.style.cssText = 'display:grid;gap:4px';
-        const btns = [];
-
-        const renderIssues = () => {
-            btns.forEach(b => b.classList.toggle('is-active', b.dataset.cat === activeCat));
-            const shown = activeCat === 'all' ? report.issues : report.issues.filter(i => i.category === activeCat);
-            listBox.innerHTML = '';
-            if (shown.length === 0) {
-                const ok = document.createElement('div');
-                ok.className = 'fbe-p5-ok';
-                ok.textContent = '✓ 当前分类下未检测到异常问题';
-                listBox.append(ok);
-                return;
-            }
-            for (const issue of shown.slice(0, 120)) {
-                const row = document.createElement('div');
-                row.className = 'fbe-p5-row';
-                const left = document.createElement('div');
-                left.style.cssText = 'min-width:0;flex:1';
-                const main = document.createElement('div');
-                main.textContent = `[${issue.label}] ${issue.recordTitle} · ${issue.detail}`;
-                left.append(main);
-                row.append(left);
-                if (issue.recordId) {
-                    const jumpBtn = document.createElement('button');
-                    jumpBtn.type = 'button';
-                    jumpBtn.className = 'fbe-record-tool-btn';
-                    jumpBtn.textContent = '跳转';
-                    jumpBtn.addEventListener('click', () => {
-                        overlay.remove();
-                        openRecordCardById(issue.recordId);
-                    });
-                    row.append(jumpBtn);
-                }
-                listBox.append(row);
-            }
-        };
-
-        for (const c of cats) {
-            const b = document.createElement('button');
-            b.type = 'button';
-            b.className = 'fbe-record-tool-btn';
-            b.dataset.cat = c.key;
-            b.textContent = c.label;
-            b.addEventListener('click', () => { activeCat = c.key; renderIssues(); });
-            btns.push(b);
-            filterRow.append(b);
-        }
-        renderIssues();
-
-        overlay.addEventListener('click', (event) => {
-            if (event.target === overlay) overlay.remove();
-        });
-        body.append(filterRow, listBox);
-        card.append(header, body);
-        overlay.append(card);
-        document.body.append(overlay);
-    }
-
-    // =========================================================================
     // Feature #18: 全局命令搜索（Alt + K）
     // =========================================================================
 
@@ -11780,18 +10130,14 @@
             }
         }
 
-        // 6. Current table fields (including personal aliases & notes)
+        // 6. Current table fields
         const schema = extractCurrentTableSchema();
-        const tkForAliases = getActiveRecordTableKey();
-        const aliases = (tkForAliases && fieldAliasesMap[tkForAliases]) || {};
         if (schema?.fields?.length) {
             for (const f of schema.fields) {
-                const al = aliases[f.fieldId];
-                const display = al?.alias ? `${f.name}（别名：${al.alias}）` : f.name;
                 add({
-                    id: `field:${f.fieldId}`, categoryLabel: '字段', label: display,
-                    subtitle: `${getFieldTypeLabel(f.type)} · ${f.fieldId}${al?.note ? ' · ' + al.note : ''}（回车复制 ID）`,
-                    keywords: `field 字段 ${f.name} ${al?.alias || ''} ${al?.note || ''} ${f.fieldId}`,
+                    id: `field:${f.fieldId}`, categoryLabel: '字段', label: f.name,
+                    subtitle: `${getFieldTypeLabel(f.type)} · ${f.fieldId}（回车复制 ID）`,
+                    keywords: `field 字段 ${f.name} ${f.fieldId}`,
                     run: () => copyTextToClipboard(f.fieldId, `已复制字段「${f.name}」ID：${f.fieldId}`),
                 });
             }
@@ -12026,16 +10372,8 @@
         const pinnedRaw = readStorage(RECORD_PINNED_FIELDS_KEY, {});
         recordPinnedFieldsMap = (pinnedRaw && typeof pinnedRaw === 'object' && !Array.isArray(pinnedRaw)) ? pinnedRaw : {};
         recordDrawerWidth = Number(readStorage(RECORD_DRAWER_WIDTH_KEY, 0)) || 0;
-        navFavoritesMap = normalizeNavFavorites(readStorage(NAV_FAVORITES_KEY, {}));
-        const recentsRaw = readStorage(NAV_RECENTS_KEY, {});
-        navRecentsMap = (recentsRaw && typeof recentsRaw === 'object' && !Array.isArray(recentsRaw)) ? recentsRaw : {};
-        fieldAliasesMap = normalizeFieldAliases(readStorage(FIELD_ALIASES_KEY, {}));
         workStateSnapshotsMap = normalizeWorkStateSnapshots(readStorage(WORK_STATE_SNAPSHOTS_KEY, {}));
         schemaSnapshotsMap = normalizeSchemaSnapshotsV2(readStorage(SCHEMA_SNAPSHOTS_KEY, {}));
-        const fhRaw = readStorage(FORMULA_HISTORY_KEY, {});
-        formulaHistoryMap = (fhRaw && typeof fhRaw === 'object' && !Array.isArray(fhRaw)) ? fhRaw : {};
-        const ffRaw = readStorage(FORMULA_FAVORITES_KEY, []);
-        formulaFavoritesList = Array.isArray(ffRaw) ? ffRaw : [];
     }
 
     function applyImportedConfigBackup(payload, mode = 'merge') {
@@ -12922,6 +11260,63 @@
 
         header.append(title, versionTag);
 
+        const presetBar = document.createElement('div');
+        presetBar.className = 'fbe-preset-bar';
+        presetBar.setAttribute('aria-label', '使用模式预设');
+        const presetLabel = document.createElement('span');
+        presetLabel.className = 'fbe-preset-label';
+        presetLabel.textContent = '模式：';
+        presetBar.append(presetLabel);
+
+        const presetButtons = new Map();
+        for (const preset of FEATURE_PRESETS) {
+            const pBtn = document.createElement('button');
+            pBtn.type = 'button';
+            pBtn.className = 'fbe-preset-btn';
+            pBtn.dataset.presetKey = preset.key;
+            pBtn.textContent = `${preset.shortLabel}(${preset.keys.length})`;
+            pBtn.title = `${preset.label} · 适用：${preset.audience}`;
+            pBtn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const diff = diffPresetSettings(settings, preset.key);
+                if (!diff) return;
+                if (diff.toEnable.length === 0 && diff.toDisable.length === 0) {
+                    showFbeToast(`当前已是「${preset.label}」`);
+                    return;
+                }
+                const lines = [`适用人群：${preset.audience}（开启 ${preset.keys.length} 项）`];
+                if (diff.toEnable.length > 0) {
+                    lines.push(`将开启（${diff.toEnable.length} 项）：${diff.toEnable.map(f => f.label).join('、')}`);
+                }
+                if (diff.toDisable.length > 0) {
+                    lines.push(`将关闭（${diff.toDisable.length} 项）：${diff.toDisable.map(f => f.label).join('、')}`);
+                }
+                lines.push('提示：仅调整功能开关，您的个人标记、筛选、视图设置与快照数据均完整保留。');
+                showModalDialog({
+                    title: `切换到「${preset.label}」`,
+                    body: lines.join('\n'),
+                    danger: false,
+                    buttons: [
+                        { label: '取消', variant: 'secondary' },
+                        {
+                            label: '确认切换',
+                            variant: 'primary',
+                            autoFocus: true,
+                            onClick: () => applyFeaturePreset(preset.key),
+                        },
+                    ],
+                });
+            });
+            presetButtons.set(preset.key, pBtn);
+            presetBar.append(pBtn);
+        }
+        const presetCustomTag = document.createElement('span');
+        presetCustomTag.className = 'fbe-preset-custom';
+        presetCustomTag.textContent = '自定义';
+        presetCustomTag.hidden = true;
+        presetBar.append(presetCustomTag);
+
         const tabBar = document.createElement('div');
         tabBar.className = 'fbe-tabs';
         tabBar.setAttribute('role', 'tablist');
@@ -13140,87 +11535,6 @@
                     pluginCard = createPluginFavoritesCard();
                     list.append(pluginCard);
                 }
-                if (item.key === 'devToolbox') {
-                    const card = document.createElement('div');
-                    card.className = 'fbe-pro-card';
-                    const head = document.createElement('div');
-                    head.className = 'fbe-ws-title';
-                    head.textContent = '🧰 开发者工具箱';
-                    const kvBox = document.createElement('div');
-                    kvBox.style.cssText = 'display:grid;gap:4px';
-                    const btnRow = document.createElement('div');
-                    btnRow.className = 'fbe-pro-btn-row';
-                    const makeBtn = (label, handler) => {
-                        const b = document.createElement('button');
-                        b.type = 'button';
-                        b.className = 'fbe-plugin-mini-btn';
-                        b.textContent = label;
-                        b.addEventListener('click', (ev) => { ev.stopPropagation(); handler(); });
-                        return b;
-                    };
-                    btnRow.append(
-                        makeBtn('字段 ID 映射', () => {
-                            const s = extractCurrentTableSchema();
-                            if (!s) return showFbeToast('未读取到表结构');
-                            const map = {};
-                            for (const f of s.fields) map[f.name] = f.fieldId;
-                            copyTextToClipboard(JSON.stringify(map, null, 2), '已复制字段 ID 映射 JSON');
-                        }),
-                        makeBtn('当前记录 JSON', () => {
-                            const rid = getActiveRecordIdFromDrawer();
-                            const rec = rid ? getRecordObject(rid) : null;
-                            if (!rec) return showFbeToast('请先打开一条记录详情卡片');
-                            copyTextToClipboard(JSON.stringify({ recordId: rid, fields: rec }, null, 2), '已复制当前记录 JSON');
-                        }),
-                        makeBtn('表结构 JSON', () => {
-                            const s = extractCurrentTableSchema();
-                            if (!s) return showFbeToast('未读取到表结构');
-                            copyTextToClipboard(JSON.stringify(s, null, 2), '已复制表结构 JSON');
-                        }),
-                        makeBtn('API 请求示例', () => {
-                            const s = extractCurrentTableSchema();
-                            if (!s) return showFbeToast('未读取到表信息');
-                            copyTextToClipboard(buildBitableCurlExample(s), '已复制 curl API 示例（含占位 Token）');
-                        })
-                    );
-                    const renderDev = () => {
-                        card.hidden = settings.devToolbox !== true;
-                        kvBox.innerHTML = '';
-                        const s = extractCurrentTableSchema();
-                        const rid = getActiveRecordIdFromDrawer();
-                        const pairs = [
-                            ['App Token', s?.baseToken || '—'],
-                            ['Table ID', s?.tableId || '—'],
-                            ['View ID', s?.viewId || '—'],
-                        ];
-                        if (rid) pairs.push(['Record ID', rid]);
-                        for (const [k, v] of pairs) {
-                            const row = document.createElement('div');
-                            row.className = 'fbe-pro-kv';
-                            const kEl = document.createElement('span');
-                            kEl.className = 'fbe-pro-k';
-                            kEl.textContent = k;
-                            const vEl = document.createElement('span');
-                            vEl.className = 'fbe-pro-v';
-                            vEl.textContent = v;
-                            vEl.title = v;
-                            const cp = document.createElement('button');
-                            cp.type = 'button';
-                            cp.className = 'fbe-plugin-mini-btn';
-                            cp.textContent = '复制';
-                            cp.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                if (v && v !== '—') copyTextToClipboard(v, `已复制 ${k}`);
-                            });
-                            row.append(kEl, vEl, cp);
-                            kvBox.append(row);
-                        }
-                    };
-                    devToolboxUIHandles = { render: renderDev };
-                    renderDev();
-                    card.append(head, kvBox, btnRow);
-                    list.append(card);
-                }
                 if (item.key === 'schemaExport') {
                     const card = document.createElement('div');
                     card.className = 'fbe-pro-card';
@@ -13404,48 +11718,6 @@
                     card.append(head, tip, listEl);
                     list.append(card);
                 }
-                if (item.key === 'formulaEnhancer') {
-                    const card = document.createElement('div');
-                    card.className = 'fbe-pro-card';
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.className = 'fbe-plugin-mini-btn';
-                    b.textContent = '🧮 打开公式工作台（格式化 / 校验 / 历史）';
-                    b.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openFormulaWorkbenchModal(); });
-                    const render = () => { card.hidden = settings.formulaEnhancer !== true; };
-                    formulaCardUIHandles = { render };
-                    render();
-                    card.append(b);
-                    list.append(card);
-                }
-                if (item.key === 'fieldDependencyAnalysis') {
-                    const card = document.createElement('div');
-                    card.className = 'fbe-pro-card';
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.className = 'fbe-plugin-mini-btn';
-                    b.textContent = '🕸 分析字段依赖关系';
-                    b.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openFieldDependencyModal(); });
-                    const render = () => { card.hidden = settings.fieldDependencyAnalysis !== true; };
-                    depCardUIHandles = { render };
-                    render();
-                    card.append(b);
-                    list.append(card);
-                }
-                if (item.key === 'dataQualityCheck') {
-                    const card = document.createElement('div');
-                    card.className = 'fbe-pro-card';
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.className = 'fbe-plugin-mini-btn';
-                    b.textContent = '🧹 发起数据质量检查';
-                    b.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openDataQualityModal(); });
-                    const render = () => { card.hidden = settings.dataQualityCheck !== true; };
-                    dqCardUIHandles = { render };
-                    render();
-                    card.append(b);
-                    list.append(card);
-                }
                 if (item.key === 'globalCommandSearch') {
                     const card = document.createElement('div');
                     card.className = 'fbe-pro-card';
@@ -13459,98 +11731,6 @@
                     render();
                     card.append(b);
                     list.append(card);
-                }
-                if (item.key === 'fieldAliases') {
-                    const aliasCard = document.createElement('div');
-                    aliasCard.className = 'fbe-alias-card';
-                    const aTitle = document.createElement('div');
-                    aTitle.className = 'fbe-ws-title';
-                    aTitle.textContent = '🏷 个人字段别名与备注';
-                    const aGuide = document.createElement('div');
-                    aGuide.className = 'fbe-marks-note';
-                    aGuide.textContent = '用法：在下方输入别名/备注并点「存」。保存后立即生效，会自动显示在「字段配置」面板和「记录详情抽屉」中（仅自己可见，不改飞书原字段名）。';
-                    const aSearch = document.createElement('input');
-                    aSearch.type = 'search';
-                    aSearch.className = 'fbe-alias-input';
-                    aSearch.placeholder = '搜索当前表字段…';
-                    const aList = document.createElement('div');
-                    aList.className = 'fbe-ws-list';
-                    const renderAliasCard = () => {
-                        aliasCard.hidden = settings.fieldAliases !== true;
-                        const snap = getInternalBitableSnapshot();
-                        const tk = getActiveRecordTableKey();
-                        const fields = snap?.fields || {};
-                        const activeAliasMap = fieldAliasesMap[tk] || {};
-                        const activeCount = Object.values(activeAliasMap).filter(v => v && (v.alias || v.note)).length;
-                        aTitle.textContent = `🏷 个人字段别名与备注（已生效 ${activeCount} 个）`;
-                        const q = cleanText(aSearch.value || '').toLowerCase();
-                        const entries = Object.entries(fields)
-                            .map(([id, f]) => ({ id, name: cleanText(f?.name || id), meta: activeAliasMap[id] || { alias: '', note: '' } }))
-                            .filter(e => !q || e.name.toLowerCase().includes(q) || e.meta.alias.toLowerCase().includes(q));
-                        aList.innerHTML = '';
-                        if (entries.length === 0) {
-                            const empty = document.createElement('div');
-                            empty.className = 'fbe-marks-note';
-                            empty.textContent = '未检测到匹配字段';
-                            aList.append(empty);
-                            return;
-                        }
-                        for (const entry of entries.slice(0, 25)) {
-                            const hasSet = Boolean(entry.meta.alias || entry.meta.note);
-                            const row = document.createElement('div');
-                            row.className = 'fbe-alias-row';
-                            const nameEl = document.createElement('div');
-                            nameEl.className = 'fbe-ws-name';
-                            nameEl.textContent = entry.meta.alias ? `${entry.name} → ${entry.meta.alias}` : entry.name;
-                            if (hasSet) {
-                                const okBadge = document.createElement('span');
-                                okBadge.textContent = '已生效';
-                                okBadge.style.cssText = 'margin-left:6px;padding:0 5px;border-radius:4px;background:#e7f6ee;color:#078a52;font-size:10px;font-weight:600;';
-                                nameEl.append(okBadge);
-                            }
-                            const pair = document.createElement('div');
-                            pair.className = 'fbe-alias-pair';
-                            const aliasInp = document.createElement('input');
-                            aliasInp.type = 'text';
-                            aliasInp.className = 'fbe-alias-input';
-                            aliasInp.placeholder = '别名';
-                            aliasInp.value = entry.meta.alias;
-                            const noteInp = document.createElement('input');
-                            noteInp.type = 'text';
-                            noteInp.className = 'fbe-alias-input';
-                            noteInp.placeholder = '备注';
-                            noteInp.value = entry.meta.note;
-                            const saveBtn = document.createElement('button');
-                            saveBtn.type = 'button';
-                            saveBtn.className = 'fbe-plugin-mini-btn';
-                            saveBtn.textContent = '存';
-                            saveBtn.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                saveFieldAliasesMap(setFieldAliasEntry(fieldAliasesMap, tk, entry.id, aliasInp.value, noteInp.value));
-                                showFbeToast(`已生效：字段「${entry.name}」的别名/备注已更新`);
-                            });
-                            pair.append(aliasInp, noteInp, saveBtn);
-                            if (hasSet) {
-                                const clearBtn = document.createElement('button');
-                                clearBtn.type = 'button';
-                                clearBtn.className = 'fbe-plugin-mini-btn is-remove';
-                                clearBtn.textContent = '清';
-                                clearBtn.addEventListener('click', (ev) => {
-                                    ev.stopPropagation();
-                                    saveFieldAliasesMap(setFieldAliasEntry(fieldAliasesMap, tk, entry.id, '', ''));
-                                    showFbeToast(`已清除字段「${entry.name}」的别名/备注`);
-                                });
-                                pair.append(clearBtn);
-                            }
-                            row.append(nameEl, pair);
-                            aList.append(row);
-                        }
-                    };
-                    aSearch.addEventListener('input', renderAliasCard);
-                    aliasUIHandles = { render: renderAliasCard };
-                    renderAliasCard();
-                    aliasCard.append(aTitle, aGuide, aSearch, aList);
-                    list.append(aliasCard);
                 }
                 if (item.key === 'workStateSnapshots') {
                     const wsCard = document.createElement('div');
@@ -13854,7 +12034,7 @@
         statusEl.setAttribute('role', 'status');
         statusEl.hidden = true;
 
-        menu.append(header, tabBar, ...tabPanels.values(), footer, statusEl);
+        menu.append(header, presetBar, tabBar, ...tabPanels.values(), footer, statusEl);
         root.append(launcher, menu);
         document.body.append(root);
         shortcutHandles = createShortcutCheatSheet(root, () => {
@@ -13985,14 +12165,9 @@
                 workStateQuickHandles?.close?.();
                 recordMarksUIHandles?.render?.();
                 cellColorUIHandles?.render?.();
-                aliasUIHandles?.render?.();
                 workStateUIHandles?.render?.();
-                devToolboxUIHandles?.render?.();
                 schemaExportUIHandles?.render?.();
                 schemaDiffUIHandles?.render?.();
-                formulaCardUIHandles?.render?.();
-                depCardUIHandles?.render?.();
-                dqCardUIHandles?.render?.();
                 cmdCardUIHandles?.render?.();
                 backupCardUIHandles?.render?.();
                 placeMenu();
@@ -14083,6 +12258,13 @@
                 entry.pill.setAttribute('aria-pressed', String(active));
                 entry.pill.textContent = active ? '开' : '关';
             }
+            const activePreset = detectActivePreset(settings);
+            for (const [pKey, pBtn] of presetButtons) {
+                const isCur = pKey === activePreset;
+                pBtn.classList.toggle('is-active', isCur);
+                pBtn.setAttribute('aria-pressed', String(isCur));
+            }
+            presetCustomTag.hidden = activePreset !== 'custom';
             if (pluginCard) {
                 pluginCard.hidden = settings.pluginFavorites !== true;
             }
@@ -14163,44 +12345,23 @@
         } else {
             teardownFieldTypeHelpers();
         }
-        if (settings.filterSummaryText || settings.filterSnapshots) {
-            scheduleFilterSnapshotPanelScan();
-            if (!settings.filterSummaryText) {
-                document.querySelectorAll('.fbe-filter-summary-box').forEach(el => el.remove());
-            }
-        } else {
-            document.querySelectorAll('.fbe-filter-summary-box').forEach(el => el.remove());
-        }
-        if (settings.recordDetailEnhance || settings.recordMarks || settings.recordCompare) {
+        if (settings.recordDetailEnhance || settings.recordMarks) {
             scheduleRecordDrawerScan();
         } else {
             teardownRecordDrawerUI();
-        }
-        if (!settings.recordCompare) {
-            closeRecordCompareModal();
         }
         recordMarksUIHandles?.render?.();
         renderGridMarkRail();
         cellColorUIHandles?.render?.();
         renderGridColorOverlay(true);
-        aliasUIHandles?.render?.();
         workStateUIHandles?.render?.();
-        devToolboxUIHandles?.render?.();
         schemaExportUIHandles?.render?.();
         schemaDiffUIHandles?.render?.();
         if (!settings.schemaDiff) closeSchemaDiffModal();
-        formulaCardUIHandles?.render?.();
-        depCardUIHandles?.render?.();
-        dqCardUIHandles?.render?.();
         cmdCardUIHandles?.render?.();
         backupCardUIHandles?.render?.();
-        if (!settings.formulaEnhancer) document.getElementById(FORMULA_OVERLAY_ID)?.remove();
-        if (!settings.fieldDependencyAnalysis) document.getElementById(DEP_OVERLAY_ID)?.remove();
-        if (!settings.dataQualityCheck) document.getElementById(DQ_OVERLAY_ID)?.remove();
         if (!settings.globalCommandSearch) closeGlobalCommandSearch();
         if (!settings.configBackup) closeConfigBackupImportModal();
-        renderNavFavoritesBlock();
-        applyFieldAliasesInFieldPanel();
     }
 
     let fieldScanScheduled = false;
@@ -14251,7 +12412,7 @@
                     if (settings.fieldTypeAssistant) {
                         scheduleFieldTypeHelperScan();
                     }
-                    if (settings.recordDetailEnhance || settings.recordMarks || settings.recordCompare) {
+                    if (settings.recordDetailEnhance || settings.recordMarks) {
                         scheduleRecordDrawerScan();
                     }
                     needFieldScan = true;
@@ -14286,9 +12447,7 @@
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
         scanRecordDetailDrawer();
-        renderNavFavoritesBlock();
-        applyFieldAliasesInFieldPanel();
-        setTimeout(() => { recordCurrentNavVisit(); renderNavFavoritesBlock(); aliasUIHandles?.render?.(); workStateUIHandles?.render?.(); }, 900);
+        setTimeout(() => { workStateUIHandles?.render?.(); }, 900);
         setTimeout(runFilterCacheTick, 800);
 
         document.addEventListener('mousemove', (event) => {
@@ -14311,9 +12470,7 @@
             if (event.key === 'Escape') {
                 hideTextHoverPreview(true);
                 document.getElementById('fbe-manual-copy-overlay')?.remove();
-                closeRecordCompareModal();
                 closeSchemaDiffModal();
-                closePhase5Modals();
                 closeGlobalCommandSearch();
                 closeConfigBackupImportModal();
                 return;
@@ -14385,7 +12542,7 @@
                 setTimeout(scheduleFieldTypeHelperScan, 120);
                 setTimeout(scheduleFieldTypeHelperScan, 400);
             }
-            if (settings.recordDetailEnhance || settings.recordMarks || settings.recordCompare) {
+            if (settings.recordDetailEnhance || settings.recordMarks) {
                 setTimeout(scheduleRecordDrawerScan, 150);
                 setTimeout(scheduleRecordDrawerScan, 450);
             }
@@ -14517,11 +12674,6 @@
                 recordDrawerWidth = Number(newVal) || 0;
                 scheduleRecordDrawerScan();
             });
-            GM_addValueChangeListener(NAV_FAVORITES_KEY, (_key, _oldVal, newVal, remote) => {
-                if (!remote) return;
-                navFavoritesMap = normalizeNavFavorites(newVal);
-                renderNavFavoritesBlock();
-            });
             GM_addValueChangeListener(WORK_STATE_SNAPSHOTS_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;
                 workStateSnapshotsMap = normalizeWorkStateSnapshots(newVal);
@@ -14531,14 +12683,6 @@
                 if (!remote) return;
                 schemaSnapshotsMap = newVal && typeof newVal === 'object' ? newVal : {};
                 schemaDiffUIHandles?.render?.();
-            });
-            GM_addValueChangeListener(FORMULA_HISTORY_KEY, (_key, _oldVal, newVal, remote) => {
-                if (!remote) return;
-                formulaHistoryMap = newVal && typeof newVal === 'object' ? newVal : {};
-            });
-            GM_addValueChangeListener(FORMULA_FAVORITES_KEY, (_key, _oldVal, newVal, remote) => {
-                if (!remote) return;
-                formulaFavoritesList = Array.isArray(newVal) ? newVal : [];
             });
         }
     }

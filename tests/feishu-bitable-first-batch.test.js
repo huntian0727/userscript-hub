@@ -4,7 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = fs.readFileSync(require.resolve('../userscripts/feishu-bitable-enhance.user.js'), 'utf8');
+const userscriptPath = require.resolve('../userscripts/feishu-bitable-enhance.user.js');
+const source = fs.readFileSync(userscriptPath, 'utf8');
+const helpers = require(userscriptPath);
 
 // Run the browser branch without installing the document-wide listeners.
 function fixture() {
@@ -42,7 +44,11 @@ function fixture() {
     const stored = { 'baseA|T': { rows: { rA: 'yellow' }, cells: { 'rA|fA': 'yellow' } } };
     const env = {
         URL, document, location: { href: 'https://example.invalid/wiki/baseA?table=T&view=A' },
-        GM_getValue: (key, fallback) => key === 'fbe_cell_color_marks_v1' ? stored : fallback,
+        GM_getValue: (key, fallback) => (
+            key === 'fbe_cell_color_marks_v1'
+                ? stored
+                : (key === 'fbe_settings_v1' ? { ...helpers.DEFAULT_SETTINGS } : fallback)
+        ),
         MutationObserver: class { observe() {} },
         requestAnimationFrame: cb => cb(), Event,
     };

@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.21.4 release and preserves hub update URLs', () => {
+test('metadata defines v0.22.0 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.21.4');
+    assert.equal(meta.version, '0.22.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -201,7 +201,7 @@ test('metadata defines v0.21.4 release and preserves hub update URLs', () => {
     assert.match(source, /fbe-grid-mark-menu/);
     assert.match(source, /fbe-record-toolbar/);
     assert.match(source, /fbe-marks-card/);
-    assert.match(source, /fbe-compare-overlay/);
+    assert.doesNotMatch(source, /fbe-compare-overlay/);
     assert.equal(helpers.DEFAULT_SETTINGS.textHoverPreview, true);
     assert.equal(helpers.DEFAULT_SETTINGS.recentPeopleFirst, true);
     assert.equal(helpers.DEFAULT_SETTINGS.filterSnapshots, true);
@@ -847,20 +847,7 @@ test('Phase 1 helpers: Excel guide filtering, action impact classification, and 
     assert.equal(helpers.recommendFieldTypes('zzzz_nonexistent_xyz').length, 0);
 });
 
-test('Phase 2 helpers: readable filter summary, empty check keeping 0/false, marks, pin toggle, and record diff', () => {
-    // #22 readable summary
-    assert.equal(helpers.formatFilterReadableSummary({ conjunction: 'and', conditions: [] }), '当前无筛选条件');
-    assert.equal(
-        helpers.formatFilterReadableSummary({
-            conjunction: 'or',
-            conditions: [
-                { fieldId: 'f1', operator: 'contains', value: ['深圳'] },
-                { fieldId: 'f2', operator: 'isEmpty', value: null },
-            ],
-        }, { f1: '地址', f2: '备注' }),
-        '满足任一条件：「地址」包含「深圳」 或 「备注」为空'
-    );
-
+test('Phase 2 helpers: empty check keeping 0/false, marks, and pin toggle', () => {
     // #7 empty check strictly preserves 0 and false (unchecked checkbox)
     assert.equal(helpers.isRecordFieldValueEmpty(0, 2), false);
     assert.equal(helpers.isRecordFieldValueEmpty(false, 7), false);
@@ -899,44 +886,9 @@ test('Phase 2 helpers: readable filter summary, empty check keeping 0/false, mar
     assert.equal(marks['b|t'][0].note, '更新备注');
     marks = helpers.removeRecordMark(marks, 'b|t', 'rec1');
     assert.equal(marks['b|t'].length, 1);
-
-    // #23 diff two records
-    const diff = helpers.diffRecordValues(
-        { f1: [{ type: 'text', text: '客户A' }], f2: 0, f3: false },
-        { f1: [{ type: 'text', text: '客户B' }], f2: 0, f3: true },
-        ['f1', 'f2', 'f3'],
-        { f1: { name: '名称', type: 1 }, f2: { name: '金额', type: 2 }, f3: { name: '已确认', type: 7 } }
-    );
-    assert.equal(diff.totalCount, 3);
-    assert.equal(diff.diffCount, 2);
-    assert.equal(diff.rows[0].isDiff, true);
-    assert.equal(diff.rows[1].isDiff, false);
-    assert.equal(diff.rows[2].valueA, '未勾选');
-    assert.equal(diff.rows[2].valueB, '已勾选');
 });
 
-test('Phase 3 helpers: nav favorites, field aliases, and work state snapshots', () => {
-    // #5 nav favorites & recents
-    let navFavs = {};
-    const r1 = helpers.toggleNavFavorite(navFavs, 'base1', { tableId: 'tbl1', tableName: '客户', viewId: 'vew1', viewName: '跟进' });
-    assert.equal(r1.added, true);
-    const r2 = helpers.toggleNavFavorite(r1.map, 'base1', { tableId: 'tbl2', tableName: '订单', viewId: 'vew2', viewName: '全部' });
-    assert.equal(r2.map.base1.length, 2);
-    const moved = helpers.moveNavFavorite(r2.map, 'base1', 'tbl2|vew2', -1);
-    assert.equal(moved.moved, true);
-    assert.equal(moved.map.base1[0].tableId, 'tbl2');
-    const aliased = helpers.updateNavFavoriteAlias(moved.map, 'base1', 'tbl2|vew2', '今日订单');
-    assert.equal(aliased.base1[0].alias, '今日订单');
-    const recents = helpers.recordNavRecent({}, 'base1', { tableId: 'tbl1', tableName: '客户', viewId: 'vew1', viewName: '跟进' }, 100);
-    assert.equal(recents.base1.length, 1);
-
-    // #21 field aliases
-    let aliases = {};
-    aliases = helpers.setFieldAliasEntry(aliases, 'b|t', 'fld1', '客户简称', '内部统一口径');
-    assert.equal(helpers.formatFieldWithAlias('客户全称', aliases['b|t'].fld1), '客户简称（客户全称）');
-    aliases = helpers.setFieldAliasEntry(aliases, 'b|t', 'fld1', '', '');
-    assert.deepEqual(aliases, {});
-
+test('Phase 3 helpers: work state snapshots', () => {
     // #6 work state snapshots
     const st = helpers.sanitizeWorkStateSnapshot({
         filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'f1', operator: 'contains', value: ['x'], conditionId: 'c1' }] },
@@ -954,7 +906,7 @@ test('Phase 3 helpers: nav favorites, field aliases, and work state snapshots', 
     assert.equal(normWs['b|t'][0].name, '复盘');
 });
 
-test('Phase 4 helpers: schema type labels, markdown/TSV export, schema diff, and curl example', () => {
+test('Phase 4 helpers: schema type labels, markdown/TSV export, and schema diff', () => {
     assert.equal(helpers.getFieldTypeLabel(1), '文本');
     assert.equal(helpers.getFieldTypeLabel(19), '查找引用');
     assert.equal(helpers.getFieldTypeLabel(20), '公式');
@@ -995,58 +947,6 @@ test('Phase 4 helpers: schema type labels, markdown/TSV export, schema diff, and
     assert.equal(diff.missing[0].fieldId, 'f3');
     assert.equal(diff.changed.length, 1);
     assert.ok(diff.changed[0].diffs.some(d => d.includes('赢单')));
-
-    const curl = helpers.buildBitableCurlExample(schemaA);
-    assert.match(curl, /apps\/app123\/tables\/tbl123\/records/);
-    assert.match(curl, /<TOKEN>/);
-});
-
-test('Phase 5 helpers: formula tools, dependency graph, and data quality scanner', () => {
-    // #15 Formula tools
-    const sampleFormula = 'IF((NOW() - bitable::$table[tblA].$field[fld1]) > 1, "是", "")';
-    assert.deepEqual(helpers.extractFormulaFieldRefs(sampleFormula), [{ tableId: 'tblA', fieldId: 'fld1' }]);
-    assert.equal(helpers.checkFormulaBrackets(sampleFormula).ok, true);
-    assert.equal(helpers.checkFormulaBrackets('IF((1+2, "x"').ok, false);
-    assert.equal(helpers.checkFormulaBrackets('IF(1+2))').ok, false);
-    const formatted = helpers.formatBitableFormula(sampleFormula);
-    assert.ok(formatted.includes('\n'));
-
-    // #12 Field dependency graph
-    const graph = helpers.buildFieldDependencyGraph(
-        {
-            fld1: { name: '日期', type: 5, property: {} },
-            fld2: { name: '公式列', type: 20, property: { formula: sampleFormula } },
-            fld3: { name: '引用列', type: 19, property: { targetField: 'fld1' } },
-        },
-        [{ id: 'vew1', name: '默认视图', property: { filterInfo: { conditions: [{ fieldId: 'fld1' }] }, sortInfo: [{ fieldId: 'fld2' }] } }]
-    );
-    assert.equal(graph.forward.fld2.length, 1);
-    assert.equal(graph.reverse.fld1.length, 3);
-    assert.equal(graph.reverse.fld2.length, 1);
-
-    // #17 Data quality scan
-    const report = helpers.runDataQualityScan({
-        recordsMap: {
-            r1: { fldTitle: '订单1', fldSpace: ' 前导空格 ', fldPhone: '123', fldFormula: '#DIV/0!' },
-            r2: { fldTitle: '订单1', fldSpace: '正常', fldPhone: '13800138000', fldFormula: '100' },
-            r3: { fldTitle: '', fldSpace: '正常', fldPhone: '', fldFormula: '' },
-        },
-        fieldsMeta: {
-            fldTitle: { name: '订单号', type: 1, isPrimary: true },
-            fldSpace: { name: '备注', type: 1 },
-            fldPhone: { name: '手机号', type: 1 },
-            fldFormula: { name: '计算值', type: 20 },
-        },
-        filterSnapshots: [{ name: '旧筛选', filterInfo: { conditions: [{ fieldId: 'fldDeleted' }] } }],
-    });
-    assert.equal(report.scannedRecords, 3);
-    const cats = new Set(report.issues.map(i => i.category));
-    assert.ok(cats.has('empty'));
-    assert.ok(cats.has('duplicate'));
-    assert.ok(cats.has('space'));
-    assert.ok(cats.has('format'));
-    assert.ok(cats.has('formula'));
-    assert.ok(cats.has('snapshot'));
 });
 
 test('view guard only exists on Save click and has no non-save popup triggers', () => {

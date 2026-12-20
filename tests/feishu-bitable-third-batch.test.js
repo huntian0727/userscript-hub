@@ -13,6 +13,9 @@ function createSandbox(initialStore = {}, options = {}) {
     const byId = new Map();
     const timers = [];
     const store = structuredClone(initialStore);
+    if (!Object.prototype.hasOwnProperty.call(store, 'fbe_settings_v1')) {
+        store.fbe_settings_v1 = { ...helpers.DEFAULT_SETTINGS };
+    }
     const docListeners = new Map();
 
     function makeNode(tag = 'div') {
