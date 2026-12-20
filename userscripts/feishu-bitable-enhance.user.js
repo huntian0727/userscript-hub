@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.24.2
-// @description  飞书多维表格增强脚本（v0.24.2，共 20 项功能）：移除「已是最新」时的强制重装提示与二次点击跳转，仅保留「有更新」标注点击跳转更新；保留每日自动检查更新、工作状态快照与快捷键速查位置调整及现有功能。
+// @version      0.24.3
+// @description  飞书多维表格增强脚本（v0.24.3，共 20 项功能）：筛选面板的「我的筛选」仅展示并操作当前数据表的已保存筛选条件，不再显示其他表快照或「其他表」数量；保留每日自动检查更新与现有功能。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.24.2';
+        : '0.24.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -1216,6 +1216,17 @@
         return Boolean(res && res.result === 2 && !res.failInfo);
     }
 
+    function doesFilterSnapshotBelongToTable(snapshot, currentTableKey = '', currentTableId = '') {
+        if (!snapshot || typeof snapshot !== 'object') return false;
+        const snapKey = cleanText(snapshot.tableKey || '');
+        const snapId = cleanText(snapshot.tableId || '');
+        const curKey = cleanText(currentTableKey || '');
+        const curId = cleanText(currentTableId || '');
+        if (snapId && curId && snapId === curId) return true;
+        if (snapKey && curKey && snapKey === curKey) return true;
+        return false;
+    }
+
     function validateFilterSnapshotForTable(snapshot, currentTableKey, currentTableId, fieldsMap = null, currentAccountKey = '') {
         if (!snapshot || typeof snapshot !== 'object') {
             return { ok: false, reason: 'missing', message: '筛选快照不存在' };
@@ -1223,10 +1234,8 @@
         if (currentAccountKey && snapshot.accountKey && snapshot.accountKey !== currentAccountKey) {
             return { ok: false, reason: 'cross-account', message: '套用已取消：该筛选快照属于其他账号' };
         }
-        if (snapshot.tableKey && currentTableKey && snapshot.tableKey !== currentTableKey) {
-            return { ok: false, reason: 'cross-table', message: '套用已取消：该筛选快照属于其他数据表，不能跨表套用' };
-        }
-        if (snapshot.tableId && currentTableId && snapshot.tableId !== currentTableId) {
+        if ((currentTableKey || currentTableId)
+            && !doesFilterSnapshotBelongToTable(snapshot, currentTableKey, currentTableId)) {
             return { ok: false, reason: 'cross-table', message: '套用已取消：该筛选快照属于其他数据表，不能跨表套用' };
         }
         const filterInfo = sanitizeFilterInfoSnapshot(snapshot.filterInfo);
@@ -2975,6 +2984,7 @@
             countTableColorMarks,
             computeClippedHorizontalSpan,
             computeGridDataBounds,
+            doesFilterSnapshotBelongToTable,
             FILTER_OPERATOR_LABELS,
             buildFilterFieldPickerOptions,
             DEFAULT_SETTINGS,
@@ -4847,8 +4857,7 @@
         const accountKey = getCurrentAccountScopeKey();
 
         const existingIndex = filterSnapshots.findIndex(item =>
-            (!item.tableKey || !tableKey || item.tableKey === tableKey)
-            && (!item.tableId || !tableId || item.tableId === tableId)
+            doesFilterSnapshotBelongToTable(item, tableKey, tableId)
             && areFilterInfosEquivalent(item.filterInfo, filterInfo)
         );
         if (existingIndex >= 0) {
@@ -4866,7 +4875,7 @@
             const nextList = filterSnapshots
                 .map((item, index) => index === existingIndex ? updated : item)
                 .filter((item, index) => index === existingIndex || !(
-                    (!item.tableKey || !tableKey || item.tableKey === tableKey)
+                    doesFilterSnapshotBelongToTable(item, tableKey, tableId)
                     && areFilterInfosEquivalent(item.filterInfo, filterInfo)
                 ));
             const persistRes = saveFilterSnapshots(nextList);
@@ -4889,7 +4898,11 @@
             };
         }
 
-        const existingNames = new Set(filterSnapshots.map(item => item.name));
+        const existingNames = new Set(
+            filterSnapshots
+                .filter(item => doesFilterSnapshotBelongToTable(item, tableKey, tableId))
+                .map(item => item.name)
+        );
         if (existingNames.has(name)) {
             let idx = 2;
             while (existingNames.has(`${name} (${idx})`)) idx += 1;
@@ -5385,7 +5398,12 @@
         }
         const key = getFilterCacheViewKey(snap);
         const cacheEntry = key ? filterCache[key] : null;
-        const matchingSnapshot = filterSnapshots.find(item => areFilterInfosEquivalent(item.filterInfo, current));
+        const currentTableKey = getActiveRecordTableKey(snap);
+        const currentTableId = snap.ams?.activeTableId || snap.activeTable?.id || '';
+        const matchingSnapshot = filterSnapshots.find(item =>
+            doesFilterSnapshotBelongToTable(item, currentTableKey, currentTableId)
+            && areFilterInfosEquivalent(item.filterInfo, current)
+        );
         const matchesCache = Boolean(cacheEntry && areFilterInfosEquivalent(cacheEntry.filterInfo, current));
         if (!matchingSnapshot && !matchesCache) {
             restoreCollapsedFilterBars();
@@ -5436,11 +5454,8 @@
         const currentAccountKey = getCurrentAccountScopeKey();
         const visibleSnapshots = filterSnapshots.filter(item => {
             if (currentAccountKey && item.accountKey && item.accountKey !== currentAccountKey) return false;
-            if (item.tableKey && currentTableKey) return item.tableKey === currentTableKey;
-            if (item.tableId && currentTableId) return item.tableId === currentTableId;
-            return true;
+            return doesFilterSnapshotBelongToTable(item, currentTableKey, currentTableId);
         });
-        const hiddenOtherCount = Math.max(0, filterSnapshots.length - visibleSnapshots.length);
         const currentViewCacheKey = getFilterCacheViewKey(snap);
         const hasPendingCacheRetry = Boolean(currentViewCacheKey && filterCache[currentViewCacheKey] && filterCacheRestoreLastError);
         for (const block of blocks) {
@@ -5448,7 +5463,6 @@
             const signature = JSON.stringify([
                 currentTableKey,
                 visibleSnapshots.map(item => [item.id, item.name]),
-                hiddenOtherCount,
                 filterSnapshotPanelStatus,
                 hasPendingCacheRetry ? filterCacheRestoreLastError : '',
             ]);
@@ -5460,7 +5474,7 @@
             header.className = 'fbe-filter-snapshot-header';
             const title = document.createElement('span');
             title.className = 'fbe-filter-snapshot-title';
-            title.textContent = `我的筛选（仅筛选条件 · 本表 ${visibleSnapshots.length}${hiddenOtherCount ? ` / 其他表 ${hiddenOtherCount}` : ''}）`;
+            title.textContent = `我的筛选（仅筛选条件 · 本表 ${visibleSnapshots.length}）`;
             const saveBtn = document.createElement('button');
             saveBtn.type = 'button';
             saveBtn.className = 'fbe-filter-snapshot-save';
