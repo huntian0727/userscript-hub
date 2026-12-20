@@ -169,6 +169,7 @@ function createSandbox(initialStore = {}, options = {}) {
     vm.runInNewContext(source.slice(0, start) + `
         globalThis.api = {
             showTextHoverPreview, hideTextHoverPreview, scheduleHoverPreview, isInsideHoverPreview,
+            findTruncatedDomPreviewElement,
             isEditableKeyboardTarget,
             saveManualSchemaBaseline,
             buildGlobalCommandItems,
@@ -221,6 +222,62 @@ test('UX-01: long hover preview becomes interactive/scrollable, supports pinning
     s.api.hideTextHoverPreview(true);
     assert.equal(tip.classList.contains('is-visible'), false);
     assert.equal(tip.classList.contains('is-pinned'), false);
+});
+
+test('v0.22.1: hover preview never concatenates toolbar/action groups and still previews real truncated text', () => {
+    const s = createSandbox();
+    const labels = ['添加记录', '字段配置', '视图配置1', '筛选', '分组', '排序', '行高', '填色', '智能提醒', '生成页面', '已选 0 行', '复制', '评论'];
+    const children = labels.map(text => ({
+        nodeType: 1,
+        textContent: text,
+        children: [],
+        classList: { contains: () => false },
+    }));
+    const makeTarget = ({ childNodes = [], text = '', hasInteractive = false, toolbarClosest = false }) => ({
+        nodeType: 1,
+        tagName: 'DIV',
+        children: childNodes,
+        textContent: text,
+        scrollWidth: 520,
+        clientWidth: 180,
+        classList: { contains: () => false },
+        hasAttribute: () => false,
+        parentElement: null,
+        closest(sel) {
+            if (sel.includes('canvas')) return null;
+            if (sel.includes('#bitable-container')) return {};
+            if (sel.includes('toolbar') || sel.includes('tool-bar')) return toolbarClosest ? {} : null;
+            return null;
+        },
+        matches() { return false; },
+        querySelector(sel) {
+            if (hasInteractive && /button|role=/.test(sel)) return { nodeType: 1 };
+            return null;
+        },
+    });
+
+    // Toolbar wrapper containing interactive controls is ignored
+    const toolbar = makeTarget({ childNodes: children, text: labels.join(''), hasInteractive: true });
+    assert.equal(s.api.findTruncatedDomPreviewElement(toolbar), null);
+    // Toolbar recognized by class/role is ignored immediately
+    const labelGroup = makeTarget({ childNodes: children, text: labels.join(''), toolbarClosest: true });
+    assert.equal(s.api.findTruncatedDomPreviewElement(labelGroup), null);
+    // Plain container of multiple short labels is also ignored even without button roles
+    const plainGroup = makeTarget({ childNodes: children, text: labels.join('') });
+    assert.equal(s.api.findTruncatedDomPreviewElement(plainGroup), null);
+
+    // Real truncated text still produces a preview
+    const realText = '这是一段确实被截断的长文本内容，需要在悬停时显示完整内容';
+    const cell = makeTarget({ text: realText });
+    const preview = s.api.findTruncatedDomPreviewElement(cell);
+    assert.ok(preview);
+    assert.equal(preview.text, realText);
+
+    // Hovering toolbar wrappers must not schedule a tooltip timer
+    const before = s.timers.length;
+    s.api.scheduleHoverPreview({ target: labelGroup, clientX: 10, clientY: 10 });
+    s.api.scheduleHoverPreview({ target: toolbar, clientX: 10, clientY: 10 });
+    assert.equal(s.timers.length, before);
 });
 
 test('BUG-08: cancelling schema baseline prompt adds 0 snapshots; blank OK adds 1; named OK adds 1', () => {

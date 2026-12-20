@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.22.0
-// @description  飞书多维表格增强脚本（v0.22.0，共 19 项功能）：新增精简/标准/专业三套使用模式预设（新安装默认标准模式，老用户升级保留原配置，切换前预览差异且不丢失个人数据），并全面清理已下线历史功能的遗留死代码与冗余监听。
+// @version      0.22.1
+// @description  飞书多维表格增强脚本（v0.22.1，共 19 项功能）：修复长文本悬停预览误把工具栏标签拼成长提示的问题；保留精简/标准/专业三套使用模式预设（新安装默认标准模式，老用户升级保留原配置）与历史遗留死代码清理。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -4461,14 +4461,21 @@
         if (!target || target.nodeType !== 1) return null;
         if (isFbeUiElement(target)) return null;
         if (!target.closest?.('#bitable-container, .bitable-drawer-card, [class*="drawer"], [class*="Drawer"]')) return null;
+        if (target.closest?.('button, [role="button"], [role="toolbar"], [role="menu"], [role="menubar"], [role="tablist"], [class*="toolbar" i], [class*="tool-bar" i]')) return null;
         if (target.closest?.('input, textarea, select, canvas, [contenteditable="true"]')) return null;
         let cur = target;
         for (let depth = 0; cur && depth < 5; depth += 1, cur = cur.parentElement) {
             if (isFbeUiElement(cur)) return null;
-            if (cur.matches?.('button, [role="button"]')) return null;
+            if (cur.matches?.('button, [role="button"], [role="toolbar"], [role="menu"], [role="menubar"], [role="tablist"], [role="combobox"], input, textarea, select')) return null;
+            if (cur.querySelector?.('button, [role="button"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"], [role="combobox"], input, textarea, select, [contenteditable="true"]')) return null;
             const text = cleanText(cur.textContent || '');
             if (text.length < 6) continue;
+            const childTexts = Array.from(cur.children || [])
+                .map(child => cleanText(child.textContent || ''))
+                .filter(Boolean);
             if (Array.from(cur.children || []).some(child => cleanText(child.textContent) === text)) continue;
+            // 工具栏/操作条会把多个短标签拼成一大段文字，不能当作一条被截断的长文本。
+            if (childTexts.length >= 2 && childTexts.every(item => item.length <= 12)) return null;
             let truncated = false;
             try {
                 if (cur.scrollWidth > cur.clientWidth + 2 && cur.clientWidth > 0) truncated = true;
@@ -4506,6 +4513,10 @@
         }
         if (isFbeUiElement(target)) {
             hideTextHoverPreview();
+            return;
+        }
+        if (target.closest?.('button, [role="button"], [role="toolbar"], [role="menu"], [role="menubar"], [role="tablist"], [class*="toolbar" i], [class*="tool-bar" i]')) {
+            if (hoverPreviewCurrentKey) hideTextHoverPreview();
             return;
         }
         const canvas = target.matches?.('canvas') ? target : target.closest?.('.faster-view canvas, #bitable-container canvas');
