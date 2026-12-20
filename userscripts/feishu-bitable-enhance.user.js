@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.22.2
-// @description  飞书多维表格增强脚本（v0.22.2，共 19 项功能）：修复大型多维表格中因侧边栏节点过多导致内部数据定位失败的问题，恢复表格颜色标记、长文本预览、我的筛选、我的视图设置、记录详情、表头复制等功能；保留精简/标准/专业三档预设与工具栏悬停提示修复。
+// @version      0.22.3
+// @description  飞书多维表格增强脚本（v0.22.3，共 19 项功能）：修复表格填色覆盖层层级过高、盖住筛选弹窗等飞书浮层的问题；保留大型表格内部数据定位修复、三档使用模式预设与工具栏悬停提示修复。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -8696,7 +8696,9 @@
             overlay = document.createElement('div');
             overlay.id = GRID_COLOR_OVERLAY_ID;
             overlay.dataset.fbeUi = '1';
-            overlay.style.cssText = 'position:fixed;z-index:2147481999;pointer-events:none;overflow:hidden;';
+            // Keep the fill layer above the grid canvas but below Feishu popovers/menus (z-index >= 10).
+            // Appended last to <body>, z-index 0 still paints above the positioned grid canvas.
+            overlay.style.cssText = 'position:fixed;z-index:0;pointer-events:none;overflow:hidden;';
             document.body.append(overlay);
         }
         overlay.style.left = `${Math.round(cr.left)}px`;
@@ -9394,7 +9396,7 @@
             rail = document.createElement('div');
             rail.id = GRID_MARK_RAIL_ID;
             rail.dataset.fbeUi = '1';
-            rail.style.cssText = 'position:fixed;z-index:2147482000;pointer-events:none;overflow:hidden;';
+            rail.style.cssText = 'position:fixed;z-index:1;pointer-events:none;overflow:hidden;';
             document.body.append(rail);
         }
         rail.style.left = `${Math.round(cr.left + 2)}px`;

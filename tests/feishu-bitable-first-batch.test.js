@@ -85,6 +85,16 @@ test('colors follow in-place row/field swaps and disappear after equal-count fil
     assert.equal(f.overlay(), undefined);
 });
 
+test('color fill layer and mark rail stay below Feishu popovers in stacking order', () => {
+    const f = fixture();
+    f.renderGridColorOverlay();
+    const overlayStyle = f.overlay().style.cssText || '';
+    const overlayZ = Number((overlayStyle.match(/z-index:\s*(-?\d+)/) || [])[1]);
+    assert.equal(overlayZ, 0);
+    assert.ok(overlayZ < 10, 'overlay must stay below Feishu popovers (z-index >= 10)');
+    assert.match(source, /rail\.style\.cssText = 'position:fixed;z-index:1;/);
+});
+
 test('large virtual grid reads the viewport rather than all record IDs', () => {
     const f = fixture();
     f.rows.length = 50000;
