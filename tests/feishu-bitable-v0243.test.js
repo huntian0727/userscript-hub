@@ -26,7 +26,7 @@ test('v0.24.3 filter snapshots belong only to their own table; legacy unbound sn
 
 test('v0.24.3 filter panel renders only current table snapshots and no other-table wording', () => {
     assert.match(source, /function doesFilterSnapshotBelongToTable\(snapshot, currentTableKey = '', currentTableId = ''\)/);
-    assert.match(source, /title\.textContent = `我的筛选（仅筛选条件 · 本表 \$\{visibleSnapshots\.length\}）`;/);
+    assert.match(source, /title\.textContent = '我的筛选';/);
     assert.doesNotMatch(source, /其他表 \$\{hiddenOtherCount\}/);
     assert.doesNotMatch(source, /hiddenOtherCount/);
     assert.match(source, /const visibleSnapshots = filterSnapshots\.filter\(item => \{[\s\S]*?return doesFilterSnapshotBelongToTable\(item, currentTableKey, currentTableId\);/);

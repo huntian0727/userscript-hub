@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.5
-// @description  飞书多维表格增强脚本（v0.30.5，共 20 项功能）：菜单页签面板限高（内部滚动），点击「工具」页签时窗口不再向下拉伸，与其他页签保持稳定；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.6
+// @description  飞书多维表格增强脚本（v0.30.6，共 20 项功能）：「我的筛选」面板 Apple UI 样式优化（毛玻璃卡片 + iOS 系统蓝胶囊按钮），标题与配置备份中的「我的筛选」标签均去掉括号说明；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.5';
+        : '0.30.6';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -2457,8 +2457,8 @@
         { key: SETTINGS_KEY, label: '功能开关设置', scope: 'preferences' },
         { key: POSITION_KEY, label: '入口位置记忆', scope: 'preferences' },
         { key: PLUGIN_FAVORITES_KEY, label: '插件收藏', scope: 'preferences' },
-        { key: FILTER_SNAPSHOTS_KEY, label: '我的筛选（个人筛选快照）', scope: 'business' },
-        { key: FILTER_CACHE_KEY, label: '我的筛选（当前生效缓存）', scope: 'business' },
+        { key: FILTER_SNAPSHOTS_KEY, label: '我的筛选', scope: 'business' },
+        { key: FILTER_CACHE_KEY, label: '我的筛选', scope: 'business' },
         { key: FILTER_HIDE_HIDDEN_FIELDS_KEY, label: '筛选只看显示偏好', scope: 'preferences' },
         { key: PEOPLE_USAGE_KEY, label: '常用人员记录', scope: 'business' },
         { key: SHORTCUT_PLATFORM_KEY, label: '快捷键平台偏好', scope: 'preferences' },
@@ -5911,7 +5911,7 @@
             header.className = 'fbe-filter-snapshot-header';
             const title = document.createElement('span');
             title.className = 'fbe-filter-snapshot-title';
-            title.textContent = `我的筛选（仅筛选条件 · 本表 ${visibleSnapshots.length}）`;
+            title.textContent = '我的筛选';
             const saveBtn = document.createElement('button');
             saveBtn.type = 'button';
             saveBtn.className = 'fbe-filter-snapshot-save';
@@ -8330,61 +8330,81 @@
                 color: #d83931;
             }
 
-            /* Personal filter snapshots block inside Feishu filter panel */
+            /* Personal filter snapshots block inside Feishu filter panel (Apple UI) */
             .fbe-filter-snapshot-panel {
                 box-sizing: border-box;
-                margin-top: 10px;
-                padding: 8px 12px 6px;
-                border-top: 1px solid #eff0f1;
-                background: #fafbfc;
-                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-                color: #1f2329;
+                margin: 12px 4px 4px;
+                padding: 14px 14px 12px;
+                border-radius: 16px;
+                background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(247, 248, 252, 0.98));
+                -webkit-backdrop-filter: blur(24px) saturate(180%);
+                backdrop-filter: blur(24px) saturate(180%);
+                border: 1px solid rgba(60, 60, 67, 0.10);
+                box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px rgba(16, 24, 40, 0.06);
+                font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                color: #1c1c1e;
             }
             .fbe-filter-snapshot-header {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 8px;
-                margin-bottom: 6px;
+                gap: 10px;
+                margin-bottom: 10px;
             }
             .fbe-filter-snapshot-title {
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 600;
-                color: #1f2329;
+                letter-spacing: -0.01em;
+                color: #1c1c1e;
             }
             .fbe-filter-snapshot-save {
-                padding: 2px 8px;
-                border: 1px solid #3370ff;
-                border-radius: 5px;
-                background: #ffffff;
-                color: #3370ff;
-                font: 500 11px/1.6 inherit;
+                padding: 5px 13px;
+                border: 0;
+                border-radius: 980px;
+                background: #007aff;
+                color: #ffffff;
+                font: 600 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                letter-spacing: 0.01em;
                 cursor: pointer;
                 white-space: nowrap;
+                box-shadow: 0 1px 2px rgba(0, 122, 255, 0.24), 0 3px 8px rgba(0, 122, 255, 0.16);
+                transition: background-color 0.16s ease, transform 0.08s ease, box-shadow 0.16s ease;
             }
             .fbe-filter-snapshot-save:hover {
-                background: #3370ff;
-                color: #ffffff;
+                background: #0071eb;
+            }
+            .fbe-filter-snapshot-save:active {
+                transform: scale(0.97);
+                box-shadow: 0 1px 2px rgba(0, 122, 255, 0.20);
             }
             .fbe-filter-snapshot-list {
                 display: grid;
-                gap: 4px;
-                max-height: 150px;
+                gap: 6px;
+                max-height: 172px;
                 overflow-y: auto;
+                padding: 2px;
+                margin: 0 -2px;
             }
             .fbe-filter-snapshot-empty {
-                padding: 4px 2px;
-                color: #8f959e;
-                font-size: 11px;
+                padding: 14px 8px;
+                color: #8e8e93;
+                font-size: 12px;
+                text-align: center;
             }
             .fbe-filter-snapshot-row {
                 display: flex;
                 align-items: center;
-                gap: 4px;
-                padding: 4px 6px;
-                border: 1px solid #e5e6eb;
-                border-radius: 6px;
-                background: #ffffff;
+                gap: 8px;
+                padding: 9px 12px;
+                border: 1px solid rgba(60, 60, 67, 0.08);
+                border-radius: 12px;
+                background: rgba(255, 255, 255, 0.86);
+                box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+                transition: background-color 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+            }
+            .fbe-filter-snapshot-row:hover {
+                border-color: rgba(60, 60, 67, 0.14);
+                box-shadow: 0 2px 8px rgba(16, 24, 40, 0.06);
             }
             .fbe-filter-snapshot-name {
                 flex: 1;
@@ -8392,35 +8412,42 @@
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
-                color: #1f2329;
-                font-size: 12px;
+                color: #1c1c1e;
+                font-size: 13px;
+                font-weight: 500;
+                letter-spacing: -0.01em;
             }
             .fbe-filter-snapshot-btn {
                 flex-shrink: 0;
-                padding: 1px 6px;
-                border: 1px solid #dee0e3;
-                border-radius: 4px;
-                background: #ffffff;
-                color: #3370ff;
-                font: 500 11px/1.5 inherit;
+                padding: 4px 11px;
+                border: 0;
+                border-radius: 980px;
+                background: rgba(0, 122, 255, 0.10);
+                color: #007aff;
+                font: 600 12px/1.4 inherit;
+                letter-spacing: 0.01em;
                 cursor: pointer;
+                transition: background-color 0.15s ease, color 0.15s ease;
             }
             .fbe-filter-snapshot-btn:hover {
-                border-color: #3370ff;
-                background: #f5f8ff;
+                background: rgba(0, 122, 255, 0.16);
+                color: #0066d6;
+            }
+            .fbe-filter-snapshot-btn:active {
+                opacity: 0.7;
             }
             .fbe-filter-snapshot-btn.is-remove {
-                color: #646a73;
+                background: rgba(255, 59, 48, 0.10);
+                color: #ff3b30;
             }
             .fbe-filter-snapshot-btn.is-remove:hover {
-                border-color: #f54a45;
-                color: #d83931;
-                background: #fff5f5;
+                background: rgba(255, 59, 48, 0.16);
+                color: #e0352b;
             }
             .fbe-filter-snapshot-status {
-                margin-top: 5px;
-                color: #245bdb;
-                font-size: 11px;
+                margin-top: 8px;
+                color: #007aff;
+                font-size: 11.5px;
                 line-height: 1.4;
                 overflow-wrap: anywhere;
             }

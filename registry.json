@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.30.5，共 20 项功能）：菜单页签面板限高（内部滚动），点击「工具」页签时窗口不再向下拉伸，与其他页签保持稳定；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
+      "description": "飞书多维表格增强脚本（v0.30.6，共 20 项功能）：「我的筛选」面板 Apple UI 样式优化（毛玻璃卡片 + iOS 系统蓝胶囊按钮），标题与配置备份中的「我的筛选」标签均去掉括号说明；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.30.5",
+      "channel": "正式发布 · v0.30.6",
       "enabled": true,
       "endpointBaseUrl": "http://10.11.0.40:8123"
     }
