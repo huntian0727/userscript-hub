@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.13
-// @description  飞书多维表格增强脚本（v0.30.13，共 20 项功能）：修复分组视图下行列填色溢出单元格的问题（整列色带只覆盖真实记录行，数据区按真实末行/末列收紧）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.14
+// @description  飞书多维表格增强脚本（v0.30.14，共 20 项功能）：修复分组视图下填色整体消失的问题（分组时改用容错读取，不再因个别行读取异常而移除整层）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.13';
+        : '0.30.14';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -10466,28 +10466,12 @@
     }
 
     function findFirstRecordRow(grid, src, visibleRecords, grouped, upperBound, read = safeReadGridRowRect) {
-        const limit = Math.min(Math.max(0, upperBound), 20);
+        const limit = Math.min(Math.max(0, upperBound), 60);
         for (let row = 0; row < limit; row += 1) {
             if (!read(grid, row)) continue;
             if (resolveRenderedRowRecordId(src, visibleRecords, row, grouped)) return row;
         }
         return -1;
-    }
-
-    // 分组视图下需要真实的最后一行来收紧数据区边界（避免填色溢出到空白区）。
-    function findLastValidRow(grid, upperBound, read = safeReadGridRowRect) {
-        let lo = 0;
-        let hi = Math.max(0, upperBound - 1);
-        let best = -1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (read(grid, mid)) { best = mid; lo = mid + 1; }
-            else hi = mid - 1;
-        }
-        for (let row = Math.max(0, best + 1); row < Math.min(upperBound, best + 60); row += 1) {
-            if (read(grid, row)) best = row;
-        }
-        return best;
     }
 
     function getActiveGridGeometry(canvas, snap) {
@@ -10530,9 +10514,8 @@
                 try { lastColRect = grid.getCellRect({ row: 0, col: visibleFields.length - 1 }); } catch { lastColRect = null; }
             }
         } else {
-            // 分组视图：按真实渲染行/记录行收紧数据区，避免填色溢出到分组标题行或空白区。
-            const lastRowIndex = findLastValidRow(grid, rowUpperBound);
-            if (lastRowIndex >= 0) lastRowRect = safeReadGridRowRect(grid, lastRowIndex);
+            // 分组视图：末行边界不可靠（分组标题行会打断行号），数据区底边退化为可视区底边；
+            // 整列色带改为按记录行分段，整行色带靠末列右边收紧，避免溢出到空白区。
             const colSampleRow = findFirstRecordRow(grid, src, visibleRecords, grouped, rowUpperBound);
             if (visibleFields.length > 0 && colSampleRow >= 0) {
                 try { lastColRect = grid.getCellRect({ row: colSampleRow, col: visibleFields.length - 1 }); } catch { lastColRect = null; }
@@ -10656,11 +10639,16 @@
         const rowRectById = new Map();
         const colSpanById = new Map();
         const layout = [tk, cr.left, cr.top, cr.width, cr.height, headerHeight, dataBottom, dataRight, rowHeaderWidth, grouped];
+        const rowRead = grouped ? safeReadGridRowRect : readGridRowRect;
+        const readCellRect = (row, col) => {
+            if (!grouped) return grid.getCellRect({ row, col });
+            try { return grid.getCellRect({ row, col }); } catch { return null; }
+        };
         try {
             let colSampleRow = -1;
             if (counts.rows || counts.cells || (grouped && counts.cols)) {
                 // 分组视图下渲染行含分组标题行，按渲染行逐行解析记录 ID。
-                for (const { row, rect } of collectVisibleRows(grid, headerHeight, dataBottom, rowUpperBound)) {
+                for (const { row, rect } of collectVisibleRows(grid, headerHeight, dataBottom, rowUpperBound, rowRead)) {
                     const id = resolveRenderedRowRecordId(src, visibleRecords, row, grouped);
                     if (!id) continue;
                     if (colSampleRow < 0) colSampleRow = row;
@@ -10669,7 +10657,7 @@
                 }
             }
             if ((counts.cols || counts.cells) && colSampleRow < 0) {
-                colSampleRow = findFirstRecordRow(grid, src, visibleRecords, grouped, rowUpperBound, readGridRowRect);
+                colSampleRow = findFirstRecordRow(grid, src, visibleRecords, grouped, rowUpperBound, rowRead);
             }
             if ((counts.cols || counts.cells) && colSampleRow >= 0) {
                 const marked = new Set(Object.keys(bucket.cols || {}));
@@ -10677,7 +10665,7 @@
                 for (let col = 0; col < visibleFields.length; col++) {
                     const id = visibleFields[col];
                     if (!marked.has(id)) continue;
-                    const rect = grid.getCellRect({ row: colSampleRow, col });
+                    const rect = readCellRect(colSampleRow, col);
                     const span = computeClippedHorizontalSpan(rect?.x, rect?.width, col, frozenCount, rowHeaderWidth, frozenRight, dataRight);
                     if (!span) continue;
                     colSpanById.set(id, span);

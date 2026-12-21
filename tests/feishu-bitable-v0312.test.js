@@ -69,5 +69,5 @@ test('v0.30.12 no longer bails out when the grid source is grouped', () => {
     assert.doesNotMatch(source, /if \(src\.isGrouped \|\| src\.isHierarchyValid\?\.\(\)\) return null;/);
     assert.match(source, /const grouped = isGroupedGridSource\(src\);/);
     assert.match(source, /resolveRenderedRowRecordId\(src, visibleRecords, row, grouped\)/);
-    assert.match(source, /collectVisibleRows\(grid, headerHeight, dataBottom, rowUpperBound\)/);
+    assert.match(source, /collectVisibleRows\(grid, headerHeight, dataBottom, rowUpperBound, rowRead\)/);
 });
