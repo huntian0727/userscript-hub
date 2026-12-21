@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.8
-// @description  飞书多维表格增强脚本（v0.30.8，共 20 项功能）：我的筛选逐条换行显示完整条件，移除底部重复提示；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.9
+// @description  飞书多维表格增强脚本（v0.30.9，共 20 项功能）：我的筛选条件改为字段/运算符/取值分层排版，字号与行距优化；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.8';
+        : '0.30.9';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -1272,6 +1272,32 @@
             }
             const piece = [fieldName, opLabel, valueText].filter(Boolean).join(' ');
             if (piece) parts.push(piece);
+        }
+        return parts;
+    }
+
+    // Structured condition parts for rendering: field / operator / value are styled separately.
+    function filterConditionParts(conditions, fieldNameById = {}) {
+        const parts = [];
+        for (const cond of Array.isArray(conditions) ? conditions : []) {
+            if (!cond || typeof cond !== 'object') continue;
+            const field = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '');
+            const operator = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
+            let value = '';
+            const rawValue = cond.value;
+            if (Array.isArray(rawValue)) {
+                value = rawValue.map(v => {
+                    if (v == null) return '';
+                    if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.value ?? JSON.stringify(v));
+                    return cleanText(v);
+                }).filter(Boolean).join('、');
+            } else if (rawValue && typeof rawValue === 'object') {
+                value = cleanText(rawValue.text ?? rawValue.name ?? rawValue.value ?? '');
+            } else if (rawValue != null) {
+                value = cleanText(rawValue);
+            }
+            if (!field && !operator && !value) continue;
+            parts.push({ field, operator, value });
         }
         return parts;
     }
@@ -3194,6 +3220,7 @@
             getTopRecentPeople,
             sanitizeFilterInfoSnapshot,
             filterConditionLines,
+            filterConditionParts,
             summarizeFilterSnapshot,
             normalizeFilterSnapshots,
             canonicalFilterCondition,
@@ -5899,7 +5926,7 @@
                 const field = snap?.fields?.[fieldId];
                 names[fieldId] = field?.name || field?._name || fieldId;
             }
-            return [item.id, filterConditionLines(conditions, names).join('\n') || item.name];
+            return [item.id, filterConditionParts(conditions, names)];
         }));
         const currentViewCacheKey = getFilterCacheViewKey(snap);
         const hasPendingCacheRetry = Boolean(currentViewCacheKey && filterCache[currentViewCacheKey] && filterCacheRestoreLastError);
@@ -5943,10 +5970,40 @@
                     const row = document.createElement('div');
                     row.className = 'fbe-filter-snapshot-row';
                     row.dataset.snapshotId = snapshot.id;
-                    const nameEl = document.createElement('span');
+                    const nameEl = document.createElement('div');
                     nameEl.className = 'fbe-filter-snapshot-name';
-                    nameEl.textContent = labels.get(snapshot.id);
-                    nameEl.title = nameEl.textContent;
+                    const condParts = labels.get(snapshot.id) || [];
+                    if (condParts.length === 0) {
+                        const fallbackEl = document.createElement('div');
+                        fallbackEl.className = 'fbe-filter-cond';
+                        fallbackEl.textContent = snapshot.name;
+                        nameEl.append(fallbackEl);
+                    } else {
+                        for (const part of condParts) {
+                            const condEl = document.createElement('div');
+                            condEl.className = 'fbe-filter-cond';
+                            if (part.field) {
+                                const fieldEl = document.createElement('span');
+                                fieldEl.className = 'fbe-filter-cond-field';
+                                fieldEl.textContent = part.field;
+                                condEl.append(fieldEl);
+                            }
+                            if (part.operator) {
+                                const opEl = document.createElement('span');
+                                opEl.className = 'fbe-filter-cond-op';
+                                opEl.textContent = part.operator;
+                                condEl.append(opEl);
+                            }
+                            if (part.value) {
+                                const valEl = document.createElement('span');
+                                valEl.className = 'fbe-filter-cond-val';
+                                valEl.textContent = part.value;
+                                condEl.append(valEl);
+                            }
+                            nameEl.append(condEl);
+                        }
+                    }
+                    nameEl.title = condParts.map(p => [p.field, p.operator, p.value].filter(Boolean).join(' ')).join('\n') || snapshot.name;
                     const applyBtn = document.createElement('button');
                     applyBtn.type = 'button';
                     applyBtn.className = 'fbe-filter-snapshot-btn';
@@ -8413,13 +8470,41 @@
             .fbe-filter-snapshot-name {
                 flex: 1;
                 min-width: 0;
-                white-space: pre-line;
-                overflow-wrap: anywhere;
-                line-height: 1.5;
+                display: flex;
+                flex-direction: column;
                 color: #1c1c1e;
-                font-size: 13px;
-                font-weight: 500;
+            }
+            .fbe-filter-cond {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: baseline;
+                gap: 1px 6px;
+                padding: 5px 0;
+                border-bottom: 1px dashed rgba(60, 60, 67, 0.10);
+                font-size: 12.5px;
+                line-height: 1.5;
+            }
+            .fbe-filter-cond:first-child {
+                padding-top: 0;
+            }
+            .fbe-filter-cond:last-child {
+                padding-bottom: 0;
+                border-bottom: 0;
+            }
+            .fbe-filter-cond-field {
+                font-weight: 600;
                 letter-spacing: -0.01em;
+                color: #1c1c1e;
+            }
+            .fbe-filter-cond-op {
+                font-size: 11.5px;
+                color: #8e8e93;
+            }
+            .fbe-filter-cond-val {
+                min-width: 0;
+                font-weight: 500;
+                overflow-wrap: anywhere;
+                color: #1c1c1e;
             }
             .fbe-filter-snapshot-btn {
                 flex-shrink: 0;

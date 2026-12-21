@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.30.8，共 20 项功能）：我的筛选逐条换行显示完整条件，移除底部重复提示；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
+      "description": "飞书多维表格增强脚本（v0.30.9，共 20 项功能）：我的筛选条件改为字段/运算符/取值分层排版，字号与行距优化；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.30.8",
+      "channel": "正式发布 · v0.30.9",
       "enabled": true,
       "endpointBaseUrl": "http://10.11.0.40:8123"
     }
