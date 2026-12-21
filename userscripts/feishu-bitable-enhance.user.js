@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.31.1
-// @description  飞书多维表格增强脚本（v0.31.1，共 20 项功能）：新增多维表格「高级权限」弹窗内「自定义角色」自由拖拽排序与目录分类；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.31.2
+// @description  飞书多维表格增强脚本（v0.31.2，共 20 项功能）：按飞书真实结构接管「高级权限 · 自定义角色」列表，支持自由拖拽排序与目录分类（与界面语言无关）；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.31.1';
+        : '0.31.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -15240,12 +15240,17 @@
         const roleOrgStyleId = 'fbe-role-org-style';
         const roleOrgHostId = 'fbe-role-org-host';
         const roleHiddenAttribute = 'data-fbe-role-hidden';
-        const roleIgnoredTexts = new Set(['自定义角色', '添加角色', '帮助中心', '新建角色', '全部角色']);
+        // 飞书「高级权限」左侧角色列表的真实结构（与界面语言无关）。
+        const boxSelector = '.bitable-perm-v2-role-menus-box';
+        const rowSelector = '.bitable-perm-v2-role-menu';
+        const titleSelector = '.bitable-perm-v2-role-menus-box__title.custom-role-title';
+        const nameSelector = '.bitable-perm-v2-role-menu-text-name';
+        const moreSelector = '.bitable-perm-v2-role-menu-more button';
 
         const styles = `
             [${roleHiddenAttribute}] { display: none !important; }
-            #${roleOrgHostId} { margin: 6px 0 8px; font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #1f2329; }
-            #${roleOrgHostId} .fbe-role-toolbar { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+            #${roleOrgHostId} { margin: 4px 0 6px; font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #1f2329; }
+            #${roleOrgHostId} .fbe-role-toolbar { display: flex; align-items: center; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
             #${roleOrgHostId} .fbe-role-btn { padding: 3px 9px; border: 1px solid #dee0e3; border-radius: 6px; background: #ffffff; color: #3370ff; font: 500 12px/1.4 inherit; cursor: pointer; }
             #${roleOrgHostId} .fbe-role-btn:hover { background: #f5f8ff; border-color: #3370ff; }
             #${roleOrgHostId} .fbe-role-btn.is-danger { color: #d83931; }
@@ -15267,16 +15272,18 @@
             #${roleOrgHostId} .fbe-role-section-title { margin: 8px 2px 4px; color: #8f959e; font-size: 11px; }
             #${roleOrgHostId} .fbe-role-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: grab; user-select: none; }
             #${roleOrgHostId} .fbe-role-item:hover { background: #f5f6f7; }
+            #${roleOrgHostId} .fbe-role-item.is-selected { background: #eaf0ff; }
             #${roleOrgHostId} .fbe-role-item.is-dragging { opacity: 0.45; }
             #${roleOrgHostId} .fbe-role-item.is-drop-before { box-shadow: inset 0 2px 0 #3370ff; }
             #${roleOrgHostId} .fbe-role-item.is-drop-after { box-shadow: inset 0 -2px 0 #3370ff; }
             #${roleOrgHostId} .fbe-role-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            #${roleOrgHostId} .fbe-role-item-more { padding: 0 4px; border: 0; background: transparent; color: #8f959e; font-size: 14px; line-height: 1; cursor: pointer; border-radius: 4px; }
+            #${roleOrgHostId} .fbe-role-item-more:hover { background: #e5e6eb; color: #1f2329; }
             #${roleOrgHostId} .fbe-role-empty { padding: 6px 8px; color: #8f959e; font-size: 11px; }
             #${roleOrgHostId} .fbe-role-note { margin: 4px 2px 0; color: #8f959e; font-size: 11px; }
         `;
 
         const roleText = element => (element?.textContent || '').replace(/\s+/g, ' ').trim();
-        const roleVisible = element => Boolean(element?.getClientRects?.().length);
 
         const ensureStyles = () => {
             if (document.getElementById(roleOrgStyleId)) return;
@@ -15290,62 +15297,32 @@
             try { return normalizeRoleOrg(GM_getValue(roleOrgKey, null)); } catch { return normalizeRoleOrg(null); }
         };
 
-        const commonAncestor = nodes => {
-            let ancestor = nodes[0];
-            for (const node of nodes.slice(1)) {
-                while (ancestor && !ancestor.contains(node)) ancestor = ancestor.parentElement;
-                if (!ancestor) return null;
+        const roleIdOf = row => {
+            for (const cls of row.classList || []) {
+                if (/^rol[A-Za-z0-9_-]+$/.test(cls)) return cls;
             }
-            return ancestor;
+            return '';
         };
 
-        const findLabel = () => {
-            for (const node of document.querySelectorAll('div, span, h1, h2, h3, h4, h5, p, strong, b, label')) {
-                if (roleText(node) !== '自定义角色' || !roleVisible(node)) continue;
-                if ([...node.children].some(child => roleText(child))) continue;
-                return node;
-            }
-            return null;
-        };
-
-        const collectRows = (scope, label) => {
-            const leaves = [...scope.querySelectorAll('*')].filter(node => {
-                if (!roleVisible(node)) return false;
-                const text = roleText(node);
-                if (!text || text.length > 60) return false;
-                return ![...node.children].some(child => roleText(child));
-            });
-            const byRow = new Map();
-            for (const leaf of leaves) {
-                const text = roleText(leaf);
-                if (!text || roleIgnoredTexts.has(text) || /^[+＋]/.test(text)) continue;
-                let row = leaf.parentElement;
-                while (row?.parentElement && row.parentElement !== scope
-                    && row.parentElement.children.length === 1
-                    && !roleText(row.parentElement)) {
-                    row = row.parentElement;
-                }
-                if (!row || byRow.has(row)) continue;
-                // 只接管「自定义角色」标题之后的条目，避免把上方的系统角色算进来。
-                if (!(label.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-                byRow.set(row, text);
-            }
-            return [...byRow.entries()].map(([row, name]) => ({ row, name }));
-        };
-
+        // 只接管「自定义角色」标题之后的角色行，上方的系统角色保持原样。
         const findSection = () => {
-            const label = findLabel();
-            if (!label) return null;
-            let scope = label.parentElement;
-            for (let depth = 0; depth < 6 && scope; depth += 1) {
-                const rows = collectRows(scope, label);
-                if (rows.length >= 1) {
-                    const parent = commonAncestor(rows.map(item => item.row));
-                    if (parent) return { parent, rows };
-                }
-                scope = scope.parentElement;
+            const title = document.querySelector(titleSelector);
+            if (!title) return null;
+            const box = title.closest(boxSelector) || title.parentElement;
+            if (!box) return null;
+            const rows = [];
+            let afterTitle = false;
+            for (const node of box.children) {
+                if (node === title) { afterTitle = true; continue; }
+                if (!afterTitle) continue;
+                if (!node.matches?.(rowSelector)) continue;
+                const id = roleIdOf(node);
+                const name = roleText(node.querySelector(nameSelector) || node);
+                if (!id || !name) continue;
+                rows.push({ row: node, id, name });
             }
-            return null;
+            if (rows.length === 0) return null;
+            return { box, title, rows };
         };
 
         let drag = null;
@@ -15359,27 +15336,29 @@
         const render = () => {
             const section = findSection();
             if (!section) return false;
-            const { parent, rows } = section;
-            const names = [];
-            const rowByName = new Map();
-            for (const { row, name } of rows) {
-                if (rowByName.has(name)) continue;
-                rowByName.set(name, row);
-                names.push(name);
+            const { box, rows } = section;
+            const keys = [];
+            const rowById = new Map();
+            const nameById = new Map();
+            for (const { row, id, name } of rows) {
+                if (rowById.has(id)) continue;
+                rowById.set(id, row);
+                nameById.set(id, name);
+                keys.push(id);
             }
-            const org = syncRoleOrg(readOrg(), names);
+            const org = syncRoleOrg(readOrg(), keys);
 
             let host = document.getElementById(roleOrgHostId);
-            if (!host || host.parentElement !== parent) {
+            if (!host || host.parentElement !== box) {
                 host?.remove();
                 host = document.createElement('div');
                 host.id = roleOrgHostId;
                 host.setAttribute('data-fbe-ui', '1');
-                parent.insertBefore(host, rows[0].row);
+                box.insertBefore(host, rows[0].row);
             }
 
             const persist = next => {
-                GM_setValue(roleOrgKey, syncRoleOrg(next, names));
+                GM_setValue(roleOrgKey, syncRoleOrg(next, keys));
                 render();
             };
 
@@ -15404,7 +15383,7 @@
             }
 
             for (const { row } of rows) row.setAttribute(roleHiddenAttribute, '');
-            const layout = roleLayout(names, org);
+            const layout = roleLayout(keys, org);
             host.innerHTML = '';
 
             const toolbar = document.createElement('div');
@@ -15423,7 +15402,7 @@
                 const commit = () => {
                     if (done) return;
                     done = true;
-                    const next = syncRoleOrg(readOrg(), names);
+                    const next = syncRoleOrg(readOrg(), keys);
                     if (createRoleFolder(next, input.value)) persist(next);
                     else render();
                 };
@@ -15446,26 +15425,40 @@
             toolbar.append(addBtn, resetBtn);
             host.append(toolbar);
 
-            const makeRoleItem = (name, containerKey) => {
+            const makeRoleItem = (key, containerKey) => {
+                const native = rowById.get(key);
                 const item = document.createElement('div');
                 item.className = 'fbe-role-item';
                 item.draggable = true;
-                item.dataset.role = name;
-                item.title = `${name}（拖拽可排序或放入目录）`;
+                item.dataset.roleId = key;
+                if (native?.classList?.contains('isSelected')) item.classList.add('is-selected');
+                item.title = `${nameById.get(key) || key}（拖拽可排序或放入目录）`;
                 const label = document.createElement('span');
                 label.className = 'fbe-role-item-name';
-                label.textContent = name;
+                label.textContent = nameById.get(key) || key;
                 item.append(label);
 
+                const moreBtn = native?.querySelector?.(moreSelector);
+                if (moreBtn) {
+                    const more = document.createElement('button');
+                    more.type = 'button';
+                    more.className = 'fbe-role-item-more';
+                    more.textContent = '⋯';
+                    more.title = '更多操作';
+                    more.addEventListener('click', event => {
+                        event.stopPropagation();
+                        moreBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                    });
+                    item.append(more);
+                }
+
                 item.addEventListener('click', () => {
-                    const native = rowByName.get(name);
                     if (!native) return;
-                    const target = native.querySelector('a[href], button, [role="link"], [role="button"]') || native;
-                    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                    native.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                 });
                 item.addEventListener('dragstart', event => {
-                    drag = { kind: 'role', name };
-                    event.dataTransfer?.setData('text/plain', name);
+                    drag = { kind: 'role', key };
+                    event.dataTransfer?.setData('text/plain', key);
                     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
                     item.classList.add('is-dragging');
                 });
@@ -15479,23 +15472,23 @@
                     event.preventDefault();
                     event.stopPropagation();
                     clearDropMarks(host);
-                    const box = item.getBoundingClientRect();
-                    item.classList.add(event.clientY < box.top + box.height / 2 ? 'is-drop-before' : 'is-drop-after');
+                    const rect = item.getBoundingClientRect();
+                    item.classList.add(event.clientY < rect.top + rect.height / 2 ? 'is-drop-before' : 'is-drop-after');
                 });
                 item.addEventListener('drop', event => {
                     if (!drag) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    const box = item.getBoundingClientRect();
-                    const before = event.clientY < box.top + box.height / 2;
-                    const next = syncRoleOrg(readOrg(), names);
+                    const rect = item.getBoundingClientRect();
+                    const before = event.clientY < rect.top + rect.height / 2;
+                    const next = syncRoleOrg(readOrg(), keys);
                     const list = containerKey === 'root'
                         ? next.order
                         : next.folders.find(folder => folder.id === containerKey)?.roles ?? [];
-                    const at = list.indexOf(name);
+                    const at = list.indexOf(key);
                     const index = at < 0 ? list.length : (before ? at : at + 1);
                     if (drag.kind === 'role') {
-                        insertRoleIntoOrg(next, drag.name, {
+                        insertRoleIntoOrg(next, drag.key, {
                             type: containerKey === 'root' ? 'root' : 'folder',
                             id: containerKey,
                             index,
@@ -15561,7 +15554,7 @@
                     const commit = () => {
                         if (done) return;
                         done = true;
-                        const next = syncRoleOrg(readOrg(), names);
+                        const next = syncRoleOrg(readOrg(), keys);
                         if (renameRoleFolder(next, folder.id, input.value)) persist(next);
                         else render();
                     };
@@ -15583,14 +15576,14 @@
                         deleteBtn.textContent = '确认删除？';
                         return;
                     }
-                    const next = syncRoleOrg(readOrg(), names);
+                    const next = syncRoleOrg(readOrg(), keys);
                     if (removeRoleFolder(next, folder.id)) persist(next);
                 });
 
                 actions.append(renameBtn, deleteBtn);
                 head.append(caret, nameEl, count, actions);
                 head.addEventListener('click', () => {
-                    const next = syncRoleOrg(readOrg(), names);
+                    const next = syncRoleOrg(readOrg(), keys);
                     if (toggleRoleFolder(next, folder.id)) persist(next);
                 });
                 head.addEventListener('dragstart', event => {
@@ -15613,8 +15606,8 @@
                     if (!drag || drag.kind !== 'role') return;
                     event.preventDefault();
                     event.stopPropagation();
-                    const next = syncRoleOrg(readOrg(), names);
-                    insertRoleIntoOrg(next, drag.name, { type: 'folder', id: folder.id });
+                    const next = syncRoleOrg(readOrg(), keys);
+                    insertRoleIntoOrg(next, drag.key, { type: 'folder', id: folder.id });
                     drag = null;
                     persist(next);
                 });
@@ -15628,12 +15621,12 @@
                     empty.textContent = '把角色拖到这里';
                     body.append(empty);
                 } else {
-                    for (const name of folder.roles) body.append(makeRoleItem(name, folder.id));
+                    for (const key of folder.roles) body.append(makeRoleItem(key, folder.id));
                 }
                 makeDropZone(body, current => {
                     if (current.kind !== 'role') return;
-                    const next = syncRoleOrg(readOrg(), names);
-                    insertRoleIntoOrg(next, current.name, { type: 'folder', id: folder.id });
+                    const next = syncRoleOrg(readOrg(), keys);
+                    insertRoleIntoOrg(next, current.key, { type: 'folder', id: folder.id });
                     persist(next);
                 });
 
@@ -15648,11 +15641,11 @@
 
             const rootEl = document.createElement('div');
             rootEl.className = 'fbe-role-root';
-            for (const name of layout.root) rootEl.append(makeRoleItem(name, 'root'));
+            for (const key of layout.root) rootEl.append(makeRoleItem(key, 'root'));
             makeDropZone(rootEl, current => {
                 if (current.kind !== 'role') return;
-                const next = syncRoleOrg(readOrg(), names);
-                insertRoleIntoOrg(next, current.name, { type: 'root' });
+                const next = syncRoleOrg(readOrg(), keys);
+                insertRoleIntoOrg(next, current.key, { type: 'root' });
                 persist(next);
             });
             host.append(rootEl);

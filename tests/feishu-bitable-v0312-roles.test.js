@@ -1,0 +1,97 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+
+const userscriptPath = require.resolve('../userscripts/feishu-bitable-enhance.user.js');
+const source = fs.readFileSync(userscriptPath, 'utf8');
+const helpers = require(userscriptPath);
+
+test('v0.31.2 role organization model normalizes and orders custom roles', () => {
+    assert.deepEqual(helpers.normalizeRoleOrg(null), { version: 1, enabled: true, order: [], folders: [] });
+
+    const normalized = helpers.normalizeRoleOrg({
+        enabled: false,
+        order: ['rolA', 'rolA', ''],
+        folders: [
+            { id: 'a', name: '业务组', roles: ['rolB', 'rolB'] },
+            { id: 'a', name: '重复 ID', roles: [] },
+            { name: '', roles: ['x'] },
+            null,
+        ],
+    });
+    assert.equal(normalized.enabled, false);
+    assert.deepEqual(normalized.order, ['rolA']);
+    assert.equal(normalized.folders.length, 2);
+    assert.deepEqual(normalized.folders[0].roles, ['rolB']);
+    assert.notEqual(normalized.folders[0].id, normalized.folders[1].id);
+});
+
+test('v0.31.2 role organization model moves roles into folders and back', () => {
+    const org = helpers.normalizeRoleOrg(null);
+
+    assert.equal(helpers.createRoleFolder(org, '  '), null);
+    const folder = helpers.createRoleFolder(org, '业务组');
+    assert.ok(folder);
+    assert.equal(helpers.createRoleFolder(org, '业务组'), null, '目录名不能重复');
+
+    assert.equal(helpers.insertRoleIntoOrg(org, 'rolA', { type: 'folder', id: folder.id }), true);
+    assert.equal(helpers.insertRoleIntoOrg(org, 'rolB', { type: 'folder', id: folder.id, index: 0 }), true);
+    assert.equal(helpers.insertRoleIntoOrg(org, 'rolC', { type: 'root' }), true);
+    assert.deepEqual(org.folders[0].roles, ['rolB', 'rolA']);
+    assert.deepEqual(org.order, ['rolC']);
+
+    // 拖回根目录时从目录里移除，不会重复出现。
+    helpers.insertRoleIntoOrg(org, 'rolA', { type: 'root', index: 0 });
+    assert.deepEqual(org.folders[0].roles, ['rolB']);
+    assert.deepEqual(org.order, ['rolA', 'rolC']);
+
+    // 未记录的新角色按当前顺序补到根目录，目录里的角色优先于根顺序。
+    const layout = helpers.roleLayout(['rolB', 'rolA', 'rolC', 'rolNew'], org);
+    assert.deepEqual(layout.folders[0].roles, ['rolB']);
+    assert.deepEqual(layout.root, ['rolA', 'rolC', 'rolNew']);
+
+    // 删除目录后，角色回到根目录。
+    const synced = helpers.syncRoleOrg(org, ['rolB', 'rolA', 'rolC']);
+    assert.equal(helpers.removeRoleFolder(synced, folder.id), true);
+    assert.deepEqual(synced.folders, []);
+    assert.deepEqual(synced.order, ['rolA', 'rolC', 'rolB']);
+});
+
+test('v0.31.2 role organization model reorders folders and toggles collapse', () => {
+    const org = helpers.normalizeRoleOrg(null);
+    const first = helpers.createRoleFolder(org, 'A');
+    const second = helpers.createRoleFolder(org, 'B');
+
+    assert.equal(helpers.moveRoleFolder(org, second.id, 0), true);
+    assert.deepEqual(org.folders.map(item => item.name), ['B', 'A']);
+
+    assert.equal(helpers.toggleRoleFolder(org, first.id), true);
+    assert.equal(org.folders.find(item => item.id === first.id).collapsed, true);
+
+    assert.equal(helpers.renameRoleFolder(org, first.id, 'B'), false, '目录名不能重复');
+    assert.equal(helpers.renameRoleFolder(org, first.id, 'A2'), true);
+});
+
+test('v0.31.2 takes over the real Feishu custom-role list structure', () => {
+    // 只在多维表格页面运行，不匹配管理后台。
+    assert.doesNotMatch(source.split('==/UserScript==')[0], /\/admin\*/);
+    assert.doesNotMatch(source, /pathname\.startsWith\('\/admin'\)/);
+
+    // 使用飞书真实类名，与界面语言无关（英文环境标题是 Custom）。
+    assert.match(source, /const titleSelector = '\.bitable-perm-v2-role-menus-box__title\.custom-role-title';/);
+    assert.match(source, /const rowSelector = '\.bitable-perm-v2-role-menu';/);
+    assert.match(source, /const nameSelector = '\.bitable-perm-v2-role-menu-text-name';/);
+    assert.match(source, /const moreSelector = '\.bitable-perm-v2-role-menu-more button';/);
+
+    // 只接管标题之后的角色行（系统角色保持原样），并用 rol* 类名作为稳定 ID。
+    assert.match(source, /if \(node === title\) \{ afterTitle = true; continue; \}/);
+    assert.match(source, /if \(\/\^rol\[A-Za-z0-9_-\]\+\$\/\.test\(cls\)\) return cls;/);
+    assert.match(source, /box\.insertBefore\(host, rows\[0\]\.row\);/);
+
+    // 原生「更多」菜单仍然可达，并保留还原入口。
+    assert.match(source, /more\.textContent = '⋯';/);
+    assert.match(source, /还原原生列表/);
+    assert.match(source, /启用角色排序与目录/);
+});
