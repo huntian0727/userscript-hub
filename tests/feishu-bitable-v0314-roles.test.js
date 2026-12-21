@@ -8,7 +8,7 @@ const userscriptPath = require.resolve('../userscripts/feishu-bitable-enhance.us
 const source = fs.readFileSync(userscriptPath, 'utf8');
 const helpers = require(userscriptPath);
 
-test('v0.31.3 role organization model normalizes and orders custom roles', () => {
+test('v0.31.4 role organization model normalizes and orders custom roles', () => {
     assert.deepEqual(helpers.normalizeRoleOrg(null), { version: 1, enabled: true, order: [], folders: [] });
 
     const normalized = helpers.normalizeRoleOrg({
@@ -28,7 +28,7 @@ test('v0.31.3 role organization model normalizes and orders custom roles', () =>
     assert.notEqual(normalized.folders[0].id, normalized.folders[1].id);
 });
 
-test('v0.31.3 role organization model moves roles into folders and back', () => {
+test('v0.31.4 role organization model moves roles into folders and back', () => {
     const org = helpers.normalizeRoleOrg(null);
 
     assert.equal(helpers.createRoleFolder(org, '  '), null);
@@ -56,7 +56,7 @@ test('v0.31.3 role organization model moves roles into folders and back', () => 
     assert.deepEqual(synced.order, ['rolA', 'rolC', 'rolB']);
 });
 
-test('v0.31.3 role organization model reorders folders and toggles collapse', () => {
+test('v0.31.4 role organization model reorders folders and toggles collapse', () => {
     const org = helpers.normalizeRoleOrg(null);
     const first = helpers.createRoleFolder(org, 'A');
     const second = helpers.createRoleFolder(org, 'B');
@@ -71,36 +71,42 @@ test('v0.31.3 role organization model reorders folders and toggles collapse', ()
     assert.equal(helpers.renameRoleFolder(org, first.id, 'A2'), true);
 });
 
-test('v0.31.3 takes over the real Feishu custom-role list structure', () => {
+test('v0.31.4 takes over the real Feishu custom-role list structure', () => {
     assert.doesNotMatch(source.split('==/UserScript==')[0], /\/admin\*/);
     assert.doesNotMatch(source, /pathname\.startsWith\('\/admin'\)/);
 
-    // 使用飞书真实类名，与界面语言无关（英文环境标题是 Custom）。
     assert.match(source, /const titleSelector = '\.bitable-perm-v2-role-menus-box__title\.custom-role-title';/);
     assert.match(source, /const rowSelector = '\.bitable-perm-v2-role-menu';/);
     assert.match(source, /const nameSelector = '\.bitable-perm-v2-role-menu-text-name';/);
     assert.match(source, /const moreSelector = '\.bitable-perm-v2-role-menu-more button';/);
 
-    // 只接管标题之后的角色行（系统角色保持原样），并用 rol* 类名作为稳定 ID。
     assert.match(source, /if \(node === title\) \{ afterTitle = true; continue; \}/);
     assert.match(source, /if \(\/\^rol\[A-Za-z0-9_-\]\+\$\/\.test\(cls\)\) return cls;/);
     assert.match(source, /box\.insertBefore\(host, rows\[0\]\.row\);/);
 
-    // 原生「更多」菜单仍然可达，并保留还原入口。
     assert.match(source, /more\.textContent = '⋯';/);
-    assert.match(source, /还原原生列表/);
-    assert.match(source, /启用角色排序与目录/);
 });
 
-test('v0.31.3 keeps transient UI state and anchors the native more menu', () => {
-    // 数据没变时不重建，避免冲掉「确认删除？」、输入框和进行中的拖拽。
-    assert.match(source, /if \(!force && hostReady && signature === lastSignature\) return true;/);
-    assert.match(source, /if \(drag\) return true;/);
-    assert.match(source, /active\.tagName === 'INPUT'\) return true;/);
+test('v0.31.4 folders drag to reorder, edit mode, no reset button', () => {
+    // 目录可拖拽排序：拖目录到另一目录标题上按位置插入。
+    assert.match(source, /drag = \{ kind: 'folder', id: folder\.id \};/);
+    assert.match(source, /moveRoleFolder\(next, drag\.id, layout\.folders\.findIndex\(f => f\.id === folder\.id\) \+ \(before \? 0 : 1\)\);/);
 
-    // 原生「更多」菜单需要锚定可见行：临时显示该行，菜单关闭后再隐藏。
-    assert.match(source, /const revealForMenu = native => \{/);
-    assert.match(source, /native\.removeAttribute\(roleHiddenAttribute\);\s*\n\s*revealed\.add\(native\);/);
-    assert.match(source, /revealForMenu\(native\);/);
-    assert.match(source, /if \(!revealed\.has\(row\)\) row\.setAttribute\(roleHiddenAttribute, ''\);/);
+    // 无「还原原生列表」回退入口。
+    assert.doesNotMatch(source, /还原原生列表/);
+    assert.doesNotMatch(source, /启用角色排序与目录/);
+
+    // 编辑模式：新建目录旁「编辑/保存」，编辑时目录显示改名输入框和删除按钮。
+    assert.match(source, /editBtn\.textContent = editing \? '保存' : '编辑';/);
+    assert.match(source, /fbe-role-delete/);
+    assert.match(source, /editBtn\.click\(\)/);
+
+    // Apple 风格：胶囊按钮 + iOS 系统蓝。
+    assert.match(source, /border-radius: 980px/);
+    assert.match(source, /#007aff/);
+    assert.match(source, /\.fbe-role-folder \{\s*border: 1px solid rgba\(60, 60, 67, 0\.10\); border-radius: 12px;/);
+
+    // 数据没变不重建 + 输入框焦点保护。
+    assert.match(source, /if \(!force && hostReady && signature === lastSignature\) return true;/);
+    assert.match(source, /active\.tagName === 'INPUT'\) return true;/);
 });

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.31.3
-// @description  飞书多维表格增强脚本（v0.31.3，共 20 项功能）：「高级权限 · 自定义角色」拖拽排序与目录分类（按飞书真实结构接管，界面语言无关；原生「更多」菜单可正常弹出，操作状态不再被定时重绘冲掉）；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.31.4
+// @description  飞书多维表格增强脚本（v0.31.4，共 20 项功能）：「高级权限 · 自定义角色」拖拽排序与目录分类：目录可拖拽排序、编辑模式下改名/删除（去掉常驻按钮与还原入口）、Apple 风格界面；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.31.3';
+        : '0.31.4';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -15235,7 +15235,7 @@
 
     // 多维表格「高级权限」弹窗里的「自定义角色」：自由拖拽排序 + 目录分类。
     // 只在检测到该列表时接管；其余增强照常运行，互不影响。
-    function installCustomRoleOrganizer() {
+function installCustomRoleOrganizer() {
         const roleOrgKey = 'customRoleOrganization';
         const roleOrgStyleId = 'fbe-role-org-style';
         const roleOrgHostId = 'fbe-role-org-host';
@@ -15249,38 +15249,61 @@
 
         const styles = `
             [${roleHiddenAttribute}] { display: none !important; }
-            #${roleOrgHostId} { margin: 4px 0 6px; font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #1f2329; }
-            #${roleOrgHostId} .fbe-role-toolbar { display: flex; align-items: center; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
-            #${roleOrgHostId} .fbe-role-btn { padding: 3px 9px; border: 1px solid #dee0e3; border-radius: 6px; background: #ffffff; color: #3370ff; font: 500 12px/1.4 inherit; cursor: pointer; }
-            #${roleOrgHostId} .fbe-role-btn:hover { background: #f5f8ff; border-color: #3370ff; }
-            #${roleOrgHostId} .fbe-role-btn.is-danger { color: #d83931; }
-            #${roleOrgHostId} .fbe-role-input { flex: 1; min-width: 0; padding: 3px 8px; border: 1px solid #3370ff; border-radius: 6px; font: 12px/1.4 inherit; outline: none; }
-            #${roleOrgHostId} .fbe-role-folder { border: 1px solid #eff0f1; border-radius: 8px; background: #fafbfc; margin-bottom: 6px; overflow: hidden; }
-            #${roleOrgHostId} .fbe-role-folder.is-drop-target { outline: 2px solid #3370ff; }
-            #${roleOrgHostId} .fbe-role-folder-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; cursor: pointer; font-weight: 600; user-select: none; }
-            #${roleOrgHostId} .fbe-role-folder-head:hover { background: #f2f3f5; }
-            #${roleOrgHostId} .fbe-role-caret { width: 10px; color: #8f959e; }
+            #${roleOrgHostId} { margin: 6px 0 8px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; line-height: 1.4; color: #1c1c1e; }
+            #${roleOrgHostId} .fbe-role-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; flex-wrap: wrap; }
+            #${roleOrgHostId} .fbe-role-btn {
+                padding: 0; border: 0; border-radius: 980px; cursor: pointer;
+                background: rgba(0, 122, 255, 0.10); color: #007aff;
+                font: 600 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                letter-spacing: 0.01em; height: 26px; padding: 0 12px;
+                transition: background-color 0.15s ease, color 0.15s ease;
+            }
+            #${roleOrgHostId} .fbe-role-btn:hover { background: rgba(0, 122, 255, 0.16); color: #0066d6; }
+            #${roleOrgHostId} .fbe-role-btn.is-primary { background: #007aff; color: #ffffff; box-shadow: 0 1px 2px rgba(0, 122, 255, 0.24), 0 3px 8px rgba(0, 122, 255, 0.16); }
+            #${roleOrgHostId} .fbe-role-btn.is-primary:hover { background: #0071eb; color: #ffffff; }
+            #${roleOrgHostId} .fbe-role-btn.is-danger { background: rgba(255, 59, 48, 0.10); color: #ff3b30; }
+            #${roleOrgHostId} .fbe-role-btn.is-danger:hover { background: rgba(255, 59, 48, 0.16); color: #e0352b; }
+            #${roleOrgHostId} .fbe-role-input {
+                flex: 1; min-width: 0; box-sizing: border-box;
+                border: 1px solid rgba(0, 122, 255, 0.45); border-radius: 8px; background: #ffffff; color: #1c1c1e;
+                font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                padding: 4px 8px; outline: none;
+            }
+            #${roleOrgHostId} .fbe-role-input:focus { box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.14); }
+            #${roleOrgHostId} .fbe-role-folder {
+                border: 1px solid rgba(60, 60, 67, 0.10); border-radius: 12px; background: rgba(255, 255, 255, 0.72);
+                margin-bottom: 6px; overflow: hidden; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+            }
+            #${roleOrgHostId} .fbe-role-folder.is-drop-target { outline: 2px solid #007aff; }
+            #${roleOrgHostId} .fbe-role-folder-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; cursor: pointer; font-weight: 600; color: #1c1c1e; user-select: none; }
+            #${roleOrgHostId} .fbe-role-folder-head:hover { background: rgba(0, 0, 0, 0.03); }
+            #${roleOrgHostId} .fbe-role-folder-head.is-drop-before { box-shadow: inset 0 2px 0 #007aff; }
+            #${roleOrgHostId} .fbe-role-folder-head.is-drop-after { box-shadow: inset 0 -2px 0 #007aff; }
+            #${roleOrgHostId} .fbe-role-caret { width: 10px; color: #8e8e93; }
             #${roleOrgHostId} .fbe-role-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-            #${roleOrgHostId} .fbe-role-folder-count { color: #8f959e; font-weight: 400; }
-            #${roleOrgHostId} .fbe-role-folder-actions { display: flex; gap: 4px; }
-            #${roleOrgHostId} .fbe-role-mini { padding: 1px 6px; border: 1px solid #dee0e3; border-radius: 5px; background: #ffffff; color: #646a73; font: 500 11px/1.4 inherit; cursor: pointer; }
-            #${roleOrgHostId} .fbe-role-mini.is-danger { color: #d83931; }
-            #${roleOrgHostId} .fbe-role-folder-body { padding: 0 6px 6px; }
+            #${roleOrgHostId} .fbe-role-folder-count { color: #8e8e93; font-weight: 400; font-size: 12px; }
+            #${roleOrgHostId} .fbe-role-folder-body { padding: 0 6px 7px; }
             #${roleOrgHostId} .fbe-role-folder-body[hidden] { display: none !important; }
-            #${roleOrgHostId} .fbe-role-root { min-height: 6px; border-radius: 6px; }
-            #${roleOrgHostId} .fbe-role-root.is-drop-target { outline: 2px dashed #3370ff; }
-            #${roleOrgHostId} .fbe-role-section-title { margin: 8px 2px 4px; color: #8f959e; font-size: 11px; }
-            #${roleOrgHostId} .fbe-role-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: grab; user-select: none; }
-            #${roleOrgHostId} .fbe-role-item:hover { background: #f5f6f7; }
-            #${roleOrgHostId} .fbe-role-item.is-selected { background: #eaf0ff; }
+            #${roleOrgHostId} .fbe-role-delete {
+                flex-shrink: 0; border: 1px solid rgba(255, 59, 48, 0.30); border-radius: 980px; background: #ffffff; color: #ff3b30;
+                font: 600 11px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                padding: 2px 9px; cursor: pointer;
+            }
+            #${roleOrgHostId} .fbe-role-delete:hover { background: #fff0ef; }
+            #${roleOrgHostId} .fbe-role-root { min-height: 4px; border-radius: 8px; }
+            #${roleOrgHostId} .fbe-role-root.is-drop-target { outline: 2px dashed rgba(0, 122, 255, 0.45); }
+            #${roleOrgHostId} .fbe-role-section-title { margin: 8px 2px 4px; color: #8e8e93; font-size: 11px; font-weight: 600; letter-spacing: 0.01em; }
+            #${roleOrgHostId} .fbe-role-item { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 9px; cursor: grab; user-select: none; color: #1c1c1e; }
+            #${roleOrgHostId} .fbe-role-item:hover { background: rgba(0, 122, 255, 0.06); }
+            #${roleOrgHostId} .fbe-role-item.is-selected { background: rgba(0, 122, 255, 0.10); color: #007aff; font-weight: 600; }
             #${roleOrgHostId} .fbe-role-item.is-dragging { opacity: 0.45; }
-            #${roleOrgHostId} .fbe-role-item.is-drop-before { box-shadow: inset 0 2px 0 #3370ff; }
-            #${roleOrgHostId} .fbe-role-item.is-drop-after { box-shadow: inset 0 -2px 0 #3370ff; }
+            #${roleOrgHostId} .fbe-role-item.is-drop-before { box-shadow: inset 0 2px 0 #007aff; }
+            #${roleOrgHostId} .fbe-role-item.is-drop-after { box-shadow: inset 0 -2px 0 #007aff; }
             #${roleOrgHostId} .fbe-role-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-            #${roleOrgHostId} .fbe-role-item-more { padding: 0 4px; border: 0; background: transparent; color: #8f959e; font-size: 14px; line-height: 1; cursor: pointer; border-radius: 4px; }
-            #${roleOrgHostId} .fbe-role-item-more:hover { background: #e5e6eb; color: #1f2329; }
-            #${roleOrgHostId} .fbe-role-empty { padding: 6px 8px; color: #8f959e; font-size: 11px; }
-            #${roleOrgHostId} .fbe-role-note { margin: 4px 2px 0; color: #8f959e; font-size: 11px; }
+            #${roleOrgHostId} .fbe-role-item-more { padding: 0 4px; border: 0; background: transparent; color: #8e8e93; font-size: 15px; line-height: 1; cursor: pointer; border-radius: 5px; }
+            #${roleOrgHostId} .fbe-role-item-more:hover { background: rgba(0, 0, 0, 0.06); color: #1c1c1e; }
+            #${roleOrgHostId} .fbe-role-empty { padding: 6px 8px; color: #8e8e93; font-size: 12px; }
+            #${roleOrgHostId} .fbe-role-note { margin: 6px 2px 0; color: #8e8e93; font-size: 11px; }
         `;
 
         const roleText = element => (element?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -15327,6 +15350,8 @@
 
         let drag = null;
         let lastSignature = '';
+        let editing = false;
+        const drafts = new Map();
         const revealed = new Set();
 
         const clearDropMarks = host => {
@@ -15335,7 +15360,6 @@
             }
         };
 
-        // 原生「更多」菜单需要锚定在可见行上：临时显示该行，菜单关闭后再隐藏。
         const revealForMenu = native => {
             native.removeAttribute(roleHiddenAttribute);
             revealed.add(native);
@@ -15377,7 +15401,8 @@
                 keys,
                 names: keys.map(key => nameById.get(key)),
                 selected: keys.map(key => rowById.get(key)?.classList?.contains('isSelected') === true),
-                org: { enabled: org.enabled, order: org.order, folders: org.folders },
+                org: { order: org.order, folders: org.folders },
+                editing,
                 allHidden,
             });
 
@@ -15401,26 +15426,6 @@
                 render(true);
             };
 
-            if (!org.enabled) {
-                for (const { row } of rows) row.removeAttribute(roleHiddenAttribute);
-                host.innerHTML = '';
-                const bar = document.createElement('div');
-                bar.className = 'fbe-role-toolbar';
-                const enableBtn = document.createElement('button');
-                enableBtn.type = 'button';
-                enableBtn.className = 'fbe-role-btn';
-                enableBtn.textContent = '启用角色排序与目录';
-                enableBtn.addEventListener('click', () => {
-                    const next = readOrg();
-                    next.enabled = true;
-                    GM_setValue(roleOrgKey, next);
-                    render(true);
-                });
-                bar.append(enableBtn);
-                host.append(bar);
-                return true;
-            }
-
             for (const { row } of rows) {
                 if (!revealed.has(row)) row.setAttribute(roleHiddenAttribute, '');
             }
@@ -15431,7 +15436,7 @@
             toolbar.className = 'fbe-role-toolbar';
             const addBtn = document.createElement('button');
             addBtn.type = 'button';
-            addBtn.className = 'fbe-role-btn';
+            addBtn.className = 'fbe-role-btn is-primary';
             addBtn.textContent = '＋ 新建目录';
             addBtn.addEventListener('click', () => {
                 const input = document.createElement('input');
@@ -15453,17 +15458,27 @@
                 });
                 input.addEventListener('blur', commit, { once: true });
             });
-            const resetBtn = document.createElement('button');
-            resetBtn.type = 'button';
-            resetBtn.className = 'fbe-role-btn is-danger';
-            resetBtn.textContent = '还原原生列表';
-            resetBtn.addEventListener('click', () => {
-                const next = readOrg();
-                next.enabled = false;
-                GM_setValue(roleOrgKey, next);
-                render(true);
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'fbe-role-btn' + (editing ? ' is-primary' : '');
+            editBtn.textContent = editing ? '保存' : '编辑';
+            editBtn.addEventListener('click', () => {
+                if (editing) {
+                    const next = syncRoleOrg(readOrg(), keys);
+                    for (const folder of next.folders) {
+                        const draft = drafts.get(folder.id);
+                        if (draft && draft !== folder.name) renameRoleFolder(next, folder.id, draft);
+                    }
+                    drafts.clear();
+                    editing = false;
+                    if (next.folders.some(f => !f.name)) render(true);
+                    else persist(next);
+                } else {
+                    editing = true;
+                    render(true);
+                }
             });
-            toolbar.append(addBtn, resetBtn);
+            toolbar.append(addBtn, editBtn);
             host.append(toolbar);
 
             const makeRoleItem = (key, containerKey) => {
@@ -15524,19 +15539,19 @@
                     const rect = item.getBoundingClientRect();
                     const before = event.clientY < rect.top + rect.height / 2;
                     const next = syncRoleOrg(readOrg(), keys);
-                    const list = containerKey === 'root'
-                        ? next.order
-                        : next.folders.find(folder => folder.id === containerKey)?.roles ?? [];
-                    const at = list.indexOf(key);
-                    const index = at < 0 ? list.length : (before ? at : at + 1);
                     if (drag.kind === 'role') {
+                        const list = containerKey === 'root'
+                            ? next.order
+                            : next.folders.find(folder => folder.id === containerKey)?.roles ?? [];
+                        const at = list.indexOf(key);
+                        const index = at < 0 ? list.length : (before ? at : at + 1);
                         insertRoleIntoOrg(next, drag.key, {
                             type: containerKey === 'root' ? 'root' : 'folder',
                             id: containerKey,
                             index,
                         });
                     } else if (drag.kind === 'folder') {
-                        moveRoleFolder(next, drag.id, layout.folders.findIndex(folder => folder.id === containerKey));
+                        moveRoleFolder(next, drag.id, layout.folders.findIndex(folder => folder.id === containerKey) + (before ? 0 : 1));
                     }
                     drag = null;
                     persist(next);
@@ -15568,67 +15583,59 @@
                 const head = document.createElement('div');
                 head.className = 'fbe-role-folder-head';
                 head.draggable = true;
-                const caret = document.createElement('span');
-                caret.className = 'fbe-role-caret';
-                caret.textContent = folder.collapsed ? '▸' : '▾';
-                const nameEl = document.createElement('span');
-                nameEl.className = 'fbe-role-folder-name';
-                nameEl.textContent = folder.name;
-                const count = document.createElement('span');
-                count.className = 'fbe-role-folder-count';
-                count.textContent = String(folder.roles.length);
-                const actions = document.createElement('span');
-                actions.className = 'fbe-role-folder-actions';
 
-                const renameBtn = document.createElement('button');
-                renameBtn.type = 'button';
-                renameBtn.className = 'fbe-role-mini';
-                renameBtn.textContent = '改名';
-                renameBtn.addEventListener('click', event => {
-                    event.stopPropagation();
+                if (!editing) {
+                    const caret = document.createElement('span');
+                    caret.className = 'fbe-role-caret';
+                    caret.textContent = folder.collapsed ? '▸' : '▾';
+                    const nameEl = document.createElement('span');
+                    nameEl.className = 'fbe-role-folder-name';
+                    nameEl.textContent = folder.name;
+                    const count = document.createElement('span');
+                    count.className = 'fbe-role-folder-count';
+                    count.textContent = String(folder.roles.length);
+                    head.append(caret, nameEl, count);
+                } else {
                     const input = document.createElement('input');
                     input.className = 'fbe-role-input';
-                    input.value = folder.name;
-                    nameEl.replaceWith(input);
-                    input.focus();
-                    input.select();
-                    let done = false;
-                    const commit = () => {
-                        if (done) return;
-                        done = true;
-                        const next = syncRoleOrg(readOrg(), keys);
-                        if (renameRoleFolder(next, folder.id, input.value)) persist(next);
-                        else render(true);
-                    };
+                    input.value = drafts.has(folder.id) ? drafts.get(folder.id) : folder.name;
+                    input.addEventListener('input', () => drafts.set(folder.id, input.value));
                     input.addEventListener('keydown', keyEvent => {
-                        if (keyEvent.key === 'Enter') { keyEvent.preventDefault(); commit(); }
-                        if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); done = true; render(true); }
+                        if (keyEvent.key === 'Enter') {
+                            keyEvent.preventDefault();
+                            drafts.set(folder.id, input.value);
+                            editBtn.click();
+                        }
+                        if (keyEvent.key === 'Escape') keyEvent.stopPropagation();
                     });
-                    input.addEventListener('blur', commit, { once: true });
-                });
+                    input.addEventListener('click', event => event.stopPropagation());
+                    const del = document.createElement('button');
+                    del.type = 'button';
+                    del.className = 'fbe-role-delete';
+                    del.textContent = '删除';
+                    del.addEventListener('click', event => {
+                        event.stopPropagation();
+                        if (del.dataset.confirm !== '1') {
+                            del.dataset.confirm = '1';
+                            del.textContent = '确认删除';
+                            return;
+                        }
+                        const next = syncRoleOrg(readOrg(), keys);
+                        if (removeRoleFolder(next, folder.id)) {
+                            drafts.delete(folder.id);
+                            persist(next);
+                        }
+                    });
+                    head.append(input, del);
+                }
 
-                const deleteBtn = document.createElement('button');
-                deleteBtn.type = 'button';
-                deleteBtn.className = 'fbe-role-mini is-danger';
-                deleteBtn.textContent = '删除';
-                deleteBtn.addEventListener('click', event => {
-                    event.stopPropagation();
-                    if (deleteBtn.dataset.confirm !== '1') {
-                        deleteBtn.dataset.confirm = '1';
-                        deleteBtn.textContent = '确认删除？';
-                        return;
-                    }
-                    const next = syncRoleOrg(readOrg(), keys);
-                    if (removeRoleFolder(next, folder.id)) persist(next);
-                });
-
-                actions.append(renameBtn, deleteBtn);
-                head.append(caret, nameEl, count, actions);
                 head.addEventListener('click', () => {
+                    if (editing) return;
                     const next = syncRoleOrg(readOrg(), keys);
                     if (toggleRoleFolder(next, folder.id)) persist(next);
                 });
                 head.addEventListener('dragstart', event => {
+                    if (editing) { event.preventDefault(); return; }
                     drag = { kind: 'folder', id: folder.id };
                     event.dataTransfer?.setData('text/plain', folder.id);
                     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
@@ -15638,18 +15645,29 @@
                     clearDropMarks(host);
                 });
                 head.addEventListener('dragover', event => {
-                    if (!drag || drag.kind !== 'role') return;
+                    if (!drag) return;
                     event.preventDefault();
                     event.stopPropagation();
                     clearDropMarks(host);
-                    folderEl.classList.add('is-drop-target');
+                    if (drag.kind === 'folder') {
+                        const rect = head.getBoundingClientRect();
+                        head.classList.add(event.clientY < rect.top + rect.height / 2 ? 'is-drop-before' : 'is-drop-after');
+                    } else {
+                        folderEl.classList.add('is-drop-target');
+                    }
                 });
                 head.addEventListener('drop', event => {
-                    if (!drag || drag.kind !== 'role') return;
+                    if (!drag) return;
                     event.preventDefault();
                     event.stopPropagation();
+                    const rect = head.getBoundingClientRect();
+                    const before = event.clientY < rect.top + rect.height / 2;
                     const next = syncRoleOrg(readOrg(), keys);
-                    insertRoleIntoOrg(next, drag.key, { type: 'folder', id: folder.id });
+                    if (drag.kind === 'folder') {
+                        moveRoleFolder(next, drag.id, layout.folders.findIndex(f => f.id === folder.id) + (before ? 0 : 1));
+                    } else {
+                        insertRoleIntoOrg(next, drag.key, { type: 'folder', id: folder.id });
+                    }
                     drag = null;
                     persist(next);
                 });
@@ -15694,7 +15712,7 @@
 
             const note = document.createElement('div');
             note.className = 'fbe-role-note';
-            note.textContent = '拖拽角色可排序，拖到目录上可归类；点击角色照常打开。';
+            note.textContent = editing ? '编辑模式下可改名或删除目录，完成后点「保存」。' : '拖拽可排序，拖到目录上可归类；点「编辑」可改名/删除目录。';
             host.append(note);
             return true;
         };
