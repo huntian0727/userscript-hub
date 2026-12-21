@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.28.1，共 20 项功能）：字段配置弹窗原「只看显示」按钮改为「只看显示字段」滑块开关，与筛选面板保持统一交互与外观，并适配飞书深浅色主题。",
+      "description": "飞书多维表格增强脚本（v0.28.2，共 20 项功能）：「插件收藏置顶」统一改用「☆ 收藏 / ★ 已收藏」按钮文案，并在收藏卡片新增「打开插件」入口及每条收藏插件一键直达打开功能。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.28.1",
+      "channel": "正式发布 · v0.28.2",
       "enabled": true
     }
   ]

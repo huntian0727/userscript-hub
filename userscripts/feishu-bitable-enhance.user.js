@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.28.1
-// @description  飞书多维表格增强脚本（v0.28.1，共 20 项功能）：字段配置弹窗原「只看显示」按钮改为「只看显示字段」滑块开关，与筛选面板保持统一交互与外观，并适配飞书深浅色主题。
+// @version      0.28.2
+// @description  飞书多维表格增强脚本（v0.28.2，共 20 项功能）：「插件收藏置顶」统一改用「☆ 收藏 / ★ 已收藏」按钮文案，并在收藏卡片新增「打开插件」入口及每条收藏插件一键直达打开功能。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.28.1';
+        : '0.28.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -3575,9 +3575,9 @@
             const result = togglePluginFavorite(pluginFavorites, pluginName, { iconUrl });
             savePluginFavorites(result.list);
             if (result.added) {
-                pluginUIHandles?.setStatus?.(`已置顶「${result.favorite.name}」到最近使用`);
+                pluginUIHandles?.setStatus?.(`已收藏「${result.favorite.name}」并置顶到最近使用`);
             } else {
-                pluginUIHandles?.setStatus?.(`已取消置顶「${result.favorite.name}」`);
+                pluginUIHandles?.setStatus?.(`已取消收藏「${result.favorite.name}」`);
             }
         });
         updatePluginStarButtonState(btn, pluginName);
@@ -3594,8 +3594,8 @@
         const active = isFavoritePluginName(pluginName);
         btn.classList.toggle('is-favorite', active);
         btn.setAttribute('aria-pressed', String(active));
-        btn.title = active ? '取消置顶（从最近使用最上方移除）' : '置顶到「最近使用」最上方';
-        btn.textContent = active ? '★ 已置顶' : '☆ 置顶';
+        btn.title = active ? '取消收藏（从最近使用最上方移除）' : '收藏到「最近使用」最上方';
+        btn.textContent = active ? '★ 已收藏' : '☆ 收藏';
     }
 
     function updateInjectedPluginStars() {
@@ -4277,7 +4277,7 @@
             nameEl.textContent = favorite.name;
             const badge = document.createElement('span');
             badge.className = 'fbe-pinned-recent-badge';
-            badge.textContent = '置顶';
+            badge.textContent = '收藏';
             main.append(visual, nameEl, badge);
             main.addEventListener('click', async (event) => {
                 event.preventDefault();
@@ -4294,14 +4294,14 @@
             const unpinBtn = document.createElement('button');
             unpinBtn.type = 'button';
             unpinBtn.className = 'fbe-pinned-recent-unpin';
-            unpinBtn.textContent = '★ 已置顶';
-            unpinBtn.title = '取消置顶';
+            unpinBtn.textContent = '★ 已收藏';
+            unpinBtn.title = '取消收藏';
             unpinBtn.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopPropagation();
                 const result = togglePluginFavorite(pluginFavorites, favorite.name);
                 savePluginFavorites(result.list);
-                pluginUIHandles?.setStatus?.(`已取消置顶「${favorite.name}」`);
+                pluginUIHandles?.setStatus?.(`已取消收藏「${favorite.name}」`);
             });
 
             row.append(main, unpinBtn);
@@ -6686,6 +6686,29 @@
                 font-size: 13px;
                 font-weight: 600;
                 color: var(--hig-label);
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-open-btn {
+                padding: 3px 9px;
+                border: 1px solid var(--hig-accent-fill);
+                border-radius: 999px;
+                background: var(--hig-ico-bg);
+                color: var(--hig-accent-text);
+                font: 500 11px/1.4 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+                flex-shrink: 0;
+                transition: background-color 0.15s ease, color 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-open-btn:hover {
+                background: var(--hig-accent-fill);
+                color: #ffffff;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-item-main.is-clickable {
+                cursor: pointer;
+            }
+            #${UI_ROOT_ID} .fbe-plugin-item-main.is-clickable:hover .fbe-plugin-name {
+                color: var(--hig-accent-text);
             }
             #${UI_ROOT_ID} .fbe-plugin-list {
                 display: grid;
@@ -13015,16 +13038,38 @@
             const card = document.createElement('div');
             card.className = 'fbe-plugin-card';
 
+            const cardHead = document.createElement('div');
+            cardHead.className = 'fbe-ws-head';
+
             const cardTitle = document.createElement('div');
             cardTitle.className = 'fbe-plugin-card-title';
             cardTitle.textContent = '📌 插件收藏置顶';
+
+            const openPanelBtn = document.createElement('button');
+            openPanelBtn.type = 'button';
+            openPanelBtn.className = 'fbe-plugin-open-btn';
+            openPanelBtn.textContent = '打开插件';
+            openPanelBtn.title = '直接展开飞书右侧「插件」面板';
+            openPanelBtn.addEventListener('click', async (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setMenuOpen(false);
+                const res = await ensurePluginPanelOpen();
+                if (res && res.open) {
+                    showFbeToast('已打开飞书「插件」面板，点击「☆ 收藏」即可添加');
+                } else {
+                    showFbeToast('未检测到飞书「插件」按钮，请在页面右侧栏或顶部工具栏手动打开');
+                }
+            });
+
+            cardHead.append(cardTitle, openPanelBtn);
 
             const listEl = document.createElement('div');
             listEl.className = 'fbe-plugin-list';
 
             const hintEl = document.createElement('div');
             hintEl.className = 'fbe-plugin-hint';
-            hintEl.textContent = '在飞书插件面板点「☆ 置顶」即可把常用插件置顶到「最近使用」最上方；仅保存在本地浏览器，不会修改文档共享侧边栏。';
+            hintEl.textContent = '点右上角「打开插件」即可展开飞书插件面板；在插件旁点「☆ 收藏」会固定在「最近使用」最上方，仅保存在本地浏览器。';
 
             const pluginStatusEl = document.createElement('div');
             pluginStatusEl.className = 'fbe-plugin-status';
@@ -13034,12 +13079,23 @@
                 pluginStatusEl.textContent = message || '';
             }
 
+            async function launchFavoriteFromCard(favorite) {
+                setMenuOpen(false);
+                showFbeToast(`正在打开插件「${favorite.name}」…`);
+                const res = await openFavoritePlugin(favorite);
+                if (res === 'opened') showFbeToast(`已打开插件「${favorite.name}」`);
+                else if (res === 'closed') showFbeToast(`已关闭插件「${favorite.name}」`);
+                else if (res === 'busy') showFbeToast('正在切换插件，请稍候…');
+                else if (res === 'panel-closed') showFbeToast('未能自动展开飞书插件面板，请手动点开右侧「插件」面板');
+                else showFbeToast(`未在插件面板中找到「${favorite.name}」`);
+            }
+
             function renderPluginFavorites() {
                 listEl.innerHTML = '';
                 if (pluginFavorites.length === 0) {
                     const empty = document.createElement('div');
                     empty.className = 'fbe-plugin-empty';
-                    empty.textContent = '还没有置顶插件，在插件面板点「☆ 置顶」添加';
+                    empty.textContent = '还没有收藏插件，点上方「打开插件」前往插件面板点「☆ 收藏」添加';
                     listEl.append(empty);
                     return;
                 }
@@ -13049,16 +13105,32 @@
                     row.dataset.pluginName = favorite.name;
 
                     const main = document.createElement('span');
-                    main.className = 'fbe-plugin-item-main';
+                    main.className = 'fbe-plugin-item-main is-clickable';
+                    main.title = `点击直接打开插件「${favorite.name}」`;
                     const iconEl = createPluginIconVisual(favorite, 'fbe-plugin-item');
                     const nameEl = document.createElement('span');
                     nameEl.className = 'fbe-plugin-name';
                     nameEl.textContent = favorite.name;
-                    nameEl.title = favorite.name;
                     main.append(iconEl, nameEl);
+                    main.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        launchFavoriteFromCard(favorite);
+                    });
 
                     const actions = document.createElement('span');
                     actions.className = 'fbe-plugin-item-actions';
+
+                    const openBtn = document.createElement('button');
+                    openBtn.type = 'button';
+                    openBtn.className = 'fbe-plugin-mini-btn';
+                    openBtn.textContent = '打开';
+                    openBtn.title = `打开插件「${favorite.name}」`;
+                    openBtn.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        launchFavoriteFromCard(favorite);
+                    });
 
                     const upBtn = document.createElement('button');
                     upBtn.type = 'button';
@@ -13088,21 +13160,21 @@
                     removeBtn.type = 'button';
                     removeBtn.className = 'fbe-plugin-mini-btn is-remove';
                     removeBtn.textContent = '移除';
-                    removeBtn.title = '取消置顶';
+                    removeBtn.title = '取消收藏';
                     removeBtn.addEventListener('click', (event) => {
                         event.stopPropagation();
                         const result = togglePluginFavorite(pluginFavorites, favorite.name);
                         savePluginFavorites(result.list);
-                        setPluginStatus(`已取消置顶「${favorite.name}」`);
+                        setPluginStatus(`已取消收藏「${favorite.name}」`);
                     });
 
-                    actions.append(upBtn, downBtn, removeBtn);
+                    actions.append(openBtn, upBtn, downBtn, removeBtn);
                     row.append(main, actions);
                     listEl.append(row);
                 });
             }
 
-            card.append(cardTitle, listEl, hintEl, pluginStatusEl);
+            card.append(cardHead, listEl, hintEl, pluginStatusEl);
             pluginUIHandles = { render: renderPluginFavorites, setStatus: setPluginStatus };
             renderPluginFavorites();
             return card;
