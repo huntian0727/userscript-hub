@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.27.0，共 20 项功能）：全面升级 Apple Liquid Glass 视觉风格（磨砂顶/底栏 + Inset Grouped 卡片 + 苹果绿开关 + 跟随系统深浅色），并将入口改为右上角「小助手」磨砂胶囊（智能星芒图标，老用户一次性重置到右上角）。",
+      "description": "飞书多维表格增强脚本（v0.27.1，共 20 项功能）：外观模式改为跟随飞书页面自动切换浅/深色（不再跟随操作系统）；保留 v0.27.0 的 Apple HIG / Liquid Glass 双层视觉、苹果绿开关与右上角「小助手」磨砂胶囊入口。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.27.0",
+      "channel": "正式发布 · v0.27.1",
       "enabled": true
     }
   ]

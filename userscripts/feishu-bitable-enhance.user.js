@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.27.0
-// @description  飞书多维表格增强脚本（v0.27.0，共 20 项功能）：按 Apple HIG / Liquid Glass 全新升级设置模块与入口——右上角磨砂胶囊「小助手」（智能星芒图标 + 苹果绿状态点，老用户一次性迁至右上角且仍支持自由拖动），双层玻璃顶底栏、Inset Grouped 分组列表、分类语义色图标与苹果绿滑块开关，自动跟随系统浅/深色；工具栏「视图设置」同风格统一。
+// @version      0.27.1
+// @description  飞书多维表格增强脚本（v0.27.1，共 20 项功能）：外观模式改为跟随飞书页面自动切换浅/深色（不再跟随操作系统）；保留 v0.27.0 的 Apple HIG / Liquid Glass 双层视觉、苹果绿开关与右上角「小助手」磨砂胶囊入口。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.27.0';
+        : '0.27.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -412,6 +412,55 @@
         const m = String(color || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
         if (!m) return null;
         return 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+    }
+
+    function parseColorLuminanceWithAlpha(color) {
+        const raw = String(color || '').trim().toLowerCase();
+        if (!raw || raw === 'transparent') return null;
+        const rgba = raw.match(/rgba\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d*(?:\.\d+)?)\s*\)/i);
+        if (rgba) {
+            const alpha = Number(rgba[4]);
+            if (!Number.isFinite(alpha) || alpha <= 0.05) return null;
+            return 0.299 * Number(rgba[1]) + 0.587 * Number(rgba[2]) + 0.114 * Number(rgba[3]);
+        }
+        const rgb = raw.match(/rgb\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)/i);
+        if (rgb) {
+            return 0.299 * Number(rgb[1]) + 0.587 * Number(rgb[2]) + 0.114 * Number(rgb[3]);
+        }
+        const hex = raw.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+        if (hex) {
+            const h = hex[1].length === 3 ? hex[1].split('').map(c => c + c).join('') : hex[1];
+            const r = parseInt(h.slice(0, 2), 16);
+            const g = parseInt(h.slice(2, 4), 16);
+            const b = parseInt(h.slice(4, 6), 16);
+            return 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+        return null;
+    }
+
+    const FEISHU_THEME_ATTRS = ['data-theme', 'data-lark-theme', 'theme-mode', 'data-color-mode', 'data-dark-mode', 'data-semi-theme'];
+    const FEISHU_DARK_CLASS_RE = /(?:^|\s)(?:dark|theme-dark|lark-dark|ud__theme--dark|semi-always-dark|is-dark|dark-mode)(?:\s|$)/i;
+    const FEISHU_LIGHT_CLASS_RE = /(?:^|\s)(?:light|theme-light|lark-light|ud__theme--light|semi-always-light|is-light|light-mode)(?:\s|$)/i;
+
+    function resolveThemeFromSignals({ attrs = [], classes = [], bgColors = [] } = {}) {
+        for (const raw of attrs) {
+            const v = String(raw || '').trim().toLowerCase();
+            if (!v) continue;
+            if (v === 'dark' || (v.includes('dark') && !v.includes('light'))) return 'dark';
+            if (v === 'light' || (v.includes('light') && !v.includes('dark'))) return 'light';
+        }
+        for (const cls of classes) {
+            const s = String(cls || '');
+            if (FEISHU_DARK_CLASS_RE.test(s)) return 'dark';
+            if (FEISHU_LIGHT_CLASS_RE.test(s)) return 'light';
+        }
+        for (const bg of bgColors) {
+            const lum = parseColorLuminanceWithAlpha(bg);
+            if (lum === null) continue;
+            if (lum < 115) return 'dark';
+            if (lum > 165) return 'light';
+        }
+        return 'light';
     }
 
     function getCurrentViewKey(href) {
@@ -3051,6 +3100,8 @@
             computeGridDataBounds,
             doesFilterSnapshotBelongToTable,
             buildViewStateDetail,
+            parseColorLuminanceWithAlpha,
+            resolveThemeFromSignals,
             FILTER_OPERATOR_LABELS,
             buildFilterFieldPickerOptions,
             DEFAULT_SETTINGS,
@@ -5203,8 +5254,92 @@
     let dockedWorkStateButton = null;
     let workStateButtonMountScheduled = false;
 
+    function detectFeishuPageTheme() {
+        if (typeof document === 'undefined') return 'light';
+        const attrs = [];
+        const classes = [];
+        const shellNodes = [
+            document.documentElement,
+            document.body,
+            ...Array.from(document.querySelectorAll?.('.bitable-container, .bitable-root, #root, #app, #bitable-app') || []).slice(0, 4),
+        ].filter(Boolean);
+
+        for (const el of shellNodes) {
+            for (const attr of FEISHU_THEME_ATTRS) {
+                const val = el.getAttribute?.(attr);
+                if (!val) continue;
+                if (attr === 'data-dark-mode') {
+                    const lv = String(val).trim().toLowerCase();
+                    if (lv === 'true' || lv === '1') attrs.push('dark');
+                    else if (lv === 'false' || lv === '0') attrs.push('light');
+                } else {
+                    attrs.push(val);
+                }
+            }
+            classes.push(getClassString(el));
+        }
+
+        const bgColors = [];
+        if (typeof getComputedStyle === 'function') {
+            const bgCandidates = [
+                ...Array.from(document.querySelectorAll?.('.bitable-toolbar, .bitable-container, .bitable-content, .suite-content, #bitable-app, #root, #app') || []).slice(0, 6),
+                document.body,
+                document.documentElement,
+            ].filter(Boolean);
+            for (const el of bgCandidates) {
+                try {
+                    const bg = getComputedStyle(el)?.backgroundColor;
+                    if (bg) bgColors.push(bg);
+                } catch { /* ignore */ }
+            }
+        }
+        return resolveThemeFromSignals({ attrs, classes, bgColors });
+    }
+
+    let feishuThemeObserver = null;
+
+    function syncFeishuPageTheme() {
+        if (typeof document === 'undefined') return 'light';
+        const theme = detectFeishuPageTheme();
+        const root = document.getElementById(UI_ROOT_ID);
+        if (root && root.getAttribute('data-fbe-theme') !== theme) {
+            root.setAttribute('data-fbe-theme', theme);
+        }
+        const wsBtns = new Set();
+        if (dockedWorkStateButton) wsBtns.add(dockedWorkStateButton);
+        for (const el of document.querySelectorAll?.('.fbe-ws-fab-btn') || []) wsBtns.add(el);
+        for (const btn of wsBtns) {
+            if (btn.getAttribute?.('data-fbe-theme') !== theme) {
+                btn.setAttribute?.('data-fbe-theme', theme);
+            }
+        }
+        return theme;
+    }
+
+    function ensureFeishuThemeObserver() {
+        if (feishuThemeObserver || typeof MutationObserver !== 'function' || typeof document === 'undefined') return;
+        const targets = [document.documentElement, document.body].filter(Boolean);
+        if (!targets.length) return;
+        let scheduled = false;
+        feishuThemeObserver = new MutationObserver(() => {
+            if (scheduled) return;
+            scheduled = true;
+            const run = () => {
+                scheduled = false;
+                syncFeishuPageTheme();
+            };
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+            else setTimeout(run, 16);
+        });
+        const opts = { attributes: true, attributeFilter: ['class', 'style', ...FEISHU_THEME_ATTRS] };
+        for (const target of targets) {
+            try { feishuThemeObserver.observe(target, opts); } catch { /* ignore */ }
+        }
+    }
+
     function mountWorkStateQuickButton(btn) {
         if (!btn) return;
+        syncFeishuPageTheme();
         const chip = document.getElementById('fbe-personal-filter-chip');
         if (chip && chip.isConnected && chip.parentElement) {
             if (chip.nextElementSibling !== btn) chip.insertAdjacentElement('afterend', btn);
@@ -6069,33 +6204,31 @@
                 touch-action: none;
                 user-select: none;
             }
-            @media (prefers-color-scheme: dark) {
-                #${UI_ROOT_ID} {
-                    --hig-bg-grouped: #111113;
-                    --hig-bg-cell: #1c1c1e;
-                    --hig-card-bg: #232328;
-                    --hig-label: #f5f5f7;
-                    --hig-label-2: #a1a1aa;
-                    --hig-sep: rgba(235, 235, 245, 0.14);
-                    --hig-segment-track: rgba(118, 118, 128, 0.28);
-                    --hig-switch-off: #3a3a3c;
-                    --hig-accent-fill: #0a84ff;
-                    --hig-accent-text: #64b5ff;
-                    --hig-green: #30d158;
-                    --hig-green-ring: rgba(48, 209, 88, 0.30);
-                    --hig-green-bg: rgba(48, 209, 88, 0.18);
-                    --hig-green-text: #6de28a;
-                    --hig-amber-bg: rgba(255, 159, 10, 0.18);
-                    --hig-amber-text: #ffb340;
-                    --hig-glass-bg: linear-gradient(180deg, rgba(44, 48, 58, 0.90) 0%, rgba(26, 28, 34, 0.88) 100%);
-                    --hig-chrome-bg: rgba(28, 28, 32, 0.86);
-                    --hig-glass-border: rgba(92, 176, 255, 0.44);
-                    --hig-panel-border: rgba(255, 255, 255, 0.12);
-                    --hig-shadow: 0 22px 52px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
-                    --hig-launcher-shadow: 0 10px 28px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-                    --hig-launcher-shadow-hover: 0 12px 32px rgba(0, 0, 0, 0.64), 0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-                    --hig-ico-bg: rgba(100, 181, 255, 0.18);
-                }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] {
+                --hig-bg-grouped: #111113;
+                --hig-bg-cell: #1c1c1e;
+                --hig-card-bg: #232328;
+                --hig-label: #f5f5f7;
+                --hig-label-2: #a1a1aa;
+                --hig-sep: rgba(235, 235, 245, 0.14);
+                --hig-segment-track: rgba(118, 118, 128, 0.28);
+                --hig-switch-off: #3a3a3c;
+                --hig-accent-fill: #0a84ff;
+                --hig-accent-text: #64b5ff;
+                --hig-green: #30d158;
+                --hig-green-ring: rgba(48, 209, 88, 0.30);
+                --hig-green-bg: rgba(48, 209, 88, 0.18);
+                --hig-green-text: #6de28a;
+                --hig-amber-bg: rgba(255, 159, 10, 0.18);
+                --hig-amber-text: #ffb340;
+                --hig-glass-bg: linear-gradient(180deg, rgba(44, 48, 58, 0.90) 0%, rgba(26, 28, 34, 0.88) 100%);
+                --hig-chrome-bg: rgba(28, 28, 32, 0.86);
+                --hig-glass-border: rgba(92, 176, 255, 0.44);
+                --hig-panel-border: rgba(255, 255, 255, 0.12);
+                --hig-shadow: 0 22px 52px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
+                --hig-launcher-shadow: 0 10px 28px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+                --hig-launcher-shadow-hover: 0 12px 32px rgba(0, 0, 0, 0.64), 0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+                --hig-ico-bg: rgba(100, 181, 255, 0.18);
             }
             #${UI_ROOT_ID} .fbe-launcher-btn {
                 display: inline-flex;
@@ -6195,10 +6328,8 @@
                 box-shadow: 0 3px 10px rgba(0, 62, 148, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
                 flex-shrink: 0;
             }
-            @media (prefers-color-scheme: dark) {
-                #${UI_ROOT_ID} .fbe-menu-app-icon {
-                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-                }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] .fbe-menu-app-icon {
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
             }
             #${UI_ROOT_ID} .fbe-menu-app-icon svg {
                 width: 17px;
@@ -6519,11 +6650,9 @@
                 color: #d70015;
                 background: rgba(255, 69, 58, 0.10);
             }
-            @media (prefers-color-scheme: dark) {
-                #${UI_ROOT_ID} .fbe-plugin-mini-btn.is-remove:hover {
-                    color: #ff6961;
-                    background: rgba(255, 69, 58, 0.18);
-                }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] .fbe-plugin-mini-btn.is-remove:hover {
+                color: #ff6961;
+                background: rgba(255, 69, 58, 0.18);
             }
             #${UI_ROOT_ID} .fbe-plugin-empty,
             #${UI_ROOT_ID} .fbe-plugin-hint,
@@ -6617,27 +6746,25 @@
                 border-color: #e69d1f;
                 box-shadow: 0 2px 6px rgba(230, 157, 31, 0.22);
             }
-            @media (prefers-color-scheme: dark) {
-                .fbe-ws-fab-btn {
-                    border-color: rgba(100, 181, 255, 0.36);
-                    background: rgba(10, 132, 255, 0.20);
-                    color: #64b5ff;
-                }
-                .fbe-ws-fab-btn:hover,
-                .fbe-ws-fab-btn.is-open {
-                    background: rgba(10, 132, 255, 0.28);
-                    border-color: #0a84ff;
-                }
-                .fbe-ws-fab-btn.is-unsaved {
-                    background: rgba(255, 159, 10, 0.20);
-                    border-color: rgba(255, 159, 10, 0.48);
-                    color: #ffb340;
-                }
-                .fbe-ws-fab-btn.is-unsaved:hover,
-                .fbe-ws-fab-btn.is-unsaved.is-open {
-                    background: rgba(255, 159, 10, 0.28);
-                    border-color: #ff9f0a;
-                }
+            .fbe-ws-fab-btn[data-fbe-theme="dark"] {
+                border-color: rgba(100, 181, 255, 0.36);
+                background: rgba(10, 132, 255, 0.20);
+                color: #64b5ff;
+            }
+            .fbe-ws-fab-btn[data-fbe-theme="dark"]:hover,
+            .fbe-ws-fab-btn[data-fbe-theme="dark"].is-open {
+                background: rgba(10, 132, 255, 0.28);
+                border-color: #0a84ff;
+            }
+            .fbe-ws-fab-btn[data-fbe-theme="dark"].is-unsaved {
+                background: rgba(255, 159, 10, 0.20);
+                border-color: rgba(255, 159, 10, 0.48);
+                color: #ffb340;
+            }
+            .fbe-ws-fab-btn[data-fbe-theme="dark"].is-unsaved:hover,
+            .fbe-ws-fab-btn[data-fbe-theme="dark"].is-unsaved.is-open {
+                background: rgba(255, 159, 10, 0.28);
+                border-color: #ff9f0a;
             }
             .fbe-ws-fab-btn[hidden] {
                 display: none !important;
@@ -6735,20 +6862,18 @@
                 box-shadow: 0 18px 46px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
                 font: 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
             }
-            @media (prefers-color-scheme: dark) {
-                .fbe-ws-quick-panel {
-                    border-color: rgba(255, 255, 255, 0.12);
-                    background: rgba(28, 28, 32, 0.90);
-                    color: #f5f5f7;
-                    box-shadow: 0 22px 52px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
-                }
-                .fbe-ws-quick-panel .fbe-ws-quick-close {
-                    color: #a1a1aa;
-                }
-                .fbe-ws-quick-panel .fbe-ws-quick-close:hover {
-                    background: rgba(255, 255, 255, 0.12);
-                    color: #f5f5f7;
-                }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] .fbe-ws-quick-panel {
+                border-color: rgba(255, 255, 255, 0.12);
+                background: rgba(28, 28, 32, 0.90);
+                color: #f5f5f7;
+                box-shadow: 0 22px 52px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
+            }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] .fbe-ws-quick-panel .fbe-ws-quick-close {
+                color: #a1a1aa;
+            }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] .fbe-ws-quick-panel .fbe-ws-quick-close:hover {
+                background: rgba(255, 255, 255, 0.12);
+                color: #f5f5f7;
             }
             .fbe-ws-quick-panel[hidden] {
                 display: none !important;
@@ -7469,15 +7594,13 @@
                 padding-bottom: 6px;
                 border-bottom: 1px solid #e5e6eb;
             }
-            @media (prefers-color-scheme: dark) {
-                #${UI_ROOT_ID} .fbe-ws-item {
-                    border-color: rgba(235, 235, 245, 0.16);
-                    background: var(--hig-card-bg);
-                    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-                }
-                #${UI_ROOT_ID} .fbe-ws-row-top {
-                    border-bottom-color: rgba(235, 235, 245, 0.12);
-                }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] .fbe-ws-item {
+                border-color: rgba(235, 235, 245, 0.16);
+                background: var(--hig-card-bg);
+                box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+            }
+            #${UI_ROOT_ID}[data-fbe-theme="dark"] .fbe-ws-row-top {
+                border-bottom-color: rgba(235, 235, 245, 0.12);
             }
             #${UI_ROOT_ID} .fbe-ws-name {
                 font-size: 11.5px;
@@ -12482,6 +12605,7 @@
 
         function open() {
             if (settings.workStateSnapshots !== true) return;
+            syncFeishuPageTheme();
             if (typeof onOpen === 'function') onOpen();
             panel.hidden = false;
             isOpen = true;
@@ -13557,6 +13681,7 @@
             menu.hidden = !open;
             launcher.setAttribute('aria-expanded', String(open));
             if (open) {
+                syncFeishuPageTheme();
                 shortcutHandles?.close?.();
                 workStateQuickHandles?.close?.();
                 runDailyUpdateCheck();
@@ -13684,6 +13809,8 @@
             closeWorkStatePanel: () => workStateQuickHandles?.close?.(),
             toggleWorkStatePanel: () => workStateQuickHandles?.toggle?.(),
         };
+        syncFeishuPageTheme();
+        ensureFeishuThemeObserver();
         renderMenu();
         restorePosition();
         runDailyUpdateCheck();
@@ -14015,6 +14142,7 @@
         setTimeout(() => { autoRecordSchemaSnapshotTick(true); renderGridMarkRail(); renderGridColorOverlay(true); }, 1500);
         setInterval(() => {
             if (document.hidden) return;
+            syncFeishuPageTheme();
             checkViewChanged();
             runFilterCacheTick();
             if (settings.workStateSnapshots) applyPersonalFilterCollapse();

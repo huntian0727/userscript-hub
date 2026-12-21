@@ -21,8 +21,8 @@ test('v0.27.0 launcher entry uses frosted 小助手 pill with sparkles icon and 
 test('v0.27.0 applies Apple HIG Liquid Glass dual-layer style, green switches, and scoped dark mode', () => {
     assert.match(source, /--hig-green: #28a745;/);
     assert.match(source, /--hig-green: #30d158;/);
-    assert.match(source, /@media \(prefers-color-scheme: dark\) \{\s*#\$\{UI_ROOT_ID\} \{/);
-    assert.match(source, /@media \(prefers-color-scheme: dark\) \{\s*\.fbe-ws-quick-panel \{/);
+    assert.match(source, /#\$\{UI_ROOT_ID\}\[data-fbe-theme="dark"\] \{/);
+    assert.match(source, /#\$\{UI_ROOT_ID\}\[data-fbe-theme="dark"\] \.fbe-ws-quick-panel \{/);
     assert.match(source, /\.fbe-feature-list \{[\s\S]*?border-radius: 14px;[\s\S]*?background: var\(--hig-bg-cell\);/);
     assert.match(source, /\.fbe-feature-icon\.cat-view \{/);
     assert.match(source, /\.fbe-feature-icon\.cat-pro \{/);
