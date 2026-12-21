@@ -19,7 +19,7 @@ test('v0.30.11 keeps the saved field name for deleted fields and marks them', ()
     assert.equal(parts[1].field, '已删字段');
 
     // Render falls back to the name captured at save time instead of the raw field id.
-    assert.match(source, /names\[fieldId\] = cleanText\(item\.fieldNames\?\.\[fieldId\] \|\| ''\) \|\| fieldId;/);
+    assert.match(source, /names\[fieldId\] = storedNames\[fieldId\] \|\| fieldId;/);
     assert.match(source, /if \(hasFieldMap\) deletedIds\.add\(fieldId\);/);
 
     // Deleted field renders red + strikethrough with an explicit （已删除） tag.

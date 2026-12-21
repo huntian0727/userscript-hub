@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.30.14，共 20 项功能）：修复分组视图下填色整体消失的问题（分组时改用容错读取，不再因个别行读取异常而移除整层）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
+      "description": "飞书多维表格增强脚本（v0.30.15，共 20 项功能）：老快照里被删除的字段不再显示字段 ID，改为从快照名称还原保存时的字段名（仍标红划线 +「（已删除）」）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.30.14",
+      "channel": "正式发布 · v0.30.15",
       "enabled": true,
       "endpointBaseUrl": "http://10.11.0.40:8123"
     }

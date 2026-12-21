@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.14
-// @description  飞书多维表格增强脚本（v0.30.14，共 20 项功能）：修复分组视图下填色整体消失的问题（分组时改用容错读取，不再因个别行读取异常而移除整层）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.15
+// @description  飞书多维表格增强脚本（v0.30.15，共 20 项功能）：老快照里被删除的字段不再显示字段 ID，改为从快照名称还原保存时的字段名（仍标红划线 +「（已删除）」）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.14';
+        : '0.30.15';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -1338,6 +1338,50 @@
         const summary = filterConditionLines(conditions, fieldNameById).join(' · ');
         if (!summary) return '筛选快照';
         return summary.length > 60 ? `${summary.slice(0, 57)}…` : summary;
+    }
+
+    // 老快照没有存字段名，但名称本身就是「字段 运算符 取值 · …」拼出来的，
+    // 字段被删除后可以从名称里把当时的字段名还原出来。
+    function parseSnapshotFieldNames(name, conditions) {
+        const text = cleanText(name || '');
+        const list = Array.isArray(conditions) ? conditions : [];
+        if (!text || list.length === 0) return null;
+        const segments = text.split(' · ');
+        // 取值里含有分隔符时无法安全对齐，整体放弃。
+        if (segments.length > list.length) return null;
+        const out = {};
+        for (let index = 0; index < segments.length; index += 1) {
+            const fieldId = list[index]?.fieldId;
+            if (!fieldId) return null;
+            const segment = segments[index];
+            let cut = -1;
+            for (const label of Object.values(FILTER_OPERATOR_LABELS)) {
+                const pos = segment.indexOf(` ${label} `);
+                if (pos > 0 && (cut < 0 || pos < cut)) cut = pos;
+            }
+            // 被截断或格式不符：剩余条件不再猜测。
+            if (cut < 0) break;
+            const fieldName = cleanText(segment.slice(0, cut));
+            if (!fieldName) break;
+            out[fieldId] = fieldName;
+        }
+        return Object.keys(out).length > 0 ? out : null;
+    }
+
+    function resolveSnapshotFieldNames(snapshot) {
+        const conditions = Array.isArray(snapshot?.filterInfo?.conditions) ? snapshot.filterInfo.conditions : [];
+        const stored = snapshot?.fieldNames && typeof snapshot.fieldNames === 'object' && !Array.isArray(snapshot.fieldNames)
+            ? snapshot.fieldNames
+            : {};
+        const parsed = parseSnapshotFieldNames(snapshot?.name, conditions) || {};
+        const out = {};
+        for (const cond of conditions) {
+            const fieldId = cond?.fieldId;
+            if (!fieldId) continue;
+            const fieldName = cleanText(stored[fieldId] || parsed[fieldId] || '');
+            if (fieldName) out[fieldId] = fieldName;
+        }
+        return out;
     }
 
     function normalizeFilterSnapshots(raw) {
@@ -3264,6 +3308,8 @@
             sanitizeFilterInfoSnapshot,
             filterConditionLines,
             filterConditionParts,
+            parseSnapshotFieldNames,
+            resolveSnapshotFieldNames,
             summarizeFilterSnapshot,
             normalizeFilterSnapshots,
             canonicalFilterCondition,
@@ -5973,6 +6019,7 @@
         const hasFieldMap = Boolean(snap?.fields && typeof snap.fields === 'object');
         const labels = new Map(visibleSnapshots.map(item => {
             const conditions = item.filterInfo.conditions;
+            const storedNames = resolveSnapshotFieldNames(item);
             const names = {};
             const deletedIds = new Set();
             for (const { fieldId } of conditions) {
@@ -5981,8 +6028,8 @@
                     names[fieldId] = field?.name || field?._name || fieldId;
                     continue;
                 }
-                // 字段已被删除：保留保存时的字段名，并标记为「已删除」。
-                names[fieldId] = cleanText(item.fieldNames?.[fieldId] || '') || fieldId;
+                // 字段已被删除：优先用保存时的字段名（老快照从名称还原），并标记为「已删除」。
+                names[fieldId] = storedNames[fieldId] || fieldId;
                 if (hasFieldMap) deletedIds.add(fieldId);
             }
             return [item.id, filterConditionParts(conditions, names, deletedIds)];
