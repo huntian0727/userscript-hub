@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.6
-// @description  飞书多维表格增强脚本（v0.25.6，共 20 项功能）：修复视图「应用 / 撤销」时，行高与冻结列与当前值相同时飞书返回空值导致的「部分生效：失败 行高/冻结列」误报；原「我的筛选」保持独立不变。
+// @version      0.25.7
+// @description  飞书多维表格增强脚本（v0.25.7，共 20 项功能）：将底部提示（Toast）默认及短提示显示时长统一延长至 3 秒；原「我的筛选」保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.6';
+        : '0.25.7';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -4814,7 +4814,7 @@
         return { ok: true, label: action.label };
     }
 
-    function showFbeToast(message, duration = 2800, undoAction = null) {
+    function showFbeToast(message, duration = 3000, undoAction = null) {
         if (!document.body) return;
         let toast = document.getElementById('fbe-toast');
         if (!toast) {
@@ -5100,20 +5100,20 @@
             if (!isBitableCommandSuccess(res)) {
                 filterCacheRestoreRetries.set(key, prevAttempts + 1);
                 filterCacheRestoreLastError = `未能恢复个人筛选缓存（${res?.failInfo ? String(res.failInfo) : '命令被拒绝'}），已保留缓存`;
-                showFbeToast(filterCacheRestoreLastError, 2800);
+                showFbeToast(filterCacheRestoreLastError, 3000);
                 renderFilterSnapshotPanelBlock();
                 return { ok: false, preservedCache: true, message: filterCacheRestoreLastError };
             }
             lastFilterCacheRestoreKey = key;
             filterCacheRestoreRetries.delete(key);
             filterCacheRestoreLastError = '';
-            showFbeToast('已恢复个人筛选缓存（未保存到公共视图）', 2200);
+            showFbeToast('已恢复个人筛选缓存（未保存到公共视图）', 3000);
             renderFilterSnapshotPanelBlock();
             return { ok: true };
         } catch (err) {
             filterCacheRestoreRetries.set(key, prevAttempts + 1);
             filterCacheRestoreLastError = `未能恢复个人筛选缓存（${err?.message || '执行异常'}），已保留缓存`;
-            showFbeToast(filterCacheRestoreLastError, 2800);
+            showFbeToast(filterCacheRestoreLastError, 3000);
             renderFilterSnapshotPanelBlock();
             return { ok: false, preservedCache: true, message: filterCacheRestoreLastError };
         }
@@ -5373,7 +5373,7 @@
         }
 
         suppressFilterCacheSyncUntil = Date.now() + 5000;
-        showFbeToast('正在保存到公共视图…', 1800);
+        showFbeToast('正在保存到公共视图…', 3000);
         const started = Date.now();
         const finalize = () => {
             // Never clear cache or claim success if user switched away from the source view
