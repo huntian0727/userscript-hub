@@ -11,7 +11,7 @@ const helpers = require(userscriptPath);
 test('v0.29.1 uses silent native fetch (no @connect baili-pharm.feishu.cn prompt) and exposes telemetry/feedback entry points', () => {
     assert.doesNotMatch(source, /^\/\/ @connect\s+baili-pharm\.feishu\.cn$/m);
     assert.doesNotMatch(source, /^\/\/ @connect\s+\*/m);
-    assert.match(source, /^\/\/ @connect\s+huntian0727\.github\.io$/m);
+    assert.match(source, /^\/\/ @connect\s+10\.11\.0\.40$/m);
     assert.match(source, /^\/\/ @grant\s+unsafeWindow$/m);
     assert.match(source, /TELEMETRY_WEBHOOK_URL = 'https:\/\/baili-pharm\.feishu\.cn\/base\/workflow\/webhook\/event\/ShkIan9y0wv16UhKRK9c2WBAnAc'/);
     assert.match(source, /FEEDBACK_FORM_URL = 'https:\/\/baili-pharm\.feishu\.cn\/share\/base\/form\/shrcncyDA1FxSkGkFMUfbES2N6b'/);

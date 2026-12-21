@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.29.4
-// @description  飞书多维表格增强脚本（v0.29.4，共 20 项功能）：修复刷新页面时「视图设置」按钮在骨架屏阶段短暂挂到视图页签栏或出现重复按钮的问题，并移除按钮后的橙点与数字角标。
+// @version      0.30.0
+// @description  飞书多维表格增强脚本（v0.30.0，共 20 项功能）：更新检查与安装地址切换为公司内网中转入口 http://10.11.0.40:8123（中转服务器从 GitHub 拉取并同步代码），脚本发布仍走原 GitHub 仓库。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -14,23 +14,23 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
-// @connect      huntian0727.github.io
-// @updateURL   https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js
-// @downloadURL https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js
+// @connect      10.11.0.40
+// @updateURL   http://10.11.0.40:8123/userscripts/feishu-bitable-enhance.meta.js
+// @downloadURL http://10.11.0.40:8123/userscripts/feishu-bitable-enhance.user.js
 // ==/UserScript==
 
 (() => {
     'use strict';
 
     const SCRIPT_ID = 'feishu-bitable-enhance';
-    const SCRIPT_META_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.meta.js`;
-    const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
+    const SCRIPT_META_URL = `http://10.11.0.40:8123/userscripts/${SCRIPT_ID}.meta.js`;
+    const SCRIPT_DOWNLOAD_URL = `http://10.11.0.40:8123/userscripts/${SCRIPT_ID}.user.js`;
     const TELEMETRY_WEBHOOK_URL = 'https://baili-pharm.feishu.cn/base/workflow/webhook/event/ShkIan9y0wv16UhKRK9c2WBAnAc';
     const FEEDBACK_FORM_URL = 'https://baili-pharm.feishu.cn/share/base/form/shrcncyDA1FxSkGkFMUfbES2N6b';
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.29.4';
+        : '0.30.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -13765,7 +13765,7 @@
         });
 
         const hubLink = document.createElement('a');
-        hubLink.href = 'https://huntian0727.github.io/userscript-hub/';
+        hubLink.href = 'http://10.11.0.40:8123/';
         hubLink.target = '_blank';
         hubLink.rel = 'noopener noreferrer';
         hubLink.className = 'fbe-hub-link';

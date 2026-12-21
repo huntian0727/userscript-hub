@@ -112,10 +112,11 @@ function resolveSource(rootDir, userscriptsDir, relativePath) {
   return real;
 }
 
-function withUpdateUrls(source, id, baseUrl) {
+function withUpdateUrls(source, id, baseUrl, endpointBaseUrl = '') {
   const metadata = readMetadata(source);
-  const updateUrl = baseUrl + '/userscripts/' + id + '.meta.js';
-  const downloadUrl = baseUrl + '/userscripts/' + id + '.user.js';
+  const effectiveBase = (endpointBaseUrl && String(endpointBaseUrl).replace(/\/+$/, '')) || baseUrl;
+  const updateUrl = effectiveBase + '/userscripts/' + id + '.meta.js';
+  const downloadUrl = effectiveBase + '/userscripts/' + id + '.user.js';
   const lines = metadata.header.split(/\r?\n/)
     .filter(line => !/^\/\/\s*@(updateURL|downloadURL)\b/i.test(line));
   lines.splice(lines.length - 1, 0,
@@ -213,7 +214,7 @@ function buildPages(options = {}) {
     const sourcePath = resolveSource(rootDir, userscriptsDir, item.source);
     const source = fs.readFileSync(sourcePath, 'utf8');
     assertNoEmbeddedSecrets(source, item.source);
-    const served = withUpdateUrls(source, item.id, baseUrl);
+    const served = withUpdateUrls(source, item.id, baseUrl, item.endpointBaseUrl || '');
     const artifact = Buffer.from(served.content, 'utf8');
     const metaArtifact = Buffer.from(served.header + '\n', 'utf8');
     const snapshotPath = path.join(historyDir, item.id, served.metadata.version + '.user.js');
