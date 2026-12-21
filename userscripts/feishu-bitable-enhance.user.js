@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.9
-// @description  飞书多维表格增强脚本（v0.30.9，共 20 项功能）：我的筛选条件改为字段/运算符/取值分层排版，字号与行距优化；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.10
+// @description  飞书多维表格增强脚本（v0.30.10，共 20 项功能）：日期筛选取值改为中文显示；新增字段时字段类型助手默认收起，并新增「全部字段类型说明」弹窗与官方文档入口；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.9';
+        : '0.30.10';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -1233,6 +1233,65 @@
         doesNotIntersect: '不包含任一',
     });
 
+    // 日期筛选条件的取值在内部是英文关键字（如 Today / TheLastWeek），界面上实际显示中文。
+    const DATE_FILTER_FIELD_TYPES = new Set([5, 1001, 1002]);
+    const DATE_KEYWORD_LABELS = Object.freeze({
+        ExactDate: '具体日期',
+        Today: '今天',
+        Tomorrow: '明天',
+        Yesterday: '昨天',
+        CurrentWeek: '本周',
+        LastWeek: '上周',
+        CurrentMonth: '本月',
+        LastMonth: '上个月',
+        TheLastWeek: '过去七天内',
+        TheNextWeek: '未来七天内',
+        TheLastMonth: '过去三十天内',
+        TheNextMonth: '未来三十天内',
+    });
+
+    function isDateFilterCondition(cond) {
+        const raw = cond?.fieldType;
+        if (raw === undefined || raw === null || raw === '') return true;
+        return DATE_FILTER_FIELD_TYPES.has(Number(raw));
+    }
+
+    function formatExactDateValue(raw) {
+        const ms = Number(raw);
+        if (!Number.isFinite(ms)) return '';
+        const date = new Date(ms);
+        if (Number.isNaN(date.getTime())) return '';
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+    }
+
+    function describeFilterConditionValue(cond, joiner = '、') {
+        const rawValue = cond?.value;
+        if (isDateFilterCondition(cond)) {
+            const keyword = Array.isArray(rawValue) ? cleanText(rawValue[0]) : cleanText(rawValue);
+            const label = DATE_KEYWORD_LABELS[keyword];
+            if (label) {
+                if (keyword === 'ExactDate') {
+                    const exact = Array.isArray(rawValue) ? formatExactDateValue(rawValue[1]) : '';
+                    return exact ? `${label}（${exact}）` : label;
+                }
+                return label;
+            }
+        }
+        if (Array.isArray(rawValue)) {
+            return rawValue.map(v => {
+                if (v == null) return '';
+                if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.value ?? JSON.stringify(v));
+                return cleanText(v);
+            }).filter(Boolean).join(joiner);
+        }
+        if (rawValue && typeof rawValue === 'object') {
+            return cleanText(rawValue.text ?? rawValue.name ?? rawValue.value ?? '');
+        }
+        if (rawValue != null) return cleanText(rawValue);
+        return '';
+    }
+
     function sanitizeFilterInfoSnapshot(filterInfo) {
         if (!filterInfo || typeof filterInfo !== 'object') {
             return { conjunction: 'and', conditions: [] };
@@ -1257,19 +1316,7 @@
             if (!cond || typeof cond !== 'object') continue;
             const fieldName = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '');
             const opLabel = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
-            let valueText = '';
-            const rawValue = cond.value;
-            if (Array.isArray(rawValue)) {
-                valueText = rawValue.map(v => {
-                    if (v == null) return '';
-                    if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.value ?? JSON.stringify(v));
-                    return cleanText(v);
-                }).filter(Boolean).join(',');
-            } else if (rawValue && typeof rawValue === 'object') {
-                valueText = cleanText(rawValue.text ?? rawValue.name ?? rawValue.value ?? '');
-            } else if (rawValue != null) {
-                valueText = cleanText(rawValue);
-            }
+            const valueText = describeFilterConditionValue(cond, ',');
             const piece = [fieldName, opLabel, valueText].filter(Boolean).join(' ');
             if (piece) parts.push(piece);
         }
@@ -1283,19 +1330,7 @@
             if (!cond || typeof cond !== 'object') continue;
             const field = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '');
             const operator = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
-            let value = '';
-            const rawValue = cond.value;
-            if (Array.isArray(rawValue)) {
-                value = rawValue.map(v => {
-                    if (v == null) return '';
-                    if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.value ?? JSON.stringify(v));
-                    return cleanText(v);
-                }).filter(Boolean).join('、');
-            } else if (rawValue && typeof rawValue === 'object') {
-                value = cleanText(rawValue.text ?? rawValue.name ?? rawValue.value ?? '');
-            } else if (rawValue != null) {
-                value = cleanText(rawValue);
-            }
+            const value = describeFilterConditionValue(cond, '、');
             if (!field && !operator && !value) continue;
             parts.push({ field, operator, value });
         }
@@ -7570,6 +7605,28 @@
             .fbe-field-type-helper-toggle:hover {
                 background: #e5edff;
             }
+            .fbe-field-type-helper-head {
+                display: flex;
+                align-items: stretch;
+            }
+            .fbe-field-type-helper-head .fbe-field-type-helper-toggle {
+                flex: 1;
+                min-width: 0;
+            }
+            .fbe-field-type-guide-btn {
+                flex-shrink: 0;
+                padding: 6px 10px;
+                border: 0;
+                border-left: 1px solid #dee0e3;
+                background: #f0f4ff;
+                color: #245bdb;
+                font: 500 12px/1.4 inherit;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .fbe-field-type-guide-btn:hover {
+                background: #e5edff;
+            }
             .fbe-field-type-helper-body {
                 display: grid;
                 gap: 6px;
@@ -7662,6 +7719,110 @@
                 background: #eaf0ff !important;
                 outline: 1px solid #3370ff !important;
                 border-radius: 6px !important;
+            }
+
+            /* Field type guide modal (#3) */
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} {
+                position: fixed;
+                inset: 0;
+                z-index: 2147483006;
+                display: grid;
+                place-items: center;
+                padding: 18px;
+                background: rgba(31, 35, 41, 0.45);
+                font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-card {
+                display: flex;
+                flex-direction: column;
+                width: min(680px, 100%);
+                max-height: min(82vh, 680px);
+                border-radius: 12px;
+                background: #ffffff;
+                color: #1f2329;
+                box-shadow: 0 14px 36px rgba(31, 35, 41, 0.28);
+                overflow: hidden;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 12px 16px;
+                border-bottom: 1px solid #eff0f1;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-title {
+                font-size: 14px;
+                font-weight: 600;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-close {
+                padding: 3px 10px;
+                border: 1px solid #dee0e3;
+                border-radius: 6px;
+                background: #ffffff;
+                color: #4e5969;
+                font: 500 12px/1.4 inherit;
+                cursor: pointer;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-close:hover {
+                background: #f5f6f7;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-body {
+                flex: 1;
+                min-height: 0;
+                overflow: auto;
+                padding: 12px 16px;
+                display: grid;
+                gap: 12px;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-note {
+                padding: 8px 10px;
+                border-radius: 8px;
+                background: #f5f8ff;
+                color: #245bdb;
+                font-size: 12px;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-section-title {
+                margin-bottom: 6px;
+                font-size: 12px;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-item {
+                display: grid;
+                grid-template-columns: 92px minmax(0, 1fr);
+                gap: 2px 10px;
+                padding: 7px 10px;
+                border: 1px solid #eff0f1;
+                border-radius: 8px;
+                background: #fafbfc;
+                margin-bottom: 5px;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-item-name {
+                grid-row: span 2;
+                align-self: start;
+                font-weight: 600;
+                color: #1f2329;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-item-desc {
+                color: #4e5969;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-item-example {
+                color: #8f959e;
+                font-size: 11px;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-footer {
+                padding: 10px 16px;
+                border-top: 1px solid #eff0f1;
+                background: #fafbfc;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-link {
+                color: #3370ff;
+                font-weight: 500;
+                text-decoration: none;
+            }
+            #${FIELD_TYPE_GUIDE_OVERLAY_ID} .fbe-ftg-link:hover {
+                text-decoration: underline;
             }
 
             /* Record detail drawer enhancement toolbar (#7, #11) */
@@ -9735,7 +9896,8 @@
     // Feature: 字段类型选择助手 (#3)
     // =========================================================================
 
-    let fieldHelperExpanded = Boolean(readStorage(FIELD_HELPER_EXPANDED_KEY, false));
+    // 每次打开「新增字段」面板都默认收起，员工不知道选什么时再点开。
+    let fieldHelperExpanded = false;
 
     function teardownFieldTypeHelpers() {
         document.querySelectorAll('.fbe-field-type-helper').forEach(el => el.remove());
@@ -9771,6 +9933,143 @@
         return false;
     }
 
+    const FIELD_TYPE_GUIDE_OVERLAY_ID = 'fbe-field-type-guide-overlay';
+    const FIELD_TYPE_GUIDE_DOC_URL = 'https://www.feishu.cn/hc/zh-CN/articles/541575577400';
+    const FIELD_TYPE_GUIDE = Object.freeze([
+        {
+            group: '常规',
+            items: [
+                { name: '文本', desc: '输入较长的文本内容，支持表情等特殊符号，可在单元格内换行。', example: '备注、说明、详细地址' },
+                { name: '单选', desc: '给记录打标签，可自定义颜色和选项，单元格内只能选一个。', example: '状态、优先级、渠道' },
+                { name: '多选', desc: '给记录打标签，单元格内可选择多个选项。', example: '标签、涉及部门、技能' },
+                { name: '人员', desc: '填入内部成员或外部联系人，可同时添加多个人员。', example: '负责人、跟进人、审批人' },
+                { name: '群组', desc: '可填入内部或外部群组。', example: '项目群、部门群' },
+                { name: '日期', desc: '支持以多种格式显示日期与时间。', example: '截止时间、开始日期、生日' },
+                { name: '附件', desc: '支持上传多种文件类型的附件，可预览与下载。', example: '合同、发票、截图' },
+                { name: '数字', desc: '支持小数、百分比、千分位等形式展示数字。', example: '数量、得分、工时' },
+                { name: '复选框', desc: '可勾选的小方块，可快速标记记录为「完成」状态。', example: '是否完成、已核对' },
+                { name: '超链接', desc: '输入网页地址，可以自定义网址的文本名称。', example: '官网、文档链接' },
+                { name: '公式', desc: '可以通过丰富的函数公式对字段进行计算。', example: '金额汇总、状态判定、文本拼接' },
+                { name: '查找引用', desc: '基于 FILTER 函数的字段，可以快捷查找统计数据。', example: '带出关联表的统计值' },
+            ],
+        },
+        {
+            group: '业务',
+            items: [
+                { name: '流程', desc: '可自定义流程节点名称，展示事件当前状态。', example: '审批进度、流转阶段' },
+                { name: '按钮', desc: '自动化流程的触发条件，点击按钮可触发自动化操作。', example: '一键发起审批' },
+                { name: '自动编号', desc: '为每一条记录生成唯一可识别且自动递增的编号。', example: '工单号、流水号' },
+                { name: '电话号码', desc: '录入并管理联系人电话，移动端可便捷拨号或发送短信。', example: '联系电话、座机' },
+                { name: '邮箱', desc: '录入人员的邮箱地址，可校验格式并便捷发送邮件。', example: '员工邮箱、客户邮箱' },
+                { name: '地理位置', desc: '快速记录位置信息或获取实时地理位置。', example: '门店位置、巡检点' },
+                { name: '条码', desc: '通过移动端自动扫描并识别条形码、二维码中的信息。', example: '物料条码、快递单号' },
+                { name: '进度', desc: '通过进度条视觉化直观展示项目进程。', example: '完成率、达成率' },
+                { name: '货币', desc: '根据不同市场或数据使用对象，选择相应的货币。', example: '金额、单价、预算' },
+                { name: '评分', desc: '用于评价、调研等场景，可自定义评分范围及图形。', example: '满意度、服务评分' },
+                { name: '签字', desc: '用于审批确认、门店巡检、验收、培训签到等场景的签字留痕。', example: '验收签字、会议签到' },
+            ],
+        },
+        {
+            group: '高级',
+            items: [
+                { name: '双向关联', desc: '对两个数据表中的数据进行双向关联。', example: '订单 ↔ 客户' },
+                { name: '单向关联', desc: '对两个数据表中的数据进行单向关联。', example: '任务 → 项目' },
+                { name: '创建人', desc: '每一条记录的创建者，由系统自动生成。', example: '录入人' },
+                { name: '修改人', desc: '每一条记录的最后修改人，由系统自动生成。', example: '最后操作人' },
+                { name: '创建时间', desc: '每一条记录的创建时间，由系统自动生成。', example: '录入时间' },
+                { name: '最后更新时间', desc: '每一条记录最后一次被修改的时间，由系统自动生成。', example: '更新时间' },
+            ],
+        },
+    ]);
+
+    function closeFieldTypeGuideModal() {
+        document.getElementById(FIELD_TYPE_GUIDE_OVERLAY_ID)?.remove();
+    }
+
+    function openFieldTypeGuideModal() {
+        closeFieldTypeGuideModal();
+        ensureStyles();
+
+        const overlay = document.createElement('div');
+        overlay.id = FIELD_TYPE_GUIDE_OVERLAY_ID;
+        overlay.setAttribute('data-fbe-ui', '1');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.tabIndex = -1;
+
+        const card = document.createElement('div');
+        card.className = 'fbe-ftg-card';
+
+        const header = document.createElement('div');
+        header.className = 'fbe-ftg-header';
+        const title = document.createElement('div');
+        title.className = 'fbe-ftg-title';
+        title.textContent = '字段类型说明';
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'fbe-ftg-close';
+        closeBtn.textContent = '关闭';
+        closeBtn.addEventListener('click', () => overlay.remove());
+        header.append(title, closeBtn);
+
+        const body = document.createElement('div');
+        body.className = 'fbe-ftg-body';
+        const note = document.createElement('div');
+        note.className = 'fbe-ftg-note';
+        note.textContent = '首列为索引列，不能删除、移动或隐藏。不确定时优先选「文本」，需要参与计算再选「数字」。';
+        body.append(note);
+
+        for (const section of FIELD_TYPE_GUIDE) {
+            const sectionEl = document.createElement('div');
+            sectionEl.className = 'fbe-ftg-section';
+            const heading = document.createElement('div');
+            heading.className = 'fbe-ftg-section-title';
+            heading.textContent = `${section.group}（${section.items.length}）`;
+            sectionEl.append(heading);
+            for (const item of section.items) {
+                const row = document.createElement('div');
+                row.className = 'fbe-ftg-item';
+                const name = document.createElement('span');
+                name.className = 'fbe-ftg-item-name';
+                name.textContent = item.name;
+                const desc = document.createElement('span');
+                desc.className = 'fbe-ftg-item-desc';
+                desc.textContent = item.desc;
+                const example = document.createElement('span');
+                example.className = 'fbe-ftg-item-example';
+                example.textContent = `例：${item.example}`;
+                row.append(name, desc, example);
+                sectionEl.append(row);
+            }
+            body.append(sectionEl);
+        }
+
+        const footer = document.createElement('div');
+        footer.className = 'fbe-ftg-footer';
+        const link = document.createElement('a');
+        link.className = 'fbe-ftg-link';
+        link.href = FIELD_TYPE_GUIDE_DOC_URL;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = '查看飞书官方《使用多维表格字段》说明 ↗';
+        footer.append(link);
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) overlay.remove();
+        });
+        overlay.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                overlay.remove();
+            }
+        });
+
+        card.append(header, body, footer);
+        overlay.append(card);
+        document.body.append(overlay);
+        closeBtn.focus();
+    }
+
     function mountFieldTypeHelper(creationPanel) {
         if (!creationPanel || creationPanel.querySelector('.fbe-field-type-helper')) return;
         const optPanel = creationPanel.querySelector('.field-option-panel');
@@ -9784,6 +10083,21 @@
         const toggleBtn = document.createElement('button');
         toggleBtn.type = 'button';
         toggleBtn.className = 'fbe-field-type-helper-toggle';
+
+        const guideBtn = document.createElement('button');
+        guideBtn.type = 'button';
+        guideBtn.className = 'fbe-field-type-guide-btn';
+        guideBtn.textContent = '📖 全部说明';
+        guideBtn.title = '查看全部字段类型说明与飞书官方文档';
+        guideBtn.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            openFieldTypeGuideModal();
+        });
+
+        const headRow = document.createElement('div');
+        headRow.className = 'fbe-field-type-helper-head';
+        headRow.append(toggleBtn, guideBtn);
 
         const body = document.createElement('div');
         body.className = 'fbe-field-type-helper-body';
@@ -9872,7 +10186,6 @@
             event.preventDefault();
             event.stopPropagation();
             fieldHelperExpanded = !fieldHelperExpanded;
-            writeStorage(FIELD_HELPER_EXPANDED_KEY, fieldHelperExpanded);
             syncToggleUI();
         });
         input.addEventListener('input', renderRecs);
@@ -9880,7 +10193,7 @@
         helper.addEventListener('click', (event) => event.stopPropagation());
 
         body.append(input, chipsWrap, recsWrap);
-        helper.append(toggleBtn, body);
+        helper.append(headRow, body);
         searchWrap.insertAdjacentElement('afterend', helper);
         syncToggleUI();
         renderRecs();
