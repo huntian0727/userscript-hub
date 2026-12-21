@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.0
-// @description  飞书多维表格增强脚本（v0.25.0，共 20 项功能）：重构视图设置面板，分「当前视图 / 保存视图」两部分，保存视图按当前表+当前视图隔离并展示筛选/分组/排序/行高/冻结/字段显隐详情，支持应用到全局（红色确认）与撤销上一版；原「个人筛选」按钮合并进视图设置，原「我的筛选」保存的筛选条件保持独立不变。
+// @version      0.25.1
+// @description  飞书多维表格增强脚本（v0.25.1，共 20 项功能）：视图设置面板优化当前视图展示（去掉视图名、筛选/分组不再重复显示，增加「仅个人可见 / 已保存全局」状态）、「保存当前视图」更名、应用到全局弹窗加粗醒目提醒、保存视图卡片加大间距；原「我的筛选」保存的筛选条件保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.0';
+        : '0.25.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -5408,8 +5408,12 @@
         const barInfo = findViewSaveBarInfo();
         if (barInfo?.saveBtn) {
             const res = performViewSaveClick({ clickable: barInfo.saveBtn, summary: '当前视图设置' });
-            if (res.ok) showFbeToast('已保存当前视图到公共视图（已同步给所有协作者）');
-            else showFbeToast(res.error || '保存失败，请重试');
+            if (res.ok) {
+                currentViewGlobalSaved = true;
+                showFbeToast('已保存当前视图到公共视图（已同步给所有协作者）');
+            } else {
+                showFbeToast(res.error || '保存失败，请重试');
+            }
             workStateUIHandles?.render?.();
             return;
         }
@@ -5423,7 +5427,7 @@
         }
         showModalDialog({
             title: '应用到全局',
-            body: '确认后会把当前视图（筛选、分组、排序、行高、字段显示等）保存为公共视图并同步给所有协作者，所有人都将看到此视图。\n\n如非必要，请不要保存。',
+            bodyHtml: '确认后会把当前视图（筛选、分组、排序、行高、字段显示等）保存为公共视图，并<span class="fbe-modal-highlight">同步给所有协作者，所有人都将看到此视图</span>。<br><br>如非必要，请不要保存。',
             danger: true,
             buttons: [
                 { label: '取消', variant: 'secondary', autoFocus: true },
@@ -6404,7 +6408,7 @@
                 max-height: 320px;
                 overflow-y: auto;
                 display: grid;
-                gap: 5px;
+                gap: 12px;
             }
             .fbe-ws-quick-actions {
                 display: inline-flex;
@@ -7091,17 +7095,18 @@
             }
             #${UI_ROOT_ID} .fbe-ws-list {
                 display: grid;
-                gap: 4px;
+                gap: 10px;
                 max-height: 160px;
                 overflow-y: auto;
             }
             #${UI_ROOT_ID} .fbe-ws-item {
                 display: grid;
-                gap: 3px;
-                padding: 5px 6px;
+                gap: 6px;
+                padding: 9px 10px;
                 border: 1px solid #e5e6eb;
-                border-radius: 6px;
+                border-radius: 9px;
                 background: #ffffff;
+                box-shadow: 0 1px 2px rgba(31, 35, 41, 0.04);
             }
             #${UI_ROOT_ID} .fbe-ws-row-top {
                 display: flex;
@@ -7149,6 +7154,20 @@
                 font-weight: 400;
                 color: #646a73;
                 font-size: 11px;
+            }
+            #${UI_ROOT_ID} .fbe-ws-current-status {
+                margin-left: 8px;
+                padding: 1px 7px;
+                border-radius: 999px;
+                background: #f2f3f5;
+                color: #4e5969;
+                font-size: 11px;
+                font-weight: 400;
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-ws-current-status.is-global {
+                background: #e8f7ed;
+                color: #137333;
             }
             #${UI_ROOT_ID} .fbe-ws-actions {
                 display: flex;
@@ -8242,6 +8261,11 @@
                 font-size: 13px;
                 color: #4e5969;
                 word-break: break-word;
+                line-height: 1.6;
+            }
+            #${MODAL_OVERLAY_ID} .fbe-modal-highlight {
+                color: #d83931;
+                font-weight: 700;
             }
             #${MODAL_OVERLAY_ID} .fbe-modal-actions {
                 display: flex;
@@ -8389,7 +8413,7 @@
         }
     }
 
-    function showModalDialog({ title, body, danger = false, buttons = [] }) {
+    function showModalDialog({ title, body, bodyHtml = '', danger = false, buttons = [] }) {
         closeActiveModal();
         ensureStyles();
 
@@ -8408,7 +8432,8 @@
 
         const bodyEl = document.createElement('p');
         bodyEl.className = 'fbe-modal-body';
-        bodyEl.textContent = body;
+        if (bodyHtml) bodyEl.innerHTML = bodyHtml;
+        else bodyEl.textContent = body;
 
         const actions = document.createElement('div');
         actions.className = 'fbe-modal-actions';
@@ -9989,6 +10014,7 @@
     }
 
     let undoViewSnapshot = null;
+    let currentViewGlobalSaved = false;
 
     function captureUndoViewSnapshot() {
         const snap = getInternalBitableSnapshot();
@@ -10022,6 +10048,7 @@
         const res = applyWorkStateSnapshot(entry, true);
         if (res.ok) {
             undoViewSnapshot = null;
+            currentViewGlobalSaved = false;
             showFbeToast('已撤销到上一版视图');
         } else {
             showFbeToast(res.message);
@@ -10032,6 +10059,7 @@
 
     function applyViewSettingEntry(entry) {
         captureUndoViewSnapshot();
+        currentViewGlobalSaved = false;
         const res = applyWorkStateSnapshot(entry, true);
         showFbeToast(res.message);
         workStateUIHandles?.render?.();
@@ -11756,7 +11784,7 @@
         if (items.length === 0) {
             const empty = document.createElement('div');
             empty.className = 'fbe-marks-note';
-            empty.textContent = '还没有保存视图。先在「当前视图」调好内容，点「保存为视图」。';
+            empty.textContent = '还没有保存视图。先在「当前视图」调好内容，点「保存当前视图」。';
             listEl.append(empty);
             return items;
         }
@@ -11880,7 +11908,11 @@
         currentBlock.className = 'fbe-ws-current';
         const currentTitle = document.createElement('div');
         currentTitle.className = 'fbe-ws-saved-title';
-        currentTitle.textContent = '当前视图';
+        const currentTitleText = document.createElement('span');
+        currentTitleText.textContent = '当前视图';
+        const currentStatus = document.createElement('span');
+        currentStatus.className = 'fbe-ws-current-status';
+        currentTitle.append(currentTitleText, currentStatus);
         const currentDetailEl = document.createElement('div');
         currentDetailEl.className = 'fbe-ws-detail';
         const currentActions = document.createElement('div');
@@ -11889,7 +11921,7 @@
         saveViewBtn.type = 'button';
         saveViewBtn.className = 'fbe-plugin-mini-btn';
         saveViewBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;';
-        saveViewBtn.textContent = '保存为视图';
+        saveViewBtn.textContent = '保存当前视图';
         saveViewBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
             const res = captureCurrentWorkStateSnapshot();
@@ -11923,9 +11955,7 @@
         const savedLabel = document.createElement('span');
         savedLabel.textContent = '保存视图';
         savedLabel.className = 'fbe-ws-saved-label';
-        const savedCount = document.createElement('span');
-        savedCount.className = 'fbe-ws-saved-count';
-        savedHead.append(savedLabel, savedCount);
+        savedHead.append(savedLabel);
 
         const listEl = document.createElement('div');
         listEl.className = 'fbe-ws-list';
@@ -11951,6 +11981,11 @@
             panel.style.top = `${Math.round(top)}px`;
         }
 
+        function syncCurrentStatus() {
+            currentStatus.textContent = currentViewGlobalSaved ? '已保存全局' : '仅个人可见';
+            currentStatus.classList.toggle('is-global', currentViewGlobalSaved);
+        }
+
         function renderCurrentViewDetail() {
             currentDetailEl.innerHTML = '';
             const snap = getInternalBitableSnapshot();
@@ -11972,10 +12007,6 @@
                 frozenColCount: prop.frozenColCount,
             });
             const detail = buildViewStateDetail(state, getFieldNameMap(snap.fields));
-            currentTitle.textContent = `当前视图 · ${cleanText(snap.activeView?.name || '') || '未命名'}`;
-            const conjunction = state.filterInfo.conjunction === 'or' ? '（满足任一）' : '（满足全部）';
-            appendViewDetailLine(currentDetailEl, '筛选', detail.filterLines.length ? `${detail.filterLines.join('；')}${conjunction}` : '无');
-            appendViewDetailLine(currentDetailEl, '分组', detail.groupLines.join('；'));
             appendViewDetailLine(currentDetailEl, '排序', detail.sortLines.join('；'));
             appendViewDetailLine(currentDetailEl, '行高', detail.rowHeightLevel == null ? '默认' : `等级 ${detail.rowHeightLevel}`);
             appendViewDetailLine(currentDetailEl, '冻结列', detail.frozenColCount ? `冻结 ${detail.frozenColCount} 列` : '无');
@@ -11993,7 +12024,7 @@
             const count = getCurrentViewSettingsList().length;
             badge.textContent = count > 99 ? '99+' : String(count);
             badge.hidden = count === 0;
-            savedCount.textContent = `（当前视图 ${count}）`;
+            syncCurrentStatus();
             if (isOpen) {
                 renderCurrentViewDetail();
                 renderWorkStateSnapshotList(listEl);
@@ -12514,7 +12545,7 @@
                     const wsSaveBtn = document.createElement('button');
                     wsSaveBtn.type = 'button';
                     wsSaveBtn.className = 'fbe-plugin-mini-btn';
-                    wsSaveBtn.textContent = '保存为视图';
+                    wsSaveBtn.textContent = '保存当前视图';
                     wsSaveBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
                         const res = captureCurrentWorkStateSnapshot();

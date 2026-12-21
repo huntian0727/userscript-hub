@@ -28,19 +28,22 @@ test('v0.25.0 view state detail renders explicit filter/sort/group/layout/hidden
 
 test('v0.25.0 view settings panel: current/saved sections, apply to global, undo, per-view scope', () => {
     assert.match(source, /titleEl\.textContent = '🎛 视图设置';/);
-    assert.match(source, /currentTitle\.textContent = '当前视图';/);
-    assert.match(source, /'保存为视图'/);
+    assert.match(source, /currentTitleText\.textContent = '当前视图';/);
+    assert.match(source, /'保存当前视图'/);
     assert.match(source, /'应用到全局'/);
     assert.match(source, /'撤销'/);
     assert.match(source, /title: '应用到全局'/);
     assert.match(source, /label: '确认应用', variant: 'danger'/);
     assert.match(source, /如非必要，请不要保存/);
+    assert.match(source, /fbe-modal-highlight/);
+    assert.match(source, /同步给所有协作者，所有人都将看到此视图/);
+    assert.match(source, /currentStatus\.textContent = currentViewGlobalSaved \? '已保存全局' : '仅个人可见';/);
     assert.match(source, /function applyUndoViewSnapshot\(\)/);
     assert.match(source, /function captureUndoViewSnapshot\(\)/);
     assert.match(source, /function applyViewSettingEntry\(entry\)/);
     assert.match(source, /function getCurrentViewSettingsKey\(/);
     assert.match(source, /function setCurrentViewSettingsList\(/);
-    assert.match(source, /savedCount\.textContent = `（当前视图 \$\{count\}）`;/);
+    assert.doesNotMatch(source, /savedCount\.textContent/);
     assert.match(source, /'应用'/);
     assert.match(source, /'删除'/);
 });
