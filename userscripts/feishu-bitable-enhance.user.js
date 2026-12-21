@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.2
-// @description  飞书多维表格增强脚本（v0.25.2，共 20 项功能）：补齐视图设置面板优化，去除保存视图条目开头的「表格 · 」前缀（兼容已保存旧条目），并增强多条保存视图卡片之间的视觉分隔；原「我的筛选」保存的筛选条件保持独立不变。
+// @version      0.25.3
+// @description  飞书多维表格增强脚本（v0.25.3，共 20 项功能）：隐藏已被「视图设置」继承的飞书顶部「你调整了筛选/排序/分组 清除 保存」提示条（后台仍保留供应用到全局调用），并在当前视图已保存全局时自动隐藏「应用到全局」按钮；原「我的筛选」保存的筛选条件保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.2';
+        : '0.25.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -5143,7 +5143,7 @@
         };
     }
 
-    function findViewSaveBarInfo() {
+    function findAllViewSaveBarInfos() {
         const contents = Array.from(document.querySelectorAll('.local-operation-notice-tag-content'))
             .filter(el => {
                 if (isFbeUiElement(el)) return false;
@@ -5153,15 +5153,23 @@
                 if (!hasViewChangeText) return false;
                 return isElementVisible(el) || el.dataset.fbeCollapsed === '1' || el.closest?.('[data-fbe-collapsed="1"]');
             });
-        const content = contents[0];
-        if (!content) return null;
-        const buttons = Array.from(content.querySelectorAll('button, [role="button"]')).filter(el => !isFbeUiElement(el));
-        const findButton = (re) => buttons.find(btn => re.test(cleanText(btn.textContent || '')) || re.test(btn.getAttribute?.('aria-label') || ''));
-        return {
-            content,
-            saveBtn: findButton(/^(Save|Save View|Save Changes|保存|保存视图|保存更改)$/i),
-            clearBtn: findButton(/^(Clear|Discard|Reset|清除|重置|恢复默认|取消修改)$/i),
-        };
+        return contents.map(content => {
+            const parentTag = content.closest?.('.local-operation-notice-tag');
+            const hideTargets = [content];
+            if (parentTag && parentTag !== content) hideTargets.push(parentTag);
+            const buttons = Array.from(content.querySelectorAll('button, [role="button"]')).filter(el => !isFbeUiElement(el));
+            const findButton = (re) => buttons.find(btn => re.test(cleanText(btn.textContent || '')) || re.test(btn.getAttribute?.('aria-label') || ''));
+            return {
+                content,
+                hideTargets,
+                saveBtn: findButton(/^(Save|Save View|Save Changes|保存|保存视图|保存更改)$/i),
+                clearBtn: findButton(/^(Clear|Discard|Reset|清除|重置|恢复默认|取消修改)$/i),
+            };
+        });
+    }
+
+    function findViewSaveBarInfo() {
+        return findAllViewSaveBarInfos()[0] || null;
     }
 
     function restoreCollapsedFilterBars() {
@@ -5404,19 +5412,41 @@
     }
 
     function applyGlobalSaveNow() {
+        const sourceViewKey = getCurrentViewKey(location.href);
         restoreCollapsedFilterBars();
         const barInfo = findViewSaveBarInfo();
         if (barInfo?.saveBtn) {
             const res = performViewSaveClick({ clickable: barInfo.saveBtn, summary: '当前视图设置' });
             if (res.ok) {
                 currentViewGlobalSaved = true;
+                currentViewHasUnsavedOverride = false;
+                globalSaveSuppressUntil = Date.now() + 3500;
                 showFbeToast('已保存当前视图到公共视图（已同步给所有协作者）');
+                setTimeout(() => {
+                    applyPersonalFilterCollapse();
+                }, 80);
+                setTimeout(() => {
+                    if (getCurrentViewKey(location.href) !== sourceViewKey) return;
+                    if (!findViewSaveBarInfo()?.saveBtn) {
+                        currentViewGlobalSaved = true;
+                        currentViewHasUnsavedOverride = false;
+                        workStateUIHandles?.render?.();
+                        return;
+                    }
+                    if (Date.now() >= globalSaveSuppressUntil) {
+                        currentViewGlobalSaved = false;
+                        applyPersonalFilterCollapse();
+                        workStateUIHandles?.render?.();
+                    }
+                }, 3600);
             } else {
+                applyPersonalFilterCollapse();
                 showFbeToast(res.error || '保存失败，请重试');
             }
             workStateUIHandles?.render?.();
             return;
         }
+        applyPersonalFilterCollapse();
         showFbeToast('未检测到飞书「保存视图」入口，请先调整视图或打开视图菜单手动保存');
     }
 
@@ -5498,8 +5528,15 @@
 
     function applyPersonalFilterCollapse() {
         if (Date.now() < suppressFilterCacheSyncUntil) return;
-        restoreCollapsedFilterBars();
         removePersonalFilterChip();
+        if (settings.workStateSnapshots !== true) {
+            restoreCollapsedFilterBars();
+            return;
+        }
+        const bars = findAllViewSaveBarInfos();
+        for (const barInfo of bars) {
+            collapseFilterBar(barInfo);
+        }
     }
 
     function syncFilterCacheFromCurrentView() {
@@ -8569,10 +8606,13 @@
             lastSeenViewKey = nextKey;
             saveGraceUntil = 0;
             saveGraceViewKey = '';
+            globalSaveSuppressUntil = 0;
+            currentViewHasUnsavedOverride = false;
             closeActiveModal();
             lastColorOverlaySig = '';
             renderGridColorOverlay(true);
             cellColorUIHandles?.render?.();
+            workStateUIHandles?.render?.();
         }
     }
 
@@ -10017,7 +10057,23 @@
     }
 
     let undoViewSnapshot = null;
-    let currentViewGlobalSaved = false;
+    let currentViewGlobalSaved = true;
+    let currentViewHasUnsavedOverride = false;
+    let globalSaveSuppressUntil = 0;
+
+    function syncCurrentViewGlobalState() {
+        if (Date.now() < globalSaveSuppressUntil) return currentViewGlobalSaved;
+        const hasLocalBar = Boolean(findViewSaveBarInfo()?.saveBtn);
+        if (hasLocalBar) {
+            currentViewGlobalSaved = false;
+            currentViewHasUnsavedOverride = false;
+        } else if (currentViewHasUnsavedOverride) {
+            currentViewGlobalSaved = false;
+        } else {
+            currentViewGlobalSaved = true;
+        }
+        return currentViewGlobalSaved;
+    }
 
     function captureUndoViewSnapshot() {
         const snap = getInternalBitableSnapshot();
@@ -10052,6 +10108,8 @@
         if (res.ok) {
             undoViewSnapshot = null;
             currentViewGlobalSaved = false;
+            currentViewHasUnsavedOverride = true;
+            globalSaveSuppressUntil = 0;
             showFbeToast('已撤销到上一版视图');
         } else {
             showFbeToast(res.message);
@@ -10063,6 +10121,8 @@
     function applyViewSettingEntry(entry) {
         captureUndoViewSnapshot();
         currentViewGlobalSaved = false;
+        currentViewHasUnsavedOverride = true;
+        globalSaveSuppressUntil = 0;
         const res = applyWorkStateSnapshot(entry, true);
         showFbeToast(res.message);
         workStateUIHandles?.render?.();
@@ -11994,8 +12054,10 @@
         }
 
         function syncCurrentStatus() {
+            syncCurrentViewGlobalState();
             currentStatus.textContent = currentViewGlobalSaved ? '已保存全局' : '仅个人可见';
             currentStatus.classList.toggle('is-global', currentViewGlobalSaved);
+            globalBtn.hidden = currentViewGlobalSaved;
         }
 
         function renderCurrentViewDetail() {
@@ -13208,9 +13270,9 @@
             runFilterCacheTick();
         } else {
             document.querySelectorAll('.fbe-filter-snapshot-panel').forEach(el => el.remove());
-            restoreCollapsedFilterBars();
             removePersonalFilterChip();
         }
+        applyPersonalFilterCollapse();
         if (settings.filterOnlyVisibleFields) {
             scheduleFilterFieldPickerScan();
         } else {
@@ -13287,6 +13349,9 @@
                     if (settings.filterSnapshots) {
                         scheduleFilterSnapshotPanelScan();
                     }
+                    if (settings.workStateSnapshots && (node.matches?.('.local-operation-notice-tag, .local-operation-notice-tag-content') || node.querySelector?.('.local-operation-notice-tag-content'))) {
+                        applyPersonalFilterCollapse();
+                    }
                     if (settings.filterOnlyVisibleFields) {
                         scheduleFilterFieldPickerScan();
                     }
@@ -13331,6 +13396,7 @@
         applyPinnedFavoritesInRecentSection();
         scanAndInjectRecentPeople();
         scanAndInjectFilterSnapshotPanel();
+        applyPersonalFilterCollapse();
         scanFilterVisibleFieldControls();
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
@@ -13491,6 +13557,7 @@
             if (document.hidden) return;
             checkViewChanged();
             runFilterCacheTick();
+            if (settings.workStateSnapshots) applyPersonalFilterCollapse();
             autoRecordSchemaSnapshotTick();
             renderGridMarkRail();
             renderGridColorOverlay(false);
