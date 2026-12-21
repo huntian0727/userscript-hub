@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.3
-// @description  飞书多维表格增强脚本（v0.25.3，共 20 项功能）：隐藏已被「视图设置」继承的飞书顶部「你调整了筛选/排序/分组 清除 保存」提示条（后台仍保留供应用到全局调用），并在当前视图已保存全局时自动隐藏「应用到全局」按钮；原「我的筛选」保存的筛选条件保持独立不变。
+// @version      0.25.4
+// @description  飞书多维表格增强脚本（v0.25.4，共 20 项功能）：精简「视图设置 → 当前视图」区域，不再展示排序、行高、冻结列、隐藏字段明细，仅保留状态与操作按钮；保存视图卡片仍完整展示存档内容；原「我的筛选」保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.3';
+        : '0.25.4';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -11985,8 +11985,6 @@
         const currentStatus = document.createElement('span');
         currentStatus.className = 'fbe-ws-current-status';
         currentTitle.append(currentTitleText, currentStatus);
-        const currentDetailEl = document.createElement('div');
-        currentDetailEl.className = 'fbe-ws-detail';
         const currentActions = document.createElement('div');
         currentActions.className = 'fbe-ws-actions';
         const saveViewBtn = document.createElement('button');
@@ -12020,7 +12018,7 @@
             applyUndoViewSnapshot();
         });
         currentActions.append(saveViewBtn, globalBtn, undoBtn);
-        currentBlock.append(currentTitle, currentDetailEl, currentActions);
+        currentBlock.append(currentTitle, currentActions);
 
         const savedHead = document.createElement('div');
         savedHead.className = 'fbe-ws-saved-title';
@@ -12060,33 +12058,6 @@
             globalBtn.hidden = currentViewGlobalSaved;
         }
 
-        function renderCurrentViewDetail() {
-            currentDetailEl.innerHTML = '';
-            const snap = getInternalBitableSnapshot();
-            if (!snap) {
-                appendViewDetailLine(currentDetailEl, '状态', '读取当前视图中…');
-                return;
-            }
-            const prop = snap.activeView.property || {};
-            const allFields = Array.isArray(snap.ams?.activeViewAllFields) ? snap.ams.activeViewAllFields : Object.keys(snap.fields || {});
-            const visibleSet = new Set(Array.isArray(snap.ams?.activeViewVisibleFields) ? snap.ams.activeViewVisibleFields : allFields);
-            const hiddenFieldIds = allFields.filter(id => !visibleSet.has(id));
-            const state = sanitizeWorkStateSnapshot({
-                filterInfo: prop.filterInfo,
-                sortInfo: prop.sortInfo,
-                autoSort: prop.autoSort,
-                group: prop.group,
-                hiddenFieldIds,
-                rowHeightLevel: prop.rowHeightLevel,
-                frozenColCount: prop.frozenColCount,
-            });
-            const detail = buildViewStateDetail(state, getFieldNameMap(snap.fields));
-            appendViewDetailLine(currentDetailEl, '排序', detail.sortLines.join('；'));
-            appendViewDetailLine(currentDetailEl, '行高', detail.rowHeightLevel == null ? '默认' : `等级 ${detail.rowHeightLevel}`);
-            appendViewDetailLine(currentDetailEl, '冻结列', detail.frozenColCount ? `冻结 ${detail.frozenColCount} 列` : '无');
-            appendViewDetailLine(currentDetailEl, '隐藏字段', detail.hiddenFields.join('、'));
-        }
-
         function render() {
             const enabled = settings.workStateSnapshots === true;
             btn.hidden = !enabled;
@@ -12100,7 +12071,6 @@
             badge.hidden = count === 0;
             syncCurrentStatus();
             if (isOpen) {
-                renderCurrentViewDetail();
                 renderWorkStateSnapshotList(listEl);
                 placePanel();
             }
