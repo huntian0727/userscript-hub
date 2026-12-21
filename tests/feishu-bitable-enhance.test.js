@@ -143,11 +143,23 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.30.7 release and preserves hub update URLs', () => {
+test('filter rows preserve long conditions and literal separators without the duplicate status', () => {
+    const long = '项目 · 甲'.repeat(25);
+    const lines = helpers.filterConditionLines([
+        {fieldId:'名称', operator:'is', value:long},
+        {fieldId:'日期', operator:'is', value:'Today'}
+    ]);
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].endsWith(long));
+    assert.ok(lines[1].endsWith('Today'));
+    assert.doesNotMatch(source, /fbe-filter-snapshot-status/);
+});
+
+test('metadata defines v0.30.8 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.30.7');
+    assert.equal(meta.version, '0.30.8');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');

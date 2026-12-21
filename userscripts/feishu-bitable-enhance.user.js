@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.7
-// @description  飞书多维表格增强脚本（v0.30.7，共 20 项功能）：配置备份中「我的筛选」两处标签改为「我的筛选 · 快照」「我的筛选 · 缓存」以作区分；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.8
+// @description  飞书多维表格增强脚本（v0.30.8，共 20 项功能）：我的筛选逐条换行显示完整条件，移除底部重复提示；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.7';
+        : '0.30.8';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -1251,7 +1251,7 @@
         };
     }
 
-    function summarizeFilterSnapshot(conditions, fieldNameById = {}) {
+    function filterConditionLines(conditions, fieldNameById = {}) {
         const parts = [];
         for (const cond of Array.isArray(conditions) ? conditions : []) {
             if (!cond || typeof cond !== 'object') continue;
@@ -1273,7 +1273,11 @@
             const piece = [fieldName, opLabel, valueText].filter(Boolean).join(' ');
             if (piece) parts.push(piece);
         }
-        const summary = parts.join(' · ');
+        return parts;
+    }
+
+    function summarizeFilterSnapshot(conditions, fieldNameById = {}) {
+        const summary = filterConditionLines(conditions, fieldNameById).join(' · ');
         if (!summary) return '筛选快照';
         return summary.length > 60 ? `${summary.slice(0, 57)}…` : summary;
     }
@@ -3189,6 +3193,7 @@
             recordPersonUsage,
             getTopRecentPeople,
             sanitizeFilterInfoSnapshot,
+            filterConditionLines,
             summarizeFilterSnapshot,
             normalizeFilterSnapshots,
             canonicalFilterCondition,
@@ -5001,7 +5006,6 @@
     let filterCacheRestoreRetries = new Map();
     let filterCacheRestoreLastError = '';
     let suppressFilterCacheSyncUntil = 0;
-    let filterSnapshotPanelStatus = '';
     let filterSnapshotPanelScanScheduled = false;
     let fbeToastTimer = 0;
 
@@ -5070,11 +5074,6 @@
                 current.style.pointerEvents = 'none';
             }
         }, duration);
-    }
-
-    function setFilterSnapshotPanelStatus(message) {
-        filterSnapshotPanelStatus = message || '';
-        renderFilterSnapshotPanelBlock();
     }
 
     function saveFilterSnapshots(nextList) {
@@ -5893,14 +5892,22 @@
             if (currentAccountKey && item.accountKey && item.accountKey !== currentAccountKey) return false;
             return doesFilterSnapshotBelongToTable(item, currentTableKey, currentTableId);
         });
+        const labels = new Map(visibleSnapshots.map(item => {
+            const conditions = item.filterInfo.conditions;
+            const names = {};
+            for (const { fieldId } of conditions) {
+                const field = snap?.fields?.[fieldId];
+                names[fieldId] = field?.name || field?._name || fieldId;
+            }
+            return [item.id, filterConditionLines(conditions, names).join('\n') || item.name];
+        }));
         const currentViewCacheKey = getFilterCacheViewKey(snap);
         const hasPendingCacheRetry = Boolean(currentViewCacheKey && filterCache[currentViewCacheKey] && filterCacheRestoreLastError);
         for (const block of blocks) {
             if (!block || !block.isConnected) continue;
             const signature = JSON.stringify([
                 currentTableKey,
-                visibleSnapshots.map(item => [item.id, item.name]),
-                filterSnapshotPanelStatus,
+                visibleSnapshots.map(item => [item.id, labels.get(item.id)]),
                 hasPendingCacheRetry ? filterCacheRestoreLastError : '',
             ]);
             if (block.dataset.signature === signature) continue;
@@ -5920,7 +5927,6 @@
                 event.preventDefault();
                 event.stopPropagation();
                 const res = captureCurrentFilterSnapshot();
-                setFilterSnapshotPanelStatus(res.message);
                 showFbeToast(res.message);
             });
             header.append(title, saveBtn);
@@ -5939,8 +5945,8 @@
                     row.dataset.snapshotId = snapshot.id;
                     const nameEl = document.createElement('span');
                     nameEl.className = 'fbe-filter-snapshot-name';
-                    nameEl.textContent = snapshot.name;
-                    nameEl.title = snapshot.name;
+                    nameEl.textContent = labels.get(snapshot.id);
+                    nameEl.title = nameEl.textContent;
                     const applyBtn = document.createElement('button');
                     applyBtn.type = 'button';
                     applyBtn.className = 'fbe-filter-snapshot-btn';
@@ -5949,7 +5955,6 @@
                         event.preventDefault();
                         event.stopPropagation();
                         const res = applyFilterSnapshotById(snapshot.id);
-                        setFilterSnapshotPanelStatus(res.message);
                         showFbeToast(res.message);
                     });
                     const delBtn = document.createElement('button');
@@ -5966,13 +5971,11 @@
                         if (Object.keys(nextCache).length !== Object.keys(filterCache).length) {
                             saveFilterCache(nextCache);
                         }
-                        setFilterSnapshotPanelStatus(`已删除「${snapshot.name}」`);
                         showFbeToast(`已删除我的筛选「${snapshot.name}」`, 6500, {
                             label: snapshot.name,
                             restore: () => {
                                 saveFilterSnapshots(prevSnapshots);
                                 saveFilterCache(prevCache);
-                                setFilterSnapshotPanelStatus(`已恢复「${snapshot.name}」`);
                             },
                         });
                     });
@@ -5996,18 +5999,14 @@
                     event.preventDefault();
                     event.stopPropagation();
                     const res = maybeRestoreFilterCache(true);
-                    if (res?.message) setFilterSnapshotPanelStatus(res.message);
+                    if (res?.message) showFbeToast(res.message);
+                    renderFilterSnapshotPanelBlock();
                 });
                 retryRow.append(retryMsg, retryBtn);
                 list.append(retryRow);
             }
 
-            const statusEl = document.createElement('div');
-            statusEl.className = 'fbe-filter-snapshot-status';
-            statusEl.textContent = filterSnapshotPanelStatus;
-            statusEl.hidden = !filterSnapshotPanelStatus;
-
-            block.append(header, list, statusEl);
+            block.append(header, list);
         }
     }
 
@@ -8333,6 +8332,8 @@
             /* Personal filter snapshots block inside Feishu filter panel (Apple UI) */
             .fbe-filter-snapshot-panel {
                 box-sizing: border-box;
+                min-width: 0;
+                max-width: 100%;
                 margin: 12px 4px 4px;
                 padding: 14px 14px 12px;
                 border-radius: 16px;
@@ -8379,8 +8380,10 @@
             }
             .fbe-filter-snapshot-list {
                 display: grid;
+                grid-template-columns: minmax(0, 1fr);
                 gap: 6px;
-                max-height: 172px;
+                max-height: min(36vh, 260px);
+                overflow-x: hidden;
                 overflow-y: auto;
                 padding: 2px;
                 margin: 0 -2px;
@@ -8393,6 +8396,7 @@
             }
             .fbe-filter-snapshot-row {
                 display: flex;
+                min-width: 0;
                 align-items: center;
                 gap: 8px;
                 padding: 9px 12px;
@@ -8409,9 +8413,9 @@
             .fbe-filter-snapshot-name {
                 flex: 1;
                 min-width: 0;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
+                white-space: pre-line;
+                overflow-wrap: anywhere;
+                line-height: 1.5;
                 color: #1c1c1e;
                 font-size: 13px;
                 font-weight: 500;
@@ -8443,16 +8447,6 @@
             .fbe-filter-snapshot-btn.is-remove:hover {
                 background: rgba(255, 59, 48, 0.16);
                 color: #e0352b;
-            }
-            .fbe-filter-snapshot-status {
-                margin-top: 8px;
-                color: #007aff;
-                font-size: 11.5px;
-                line-height: 1.4;
-                overflow-wrap: anywhere;
-            }
-            .fbe-filter-snapshot-status[hidden] {
-                display: none !important;
             }
 
             /* Filter panel inline toggle: hide / show hidden fields in the field dropdown */
@@ -9287,7 +9281,6 @@
                     onClick: () => {
                         const res = captureCurrentFilterSnapshot();
                         if (res.ok) {
-                            setFilterSnapshotPanelStatus(`已个人保存为快照「${res.snapshot.name}」`);
                             showFbeToast(`已个人保存为快照「${res.snapshot.name}」，未修改公共视图`);
                             applyPersonalFilterCollapse();
                         } else {
