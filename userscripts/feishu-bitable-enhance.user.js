@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.29.1
-// @description  飞书多维表格增强脚本（v0.29.1，共 20 项功能）：统计上报改为原生 fetch（无需新增 @connect 授权，升级与使用全程无弹窗打扰）；接入飞书多维表格管理后台与底部常驻「问题反馈」表单入口。
+// @version      0.29.2
+// @description  飞书多维表格增强脚本（v0.29.2，共 20 项功能）：统计上报新增姓名与企业邮箱（来自飞书本地缓存，不采集手机号），继续使用原生 fetch 静默上报无授权弹窗。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.29.1';
+        : '0.29.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -3092,9 +3092,29 @@
         return null;
     }
 
+    function parseBitableUserCacheProfile(raw) {
+        try {
+            const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            const u = obj?.userInfo || null;
+            if (!u || typeof u !== 'object') return { userName: '', userEmail: '' };
+            const dn = u.display_name;
+            const userName = String(
+                (dn && typeof dn === 'object')
+                    ? (dn.value || dn.i18n_value?.zh_cn || dn.i18n_value?.en_us || '')
+                    : (dn || '')
+            ).trim();
+            const userEmail = String(u.email || '').trim();
+            return { userName, userEmail };
+        } catch {
+            return { userName: '', userEmail: '' };
+        }
+    }
+
     function buildTelemetryPayload({
         eventType = '每日活跃',
         userId = '',
+        userName = '',
+        userEmail = '',
         tenantId = '',
         deviceId = '',
         version = '',
@@ -3108,6 +3128,8 @@
         return {
             eventKey: `${eventType}|${uid}|${version}|${day}`,
             userId: uid,
+            userName: String(userName || '').trim(),
+            userEmail: String(userEmail || '').trim(),
             eventType: String(eventType || '每日活跃'),
             scriptVersion: String(version || ''),
             deviceId: String(deviceId || ''),
@@ -3227,6 +3249,7 @@
             resolveThemeFromSignals,
             detectBrowserEnvLabel,
             decideTelemetryEvent,
+            parseBitableUserCacheProfile,
             buildTelemetryPayload,
             buildFeedbackFormUrl,
             FILTER_OPERATOR_LABELS,
@@ -12059,7 +12082,19 @@
         const u = hostWin?.User || hostWin?.__INITIAL_STATE__?.user || null;
         const userId = String(u?.id || u?.user_id || u?.userId || '').trim();
         const tenantId = String(u?.tenantId || u?.tenant_id || '').trim();
-        return { userId, tenantId };
+        let userName = '';
+        let userEmail = '';
+        try {
+            const rawCache = (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function')
+                ? localStorage.getItem('bitable_spa_next_user_cache')
+                : null;
+            if (rawCache) {
+                const profile = parseBitableUserCacheProfile(rawCache);
+                userName = profile.userName;
+                userEmail = profile.userEmail;
+            }
+        } catch { /* ignore storage access errors */ }
+        return { userId, tenantId, userName, userEmail };
     }
 
     function getEnabledFeatureLabelsForTelemetry() {
@@ -12108,10 +12143,12 @@
         state.lastAttemptEvent = eventType;
         writeStorage(TELEMETRY_STATE_KEY, state);
 
-        const { userId, tenantId } = readFeishuUserIdentity();
+        const { userId, tenantId, userName, userEmail } = readFeishuUserIdentity();
         const payload = buildTelemetryPayload({
             eventType,
             userId,
+            userName,
+            userEmail,
             tenantId,
             deviceId: state.deviceId,
             version: LOCAL_VERSION,
@@ -13761,7 +13798,7 @@
         hubLink.rel = 'noopener noreferrer';
         hubLink.className = 'fbe-hub-link';
         hubLink.textContent = '安装中心';
-        hubLink.title = '统计说明：仅上报用户ID、脚本版本与功能开关状态用于内部统计，绝不采集任何表格数据';
+        hubLink.title = '统计说明：仅上报用户ID、姓名、企业邮箱、脚本版本与功能开关状态用于内部统计，不采集手机号与任何表格数据';
 
         footerLinks.append(feedbackBtn, hubLink);
         footer.append(updateGroup, footerLinks);

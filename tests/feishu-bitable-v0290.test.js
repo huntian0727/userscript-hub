@@ -32,12 +32,25 @@ test('v0.29.0 telemetry helpers classify events, dedupe same-day attempts, and f
     assert.equal(helpers.decideTelemetryEvent({ installedAt: '2026-12-20T00:00:00Z', lastVersion: '0.29.0', lastDailyDate: '2026-12-20' }, '0.29.0', '2026-12-21'), '每日活跃');
     assert.equal(helpers.decideTelemetryEvent({ installedAt: '2026-12-20T00:00:00Z', lastVersion: '0.29.0', lastDailyDate: '2026-12-21' }, '0.29.0', '2026-12-21'), null);
 
+    const profile = helpers.parseBitableUserCacheProfile(JSON.stringify({
+        userInfo: {
+            display_name: { value: '张三', i18n_value: { zh_cn: '张三', en_us: 'San Zhang' } },
+            email: 'zhangsan@baili-pharm.com',
+            mobile: '13800000000',
+        },
+    }));
+    assert.deepEqual(profile, { userName: '张三', userEmail: 'zhangsan@baili-pharm.com' });
+    assert.deepEqual(helpers.parseBitableUserCacheProfile('invalid json'), { userName: '', userEmail: '' });
+    assert.doesNotMatch(source, /userInfo\.mobile|\bu\.mobile\b/);
+
     const payload = helpers.buildTelemetryPayload({
         eventType: '首次安装',
         userId: '7625811570588765142',
+        userName: '张三',
+        userEmail: 'zhangsan@baili-pharm.com',
         tenantId: '7412845742786789404',
         deviceId: 'dev_abc',
-        version: '0.29.0',
+        version: '0.29.2',
         browserEnv: 'Chrome / Windows',
         enabledLabels: ['公共视图防乱改', '我的筛选'],
         todayKey: '2026-12-21',
@@ -52,10 +65,14 @@ test('v0.29.0 telemetry helpers classify events, dedupe same-day attempts, and f
         'reportDate',
         'scriptVersion',
         'tenantId',
+        'userEmail',
         'userId',
+        'userName',
     ]);
     assert.equal(payload.enabledCount, 2);
     assert.equal(payload.userId, '7625811570588765142');
+    assert.equal(payload.userName, '张三');
+    assert.equal(payload.userEmail, 'zhangsan@baili-pharm.com');
 });
 
 test('v0.29.0 buildFeedbackFormUrl encodes prefill parameters safely', () => {

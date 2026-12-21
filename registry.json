@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.29.1，共 20 项功能）：统计上报改为原生 fetch（无需新增 @connect 授权，升级与使用全程无弹窗打扰）；接入飞书多维表格管理后台与底部常驻「问题反馈」表单入口。",
+      "description": "飞书多维表格增强脚本（v0.29.2，共 20 项功能）：统计上报新增姓名与企业邮箱（来自飞书本地缓存，不采集手机号），继续使用原生 fetch 静默上报无授权弹窗。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.29.1",
+      "channel": "正式发布 · v0.29.2",
       "enabled": true
     }
   ]
