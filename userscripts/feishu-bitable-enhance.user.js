@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.29.2
-// @description  飞书多维表格增强脚本（v0.29.2，共 20 项功能）：统计上报新增姓名与企业邮箱（来自飞书本地缓存，不采集手机号），继续使用原生 fetch 静默上报无授权弹窗。
+// @version      0.29.3
+// @description  飞书多维表格增强脚本（v0.29.3，共 20 项功能）：每次刷新多维表页面都会自动检查最新版本，并按当前本地版本号重算缓存状态，彻底避免升级后仍误显「有更新」。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.29.2';
+        : '0.29.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -403,6 +403,12 @@
             remoteVersion: cleanText(raw.remoteVersion || '').slice(0, 40),
             checkedAt: Number(raw.checkedAt) || 0,
         };
+    }
+
+    function resolveCachedUpdateBadgeStatus(cached, localVersion) {
+        const normalized = normalizeUpdateCheckCache(cached);
+        if (!normalized || normalized.status === 'error' || !normalized.remoteVersion) return null;
+        return resolveUpdateCheckStatus(normalized.remoteVersion, localVersion);
     }
 
     function normalizeSettings(raw) {
@@ -3159,6 +3165,7 @@
             getLocalDateKey,
             resolveUpdateCheckStatus,
             normalizeUpdateCheckCache,
+            resolveCachedUpdateBadgeStatus,
             normalizeSettings,
             isFieldRowVisible,
             findFieldConfigRows,
@@ -13827,6 +13834,8 @@
         }
 
         let updateCheckInFlight = false;
+        let updateCheckCompletedThisLoad = false;
+        let lastUpdateCheckResult = null;
 
         function applyUpdateBadge(cache) {
             if (!cache || (cache.status !== 'update' && cache.status !== 'latest' && cache.status !== 'error')) {
@@ -13865,6 +13874,8 @@
 
         function finishUpdateCheck(result, message) {
             updateCheckInFlight = false;
+            updateCheckCompletedThisLoad = true;
+            lastUpdateCheckResult = result;
             updateBtn.disabled = false;
             updateBtn.textContent = '检查更新';
             saveUpdateCheckResult(result);
@@ -13930,14 +13941,12 @@
             });
         }
 
-        function runDailyUpdateCheck() {
-            const today = getLocalDateKey(new Date());
-            const cached = normalizeUpdateCheckCache(readStorage(UPDATE_CHECK_STORAGE_KEY, null));
-            if (cached && cached.date === today) {
-                applyUpdateBadge(cached);
+        function runStartupUpdateCheck({ force = false } = {}) {
+            const cachedStatus = resolveCachedUpdateBadgeStatus(readStorage(UPDATE_CHECK_STORAGE_KEY, null), LOCAL_VERSION);
+            applyUpdateBadge(cachedStatus);
+            if (!force && updateCheckCompletedThisLoad && lastUpdateCheckResult?.status !== 'error') {
                 return;
             }
-            applyUpdateBadge(null);
             performUpdateCheck({ auto: true });
         }
 
@@ -13951,7 +13960,6 @@
             window.open(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener');
             setStatus('已打开脚本更新安装页。');
         });
-        runDailyUpdateCheck();
 
         let drag = null;
         let suppressClick = false;
@@ -14008,7 +14016,7 @@
                 syncFeishuPageTheme();
                 shortcutHandles?.close?.();
                 workStateQuickHandles?.close?.();
-                runDailyUpdateCheck();
+                runStartupUpdateCheck();
                 recordMarksUIHandles?.render?.();
                 cellColorUIHandles?.render?.();
                 workStateUIHandles?.render?.();
@@ -14155,7 +14163,7 @@
         ensureFeishuThemeObserver();
         renderMenu();
         restorePosition();
-        runDailyUpdateCheck();
+        runStartupUpdateCheck({ force: true });
     }
 
     // =========================================================================

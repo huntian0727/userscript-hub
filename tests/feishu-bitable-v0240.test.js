@@ -25,6 +25,20 @@ test('v0.24.0 update check helpers: local date key, status resolution, cache nor
     assert.equal(helpers.normalizeUpdateCheckCache({ date: 'bad', status: 'latest' }), null);
     assert.equal(helpers.normalizeUpdateCheckCache({ date: '2026-12-21', status: 'unknown' }), null);
     assert.equal(helpers.normalizeUpdateCheckCache(null), null);
+
+    // Stale "update" cache must be recomputed against current localVersion so upgrading never keeps showing "有更新".
+    assert.deepEqual(
+        helpers.resolveCachedUpdateBadgeStatus({ date: '2026-12-21', status: 'update', remoteVersion: '0.29.3' }, '0.29.3'),
+        { status: 'latest', remoteVersion: '0.29.3' }
+    );
+    assert.deepEqual(
+        helpers.resolveCachedUpdateBadgeStatus({ date: '2026-12-21', status: 'update', remoteVersion: '0.29.4' }, '0.29.3'),
+        { status: 'update', remoteVersion: '0.29.4' }
+    );
+    assert.equal(
+        helpers.resolveCachedUpdateBadgeStatus({ date: '2026-12-21', status: 'error', remoteVersion: '' }, '0.29.3'),
+        null
+    );
 });
 
 test('v0.24.0 layout wiring: work state left of filter chip slot, shortcut inside header, daily update badge', () => {
@@ -41,18 +55,19 @@ test('v0.24.0 layout wiring: work state left of filter chip slot, shortcut insid
     assert.match(source, /\.fbe-menu-header \{[\s\S]*?justify-content: flex-start;/);
     assert.match(source, /\.fbe-shortcut-btn \{[\s\S]*?position: static;/);
 
-    // Daily first-open update check + status badge after update button.
+    // Check for updates on every page refresh (recomputing cached badge against LOCAL_VERSION).
     assert.match(source, /UPDATE_CHECK_STORAGE_KEY = 'fbe_update_check_v1'/);
     assert.match(source, /const updateGroup = document\.createElement\('span'\);/);
     assert.match(source, /updateGroup\.append\(updateBtn, updateBadge\)/);
-    assert.match(source, /function runDailyUpdateCheck\(\)/);
+    assert.match(source, /function runStartupUpdateCheck\(\{ force = false \} = \{\}\)/);
     assert.match(source, /function performUpdateCheck\(\{ auto = false \} = \{\}\)/);
     assert.match(source, /performUpdateCheck\(\{ auto: true \}\)/);
-    assert.match(source, /cached\.date === today/);
+    assert.doesNotMatch(source, /cached\.date === today/);
+    assert.match(source, /resolveCachedUpdateBadgeStatus\(readStorage\(UPDATE_CHECK_STORAGE_KEY, null\), LOCAL_VERSION\)/);
     assert.match(source, /cache\.status === 'update'\s*\?\s*'有更新'/);
     assert.match(source, /'已是最新'/);
     assert.match(source, /fbe-update-badge\.is-update/);
     assert.match(source, /fbe-update-badge\.is-latest/);
-    assert.match(source, /if \(open\) \{[\s\S]{0,160}runDailyUpdateCheck\(\);/);
-    assert.match(source, /restorePosition\(\);\s*runDailyUpdateCheck\(\);/);
+    assert.match(source, /if \(open\) \{[\s\S]{0,160}runStartupUpdateCheck\(\);/);
+    assert.match(source, /restorePosition\(\);\s*runStartupUpdateCheck\(\{ force: true \}\);/);
 });
