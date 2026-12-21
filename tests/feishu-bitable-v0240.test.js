@@ -58,16 +58,16 @@ test('v0.24.0 layout wiring: work state left of filter chip slot, shortcut insid
     // Check for updates on every page refresh (recomputing cached badge against LOCAL_VERSION).
     assert.match(source, /UPDATE_CHECK_STORAGE_KEY = 'fbe_update_check_v1'/);
     assert.match(source, /const updateGroup = document\.createElement\('span'\);/);
-    assert.match(source, /updateGroup\.append\(updateBtn, updateBadge\)/);
+    assert.match(source, /updateGroup\.append\(updateBadge\)/);
     assert.match(source, /function runStartupUpdateCheck\(\{ force = false \} = \{\}\)/);
     assert.match(source, /function performUpdateCheck\(\{ auto = false \} = \{\}\)/);
     assert.match(source, /performUpdateCheck\(\{ auto: true \}\)/);
     assert.doesNotMatch(source, /cached\.date === today/);
     assert.match(source, /resolveCachedUpdateBadgeStatus\(readStorage\(UPDATE_CHECK_STORAGE_KEY, null\), LOCAL_VERSION\)/);
-    assert.match(source, /cache\.status === 'update'\s*\?\s*'有更新'/);
-    assert.match(source, /'已是最新'/);
+    assert.match(source, /cache\.status !== 'update'/);
+    assert.match(source, /updateBadge\.textContent = '有更新';/);
     assert.match(source, /fbe-update-badge\.is-update/);
-    assert.match(source, /fbe-update-badge\.is-latest/);
+    assert.doesNotMatch(source, /已是最新|检查失败|is-latest|is-error|fbe-update-btn/);
     assert.match(source, /if \(open\) \{[\s\S]{0,160}runStartupUpdateCheck\(\);/);
     assert.match(source, /restorePosition\(\);\s*runStartupUpdateCheck\(\{ force: true \}\);/);
 });

@@ -13,5 +13,5 @@ test('v0.24.2 removes forced-reinstall message and keeps update check passive', 
     assert.doesNotMatch(source, /8 秒内再次点击/);
     assert.match(source, /if \(!auto && result\.status === 'latest'\) \{\s*finishUpdateCheck\(result, ''\);\s*return;\s*\}/);
     assert.match(source, /finishUpdateCheck\(result, message\) \{[\s\S]*?setStatus\(message \|\| ''\);/);
-    assert.match(source, /updateBtn\.addEventListener\('click', \(\) => \{\s*performUpdateCheck\(\{ auto: false \}\);\s*\}\);/);
+    assert.doesNotMatch(source, /updateBtn|fbe-update-btn/);
 });

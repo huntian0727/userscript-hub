@@ -10,8 +10,8 @@ const source = fs.readFileSync(userscriptPath, 'utf8');
 test('v0.24.1 update flow: check button only checks; clickable status badge opens update page', () => {
     // Badge is a real clickable button only when an update exists.
     assert.match(source, /const updateBadge = document\.createElement\('button'\);/);
-    assert.match(source, /updateBadge\.disabled = !clickable;/);
-    assert.match(source, /is-\$\{cache\.status\}\$\{clickable \? ' is-clickable' : ''\}/);
+    assert.match(source, /updateBadge\.disabled = false;/);
+    assert.match(source, /fbe-update-badge is-update is-clickable/);
     assert.match(source, /updateBadge\.addEventListener\('click'/);
     assert.match(source, /if \(updateBadge\.disabled \|\| !updateBadge\.classList\.contains\('is-update'\)\) return;/);
     assert.match(source, /updateBadge\.addEventListener\('click'[\s\S]{0,220}window\.open\(SCRIPT_DOWNLOAD_URL, '_blank', 'noopener'\);/);

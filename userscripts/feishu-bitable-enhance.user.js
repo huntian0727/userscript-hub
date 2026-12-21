@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.2
-// @description  飞书多维表格增强脚本（v0.30.2，共 20 项功能）：菜单底部「安装中心」改为「使用说明」（跳转到公司内部飞书说明文档）；更新检查与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.3
+// @description  飞书多维表格增强脚本（v0.30.3，共 20 项功能）：菜单底部去掉「检查更新」按钮，仅保留「有更新」角标（发现有新版本时显示，点击直达更新），更新检查改为纯静默；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.2';
+        : '0.30.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -8853,34 +8853,6 @@
                 filter: brightness(0.95);
                 text-decoration: underline;
             }
-            #${UI_ROOT_ID} .fbe-update-badge.is-latest {
-                background: var(--hig-green-bg);
-                color: var(--hig-green-text);
-            }
-            #${UI_ROOT_ID} .fbe-update-badge.is-error {
-                background: var(--hig-segment-track);
-                color: var(--hig-label-2);
-            }
-            #${UI_ROOT_ID} .fbe-update-btn {
-                padding: 4px 11px;
-                border: 1px solid var(--hig-sep);
-                border-radius: 999px;
-                background: var(--hig-bg-cell);
-                color: var(--hig-label);
-                font: 500 11.5px/1.4 inherit;
-                cursor: pointer;
-                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-                transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-            }
-            #${UI_ROOT_ID} .fbe-update-btn:hover:not(:disabled) {
-                border-color: var(--hig-accent-fill);
-                color: var(--hig-accent-text);
-                background: var(--hig-ico-bg);
-            }
-            #${UI_ROOT_ID} .fbe-update-btn:disabled {
-                opacity: 0.6;
-                cursor: wait;
-            }
             #${UI_ROOT_ID} .fbe-hub-link {
                 font-size: 11.5px;
                 font-weight: 500;
@@ -13738,11 +13710,6 @@
         const footer = document.createElement('div');
         footer.className = 'fbe-menu-footer';
 
-        const updateBtn = document.createElement('button');
-        updateBtn.type = 'button';
-        updateBtn.className = 'fbe-update-btn';
-        updateBtn.textContent = '检查更新';
-
         const updateBadge = document.createElement('button');
         updateBadge.type = 'button';
         updateBadge.className = 'fbe-update-badge';
@@ -13751,7 +13718,7 @@
 
         const updateGroup = document.createElement('span');
         updateGroup.className = 'fbe-update-group';
-        updateGroup.append(updateBtn, updateBadge);
+        updateGroup.append(updateBadge);
 
         const footerLinks = document.createElement('span');
         footerLinks.style.cssText = 'display:inline-flex;align-items:center;gap:10px;flex-shrink:0;';
@@ -13808,7 +13775,7 @@
         let lastUpdateCheckResult = null;
 
         function applyUpdateBadge(cache) {
-            if (!cache || (cache.status !== 'update' && cache.status !== 'latest' && cache.status !== 'error')) {
+            if (!cache || cache.status !== 'update') {
                 updateBadge.hidden = true;
                 updateBadge.disabled = true;
                 updateBadge.textContent = '';
@@ -13816,18 +13783,11 @@
                 updateBadge.removeAttribute?.('title');
                 return;
             }
-            const clickable = cache.status === 'update';
             updateBadge.hidden = false;
-            updateBadge.disabled = !clickable;
-            updateBadge.className = `fbe-update-badge is-${cache.status}${clickable ? ' is-clickable' : ''}`;
-            updateBadge.textContent = cache.status === 'update'
-                ? '有更新'
-                : (cache.status === 'latest' ? '已是最新' : '检查失败');
-            updateBadge.title = cache.status === 'update'
-                ? `发现新版本 v${cache.remoteVersion || '?'}，当前 v${LOCAL_VERSION}，点击前往更新`
-                : (cache.status === 'latest'
-                    ? `当前已是最新版 v${LOCAL_VERSION}`
-                    : '版本检查失败，可稍后重试');
+            updateBadge.disabled = false;
+            updateBadge.className = 'fbe-update-badge is-update is-clickable';
+            updateBadge.textContent = '有更新';
+            updateBadge.title = `发现新版本 v${cache.remoteVersion || '?'}，当前 v${LOCAL_VERSION}，点击前往更新`;
         }
 
         function saveUpdateCheckResult(result) {
@@ -13846,8 +13806,6 @@
             updateCheckInFlight = false;
             updateCheckCompletedThisLoad = true;
             lastUpdateCheckResult = result;
-            updateBtn.disabled = false;
-            updateBtn.textContent = '检查更新';
             saveUpdateCheckResult(result);
             setStatus(message || '');
         }
@@ -13863,11 +13821,6 @@
                 return;
             }
             updateCheckInFlight = true;
-            if (!auto) {
-                updateBtn.disabled = true;
-                updateBtn.textContent = '检查中…';
-                setStatus('正在检查最新版本…');
-            }
             GM_xmlhttpRequest({
                 method: 'GET',
                 url: `${SCRIPT_META_URL}?t=${Date.now()}`,
@@ -13920,9 +13873,6 @@
             performUpdateCheck({ auto: true });
         }
 
-        updateBtn.addEventListener('click', () => {
-            performUpdateCheck({ auto: false });
-        });
         updateBadge.addEventListener('click', (event) => {
             event.preventDefault();
             event.stopPropagation();
