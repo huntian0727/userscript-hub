@@ -19,7 +19,7 @@ test('v0.30.0 update/install endpoints point to internal relay, publish stays on
     assert.match(source, /^\/\/ @connect\s+10\.11\.0\.40$/m);
     assert.match(source, /SCRIPT_META_URL = `http:\/\/10\.11\.0\.40:8123\/userscripts\/\$\{SCRIPT_ID\}\.meta\.js`;/);
     assert.match(source, /SCRIPT_DOWNLOAD_URL = `http:\/\/10\.11\.0\.40:8123\/userscripts\/\$\{SCRIPT_ID\}\.user\.js`;/);
-    assert.match(source, /hubLink\.href = 'http:\/\/10\.11\.0\.40:8123\/';/);
+    assert.match(source, /helpLink\.href = 'https:\/\/baili-pharm\.feishu\.cn\/docx\/[A-Za-z0-9]+';/);
     assert.doesNotMatch(source, /huntian0727\.github\.io/);
 
     const github = 'https://huntian0727.github.io/userscript-hub';

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.1
-// @description  飞书多维表格增强脚本（v0.30.1，共 20 项功能）：隐藏「字段配置只看显示」「筛选字段只看显示」两个菜单开关，二者改为常开（功能保留）；更新检查与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.2
+// @description  飞书多维表格增强脚本（v0.30.2，共 20 项功能）：菜单底部「安装中心」改为「使用说明」（跳转到公司内部飞书说明文档）；更新检查与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.1';
+        : '0.30.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -13769,15 +13769,15 @@
             openFeedbackForm();
         });
 
-        const hubLink = document.createElement('a');
-        hubLink.href = 'http://10.11.0.40:8123/';
-        hubLink.target = '_blank';
-        hubLink.rel = 'noopener noreferrer';
-        hubLink.className = 'fbe-hub-link';
-        hubLink.textContent = '安装中心';
-        hubLink.title = '统计说明：仅上报用户ID、姓名、企业邮箱、脚本版本与功能开关状态用于内部统计，不采集手机号与任何表格数据';
+        const helpLink = document.createElement('a');
+        helpLink.href = 'https://baili-pharm.feishu.cn/docx/Fja5dobx9oTngaxE2gkcxOlBnih';
+        helpLink.target = '_blank';
+        helpLink.rel = 'noopener noreferrer';
+        helpLink.className = 'fbe-hub-link';
+        helpLink.textContent = '使用说明';
+        helpLink.title = '打开使用说明（公司内部飞书文档）';
 
-        footerLinks.append(feedbackBtn, hubLink);
+        footerLinks.append(feedbackBtn, helpLink);
         footer.append(updateGroup, footerLinks);
 
         const statusEl = document.createElement('div');
@@ -13859,7 +13859,7 @@
                     applyUpdateBadge({ status: 'error', remoteVersion: '' });
                     return;
                 }
-                finishUpdateCheck({ status: 'error', remoteVersion: '' }, '当前环境无法检查更新，请点击安装中心前往更新。');
+                finishUpdateCheck({ status: 'error', remoteVersion: '' }, '当前环境无法检查更新，请前往内网更新地址手动更新。');
                 return;
             }
             updateCheckInFlight = true;
@@ -13881,7 +13881,7 @@
                     if (!remoteVersion) {
                         finishUpdateCheck(
                             { status: 'error', remoteVersion: '' },
-                            auto ? '' : '未能解析远端版本号，请稍后重试或点击安装中心。'
+                            auto ? '' : '未能解析远端版本号，请稍后重试。'
                         );
                         return;
                     }
@@ -13899,13 +13899,13 @@
                 onerror: () => {
                     finishUpdateCheck(
                         { status: 'error', remoteVersion: '' },
-                        auto ? '' : '检查版本失败，请稍后重试或点击安装中心。'
+                        auto ? '' : '检查版本失败，请稍后重试。'
                     );
                 },
                 ontimeout: () => {
                     finishUpdateCheck(
                         { status: 'error', remoteVersion: '' },
-                        auto ? '' : '检查版本超时，请稍后重试或点击安装中心。'
+                        auto ? '' : '检查版本超时，请稍后重试。'
                     );
                 },
             });
