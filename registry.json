@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.30.4，共 20 项功能）：菜单底部「问题反馈」改为红色，并与「使用说明」左右位置互换（左使用说明、右问题反馈）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
+      "description": "飞书多维表格增强脚本（v0.30.5，共 20 项功能）：菜单页签面板限高（内部滚动），点击「工具」页签时窗口不再向下拉伸，与其他页签保持稳定；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.30.4",
+      "channel": "正式发布 · v0.30.5",
       "enabled": true,
       "endpointBaseUrl": "http://10.11.0.40:8123"
     }

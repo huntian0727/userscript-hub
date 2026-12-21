@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.4
-// @description  飞书多维表格增强脚本（v0.30.4，共 20 项功能）：菜单底部「问题反馈」改为红色，并与「使用说明」左右位置互换（左使用说明、右问题反馈）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.5
+// @description  飞书多维表格增强脚本（v0.30.5，共 20 项功能）：菜单页签面板限高（内部滚动），点击「工具」页签时窗口不再向下拉伸，与其他页签保持稳定；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.4';
+        : '0.30.5';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -6582,6 +6582,10 @@
                 display: flex;
                 flex-direction: column;
                 gap: 10px;
+                max-height: min(calc(100vh - 264px), 420px);
+                overflow-y: auto;
+                overscroll-behavior: contain;
+                scrollbar-width: thin;
             }
             #${UI_ROOT_ID} .fbe-tab-panel[hidden] {
                 display: none !important;
