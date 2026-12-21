@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.6
-// @description  飞书多维表格增强脚本（v0.30.6，共 20 项功能）：「我的筛选」面板 Apple UI 样式优化（毛玻璃卡片 + iOS 系统蓝胶囊按钮），标题与配置备份中的「我的筛选」标签均去掉括号说明；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.7
+// @description  飞书多维表格增强脚本（v0.30.7，共 20 项功能）：配置备份中「我的筛选」两处标签改为「我的筛选 · 快照」「我的筛选 · 缓存」以作区分；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.6';
+        : '0.30.7';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -2457,8 +2457,8 @@
         { key: SETTINGS_KEY, label: '功能开关设置', scope: 'preferences' },
         { key: POSITION_KEY, label: '入口位置记忆', scope: 'preferences' },
         { key: PLUGIN_FAVORITES_KEY, label: '插件收藏', scope: 'preferences' },
-        { key: FILTER_SNAPSHOTS_KEY, label: '我的筛选', scope: 'business' },
-        { key: FILTER_CACHE_KEY, label: '我的筛选', scope: 'business' },
+        { key: FILTER_SNAPSHOTS_KEY, label: '我的筛选 · 快照', scope: 'business' },
+        { key: FILTER_CACHE_KEY, label: '我的筛选 · 缓存', scope: 'business' },
         { key: FILTER_HIDE_HIDDEN_FIELDS_KEY, label: '筛选只看显示偏好', scope: 'preferences' },
         { key: PEOPLE_USAGE_KEY, label: '常用人员记录', scope: 'business' },
         { key: SHORTCUT_PLATFORM_KEY, label: '快捷键平台偏好', scope: 'preferences' },

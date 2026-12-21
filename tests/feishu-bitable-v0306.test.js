@@ -19,7 +19,7 @@ test('v0.30.6 我的筛选 title and backup labels drop parentheses; panel adopt
     const filterLabels = helpers.BACKUP_STORAGE_KEYS
         .filter(k => k.key === 'fbe_filter_snapshots_v1' || k.key === 'fbe_filter_cache_v1')
         .map(k => k.label);
-    assert.deepEqual(filterLabels, ['我的筛选', '我的筛选']);
+    assert.deepEqual(filterLabels, ['我的筛选 · 快照', '我的筛选 · 缓存']);
 
     // Apple UI styling: frosted glass + iOS system blue pill buttons.
     assert.match(source, /\.fbe-filter-snapshot-panel \{[\s\S]*?backdrop-filter: blur\(24px\) saturate\(180%\);/);
