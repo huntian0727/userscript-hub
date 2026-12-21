@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.5
-// @description  飞书多维表格增强脚本（v0.25.5，共 20 项功能）：当前视图已保存全局时隐藏「撤销」；保存视图卡片去掉顶部「筛选/排序/分组/隐藏」统计行改为保存时间，隐藏默认值（分组无、行高1、冻结1列）及隐藏字段明细，仅展示已修改的设置项；原「我的筛选」保持独立不变。
+// @version      0.25.6
+// @description  飞书多维表格增强脚本（v0.25.6，共 20 项功能）：修复视图「应用 / 撤销」时，行高与冻结列与当前值相同时飞书返回空值导致的「部分生效：失败 行高/冻结列」误报；原「我的筛选」保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.5';
+        : '0.25.6';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -10443,10 +10443,29 @@
 
         if (includeLayout || (stepFilter && (stepFilter.has('rowHeight') || stepFilter.has('frozen')))) {
             if (Number.isInteger(st.rowHeightLevel)) {
-                runStep('rowHeight', '行高', () => cm.execute({ cmd: 'SetGridRowHeight', tableId, viewId, rowHeightLevel: st.rowHeightLevel }));
+                const curRowHeightLevel = typeof snap.activeView.getRowHeightLevel === 'function'
+                    ? snap.activeView.getRowHeightLevel()
+                    : snap.activeView.property?.rowHeightLevel;
+                const curRowHeightPx = typeof snap.activeView.getRowHeightPx === 'function'
+                    ? snap.activeView.getRowHeightPx()
+                    : null;
+                runStep('rowHeight', '行高', () => {
+                    if (curRowHeightLevel === st.rowHeightLevel && curRowHeightPx == null) {
+                        return { result: 2, noop: true };
+                    }
+                    return cm.execute({ cmd: 'SetGridRowHeight', tableId, viewId, rowHeightLevel: st.rowHeightLevel });
+                });
             }
             if (Number.isInteger(st.frozenColCount)) {
-                runStep('frozen', '冻结列', () => cm.execute({ cmd: 'SetGridFrozenColumn', tableId, viewId, col: st.frozenColCount }));
+                const curFrozenCol = typeof snap.activeView.getFrozenColumnCount === 'function'
+                    ? snap.activeView.getFrozenColumnCount()
+                    : snap.activeView.property?.frozenColCount;
+                runStep('frozen', '冻结列', () => {
+                    if (curFrozenCol === st.frozenColCount) {
+                        return { result: 2, noop: true };
+                    }
+                    return cm.execute({ cmd: 'SetGridFrozenColumn', tableId, viewId, col: st.frozenColCount });
+                });
             }
         }
 
