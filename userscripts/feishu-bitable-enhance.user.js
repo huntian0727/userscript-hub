@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.31.2
-// @description  飞书多维表格增强脚本（v0.31.2，共 20 项功能）：按飞书真实结构接管「高级权限 · 自定义角色」列表，支持自由拖拽排序与目录分类（与界面语言无关）；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.31.3
+// @description  飞书多维表格增强脚本（v0.31.3，共 20 项功能）：「高级权限 · 自定义角色」拖拽排序与目录分类（按飞书真实结构接管，界面语言无关；原生「更多」菜单可正常弹出，操作状态不再被定时重绘冲掉）；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.31.2';
+        : '0.31.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -15322,10 +15322,12 @@
                 rows.push({ row: node, id, name });
             }
             if (rows.length === 0) return null;
-            return { box, title, rows };
+            return { box, rows };
         };
 
         let drag = null;
+        let lastSignature = '';
+        const revealed = new Set();
 
         const clearDropMarks = host => {
             for (const node of host.querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-target')) {
@@ -15333,7 +15335,27 @@
             }
         };
 
-        const render = () => {
+        // 原生「更多」菜单需要锚定在可见行上：临时显示该行，菜单关闭后再隐藏。
+        const revealForMenu = native => {
+            native.removeAttribute(roleHiddenAttribute);
+            revealed.add(native);
+            const started = Date.now();
+            const check = () => {
+                const menuOpen = [...document.querySelectorAll('.ud__menu-normal, .ud__menu, [role="menu"]')].some(el => {
+                    const rect = el.getBoundingClientRect();
+                    return rect.width > 40 && rect.height > 20 && rect.x > -2000;
+                });
+                if (menuOpen && Date.now() - started < 8000) {
+                    window.setTimeout(check, 250);
+                    return;
+                }
+                revealed.delete(native);
+                if (document.getElementById(roleOrgHostId)) native.setAttribute(roleHiddenAttribute, '');
+            };
+            window.setTimeout(check, 250);
+        };
+
+        const render = (force = false) => {
             const section = findSection();
             if (!section) return false;
             const { box, rows } = section;
@@ -15349,7 +15371,24 @@
             const org = syncRoleOrg(readOrg(), keys);
 
             let host = document.getElementById(roleOrgHostId);
-            if (!host || host.parentElement !== box) {
+            const hostReady = Boolean(host) && host.parentElement === box;
+            const allHidden = rows.every(item => revealed.has(item.row) || item.row.hasAttribute(roleHiddenAttribute));
+            const signature = JSON.stringify({
+                keys,
+                names: keys.map(key => nameById.get(key)),
+                selected: keys.map(key => rowById.get(key)?.classList?.contains('isSelected') === true),
+                org: { enabled: org.enabled, order: org.order, folders: org.folders },
+                allHidden,
+            });
+
+            // 数据没变就不重建，避免冲掉「确认删除？」、输入框和进行中的拖拽。
+            if (!force && hostReady && signature === lastSignature) return true;
+            if (drag) return true;
+            const active = document.activeElement;
+            if (!force && hostReady && active && host.contains(active) && active.tagName === 'INPUT') return true;
+            lastSignature = signature;
+
+            if (!hostReady) {
                 host?.remove();
                 host = document.createElement('div');
                 host.id = roleOrgHostId;
@@ -15359,7 +15398,7 @@
 
             const persist = next => {
                 GM_setValue(roleOrgKey, syncRoleOrg(next, keys));
-                render();
+                render(true);
             };
 
             if (!org.enabled) {
@@ -15375,14 +15414,16 @@
                     const next = readOrg();
                     next.enabled = true;
                     GM_setValue(roleOrgKey, next);
-                    render();
+                    render(true);
                 });
                 bar.append(enableBtn);
                 host.append(bar);
                 return true;
             }
 
-            for (const { row } of rows) row.setAttribute(roleHiddenAttribute, '');
+            for (const { row } of rows) {
+                if (!revealed.has(row)) row.setAttribute(roleHiddenAttribute, '');
+            }
             const layout = roleLayout(keys, org);
             host.innerHTML = '';
 
@@ -15404,11 +15445,11 @@
                     done = true;
                     const next = syncRoleOrg(readOrg(), keys);
                     if (createRoleFolder(next, input.value)) persist(next);
-                    else render();
+                    else render(true);
                 };
                 input.addEventListener('keydown', event => {
                     if (event.key === 'Enter') { event.preventDefault(); commit(); }
-                    if (event.key === 'Escape') { event.preventDefault(); done = true; render(); }
+                    if (event.key === 'Escape') { event.preventDefault(); done = true; render(true); }
                 });
                 input.addEventListener('blur', commit, { once: true });
             });
@@ -15420,7 +15461,7 @@
                 const next = readOrg();
                 next.enabled = false;
                 GM_setValue(roleOrgKey, next);
-                render();
+                render(true);
             });
             toolbar.append(addBtn, resetBtn);
             host.append(toolbar);
@@ -15447,6 +15488,7 @@
                     more.title = '更多操作';
                     more.addEventListener('click', event => {
                         event.stopPropagation();
+                        revealForMenu(native);
                         moreBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                     });
                     item.append(more);
@@ -15556,11 +15598,11 @@
                         done = true;
                         const next = syncRoleOrg(readOrg(), keys);
                         if (renameRoleFolder(next, folder.id, input.value)) persist(next);
-                        else render();
+                        else render(true);
                     };
                     input.addEventListener('keydown', keyEvent => {
                         if (keyEvent.key === 'Enter') { keyEvent.preventDefault(); commit(); }
-                        if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); done = true; render(); }
+                        if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); done = true; render(true); }
                     });
                     input.addEventListener('blur', commit, { once: true });
                 });
@@ -15663,13 +15705,14 @@
             scanTimer = window.setTimeout(() => {
                 scanTimer = 0;
                 try {
-                    render();
+                    render(false);
                 } catch {
                     // 渲染失败时恢复原生列表，避免影响后台使用。
                     for (const node of document.querySelectorAll(`[${roleHiddenAttribute}]`)) {
                         node.removeAttribute(roleHiddenAttribute);
                     }
                     document.getElementById(roleOrgHostId)?.remove();
+                    lastSignature = '';
                 }
             }, 300);
         };

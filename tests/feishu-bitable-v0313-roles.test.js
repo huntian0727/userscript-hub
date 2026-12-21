@@ -8,7 +8,7 @@ const userscriptPath = require.resolve('../userscripts/feishu-bitable-enhance.us
 const source = fs.readFileSync(userscriptPath, 'utf8');
 const helpers = require(userscriptPath);
 
-test('v0.31.2 role organization model normalizes and orders custom roles', () => {
+test('v0.31.3 role organization model normalizes and orders custom roles', () => {
     assert.deepEqual(helpers.normalizeRoleOrg(null), { version: 1, enabled: true, order: [], folders: [] });
 
     const normalized = helpers.normalizeRoleOrg({
@@ -28,7 +28,7 @@ test('v0.31.2 role organization model normalizes and orders custom roles', () =>
     assert.notEqual(normalized.folders[0].id, normalized.folders[1].id);
 });
 
-test('v0.31.2 role organization model moves roles into folders and back', () => {
+test('v0.31.3 role organization model moves roles into folders and back', () => {
     const org = helpers.normalizeRoleOrg(null);
 
     assert.equal(helpers.createRoleFolder(org, '  '), null);
@@ -42,24 +42,21 @@ test('v0.31.2 role organization model moves roles into folders and back', () => 
     assert.deepEqual(org.folders[0].roles, ['rolB', 'rolA']);
     assert.deepEqual(org.order, ['rolC']);
 
-    // 拖回根目录时从目录里移除，不会重复出现。
     helpers.insertRoleIntoOrg(org, 'rolA', { type: 'root', index: 0 });
     assert.deepEqual(org.folders[0].roles, ['rolB']);
     assert.deepEqual(org.order, ['rolA', 'rolC']);
 
-    // 未记录的新角色按当前顺序补到根目录，目录里的角色优先于根顺序。
     const layout = helpers.roleLayout(['rolB', 'rolA', 'rolC', 'rolNew'], org);
     assert.deepEqual(layout.folders[0].roles, ['rolB']);
     assert.deepEqual(layout.root, ['rolA', 'rolC', 'rolNew']);
 
-    // 删除目录后，角色回到根目录。
     const synced = helpers.syncRoleOrg(org, ['rolB', 'rolA', 'rolC']);
     assert.equal(helpers.removeRoleFolder(synced, folder.id), true);
     assert.deepEqual(synced.folders, []);
     assert.deepEqual(synced.order, ['rolA', 'rolC', 'rolB']);
 });
 
-test('v0.31.2 role organization model reorders folders and toggles collapse', () => {
+test('v0.31.3 role organization model reorders folders and toggles collapse', () => {
     const org = helpers.normalizeRoleOrg(null);
     const first = helpers.createRoleFolder(org, 'A');
     const second = helpers.createRoleFolder(org, 'B');
@@ -74,8 +71,7 @@ test('v0.31.2 role organization model reorders folders and toggles collapse', ()
     assert.equal(helpers.renameRoleFolder(org, first.id, 'A2'), true);
 });
 
-test('v0.31.2 takes over the real Feishu custom-role list structure', () => {
-    // 只在多维表格页面运行，不匹配管理后台。
+test('v0.31.3 takes over the real Feishu custom-role list structure', () => {
     assert.doesNotMatch(source.split('==/UserScript==')[0], /\/admin\*/);
     assert.doesNotMatch(source, /pathname\.startsWith\('\/admin'\)/);
 
@@ -94,4 +90,17 @@ test('v0.31.2 takes over the real Feishu custom-role list structure', () => {
     assert.match(source, /more\.textContent = '⋯';/);
     assert.match(source, /还原原生列表/);
     assert.match(source, /启用角色排序与目录/);
+});
+
+test('v0.31.3 keeps transient UI state and anchors the native more menu', () => {
+    // 数据没变时不重建，避免冲掉「确认删除？」、输入框和进行中的拖拽。
+    assert.match(source, /if \(!force && hostReady && signature === lastSignature\) return true;/);
+    assert.match(source, /if \(drag\) return true;/);
+    assert.match(source, /active\.tagName === 'INPUT'\) return true;/);
+
+    // 原生「更多」菜单需要锚定可见行：临时显示该行，菜单关闭后再隐藏。
+    assert.match(source, /const revealForMenu = native => \{/);
+    assert.match(source, /native\.removeAttribute\(roleHiddenAttribute\);\s*\n\s*revealed\.add\(native\);/);
+    assert.match(source, /revealForMenu\(native\);/);
+    assert.match(source, /if \(!revealed\.has\(row\)\) row\.setAttribute\(roleHiddenAttribute, ''\);/);
 });
