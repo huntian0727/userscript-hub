@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.29.3，共 20 项功能）：每次刷新多维表页面都会自动检查最新版本，并按当前本地版本号重算缓存状态，彻底避免升级后仍误显「有更新」。",
+      "description": "飞书多维表格增强脚本（v0.29.4，共 20 项功能）：修复刷新页面时「视图设置」按钮在骨架屏阶段短暂挂到视图页签栏或出现重复按钮的问题，并移除按钮后的橙点与数字角标。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.29.3",
+      "channel": "正式发布 · v0.29.4",
       "enabled": true
     }
   ]

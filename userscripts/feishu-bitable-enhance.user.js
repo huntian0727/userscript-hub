@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.29.3
-// @description  飞书多维表格增强脚本（v0.29.3，共 20 项功能）：每次刷新多维表页面都会自动检查最新版本，并按当前本地版本号重算缓存状态，彻底避免升级后仍误显「有更新」。
+// @version      0.29.4
+// @description  飞书多维表格增强脚本（v0.29.4，共 20 项功能）：修复刷新页面时「视图设置」按钮在骨架屏阶段短暂挂到视图页签栏或出现重复按钮的问题，并移除按钮后的橙点与数字角标。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.29.3';
+        : '0.29.4';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -5503,8 +5503,15 @@
     function mountWorkStateQuickButton(btn) {
         if (!btn) return;
         syncFeishuPageTheme();
+        // Deduplicate any orphaned view-settings triggers left behind by SPA re-mounts.
+        if (typeof document.querySelectorAll === 'function') {
+            for (const stale of document.querySelectorAll('.fbe-ws-fab-btn')) {
+                if (stale !== btn) stale.remove();
+            }
+        }
         const chip = document.getElementById('fbe-personal-filter-chip');
-        if (chip && chip.isConnected && chip.parentElement) {
+        if (chip && chip.isConnected && chip.parentElement && chip.closest?.('.bitable-toolbar')) {
+            delete btn.dataset.fbeMountPending;
             if (chip.nextElementSibling !== btn) chip.insertAdjacentElement('afterend', btn);
             return;
         }
@@ -5513,22 +5520,20 @@
         )).filter(el => !isFbeUiElement(el));
         const colorWrapper = colorCandidates.find(isElementVisible) || null;
         if (colorWrapper && colorWrapper.parentElement) {
+            delete btn.dataset.fbeMountPending;
             if (colorWrapper.nextElementSibling !== btn) colorWrapper.insertAdjacentElement('afterend', btn);
             return;
         }
         const toolbarLeft = document.querySelector('.bitable-toolbar .toolbar-left-group');
         if (toolbarLeft) {
+            delete btn.dataset.fbeMountPending;
             if (btn.parentElement !== toolbarLeft || toolbarLeft.lastElementChild !== btn) toolbarLeft.append(btn);
             return;
         }
-        const anchor = document.querySelector('.bitable-view-tab-bar')
-            || document.querySelector('.bitable-view-head-wrapper')
-            || document.getElementById(UI_ROOT_ID);
-        if (anchor) {
-            if (btn.parentElement !== anchor) anchor.append(btn);
-        } else if (!btn.isConnected) {
-            document.body.append(btn);
-        }
+        // Toolbar is still loading (skeleton state): keep hidden inside launcher root to avoid jumping into view tabs.
+        btn.dataset.fbeMountPending = '1';
+        const root = document.getElementById(UI_ROOT_ID);
+        if (root && btn.parentElement !== root) root.append(btn);
     }
 
     function scheduleWorkStateQuickButtonMount() {
@@ -7022,7 +7027,8 @@
                 background: rgba(255, 159, 10, 0.28);
                 border-color: #ff9f0a;
             }
-            .fbe-ws-fab-btn[hidden] {
+            .fbe-ws-fab-btn[hidden],
+            .fbe-ws-fab-btn[data-fbe-mount-pending="1"] {
                 display: none !important;
             }
             #${UI_ROOT_ID} > .fbe-ws-fab-btn {
@@ -7049,37 +7055,6 @@
             }
             .fbe-ws-fab-label {
                 line-height: 1;
-            }
-            .fbe-ws-fab-dot {
-                width: 6px;
-                height: 6px;
-                border-radius: 999px;
-                background: #fa8c16;
-                flex-shrink: 0;
-            }
-            .fbe-ws-fab-dot[hidden] {
-                display: none !important;
-            }
-            .fbe-ws-fab-badge {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                min-width: 16px;
-                height: 16px;
-                padding: 0 4px;
-                box-sizing: border-box;
-                border-radius: 999px;
-                background: #3370ff;
-                color: #ffffff;
-                font: 600 10px/16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-                text-align: center;
-                flex-shrink: 0;
-            }
-            .fbe-ws-fab-btn.is-unsaved .fbe-ws-fab-badge {
-                background: #e68a00;
-            }
-            .fbe-ws-fab-badge[hidden] {
-                display: none !important;
             }
             .fbe-ws-fab-caret {
                 display: inline-flex;
@@ -12840,6 +12815,9 @@
 
     function createWorkStateQuickPanel(root, onOpen) {
         let isOpen = false;
+        if (typeof document.querySelectorAll === 'function') {
+            for (const stale of document.querySelectorAll('.fbe-ws-fab-btn')) stale.remove();
+        }
 
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -12858,21 +12836,12 @@
         btnLabel.className = 'fbe-ws-fab-label';
         btnLabel.textContent = '视图设置';
 
-        const unsavedDot = document.createElement('span');
-        unsavedDot.className = 'fbe-ws-fab-dot';
-        unsavedDot.hidden = true;
-        unsavedDot.setAttribute('aria-hidden', 'true');
-
-        const badge = document.createElement('span');
-        badge.className = 'fbe-ws-fab-badge';
-        badge.hidden = true;
-
         const caretWrap = document.createElement('span');
         caretWrap.className = 'fbe-ws-fab-caret';
         caretWrap.setAttribute('aria-hidden', 'true');
         caretWrap.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
 
-        btn.append(iconWrap, btnLabel, unsavedDot, badge, caretWrap);
+        btn.append(iconWrap, btnLabel, caretWrap);
 
         const panel = document.createElement('div');
         panel.id = 'fbe-ws-quick-panel';
@@ -12986,7 +12955,6 @@
             globalBtn.hidden = currentViewGlobalSaved;
             undoBtn.hidden = currentViewGlobalSaved;
             btn.classList.toggle('is-unsaved', !currentViewGlobalSaved);
-            unsavedDot.hidden = currentViewGlobalSaved;
             btn.title = currentViewGlobalSaved
                 ? '视图设置（当前已保存全局，点击保存或切换视图存档）'
                 : '视图设置（当前有仅个人可见的调整，点击保存/应用到全局/撤销）';
@@ -13000,9 +12968,6 @@
                 return;
             }
             mountWorkStateQuickButton(btn);
-            const count = getCurrentViewSettingsList().length;
-            badge.textContent = count > 99 ? '99+' : String(count);
-            badge.hidden = count === 0;
             syncCurrentStatus();
             if (isOpen) {
                 renderWorkStateSnapshotList(listEl);
