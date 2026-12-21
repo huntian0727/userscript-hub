@@ -17,8 +17,8 @@ test('v0.30.2 replaces 安装中心 footer link with 使用说明 pointing to in
     assert.match(source, /helpLink\.textContent = '使用说明';/);
     assert.match(source, /helpLink\.className = 'fbe-hub-link';/);
 
-    // 问题反馈 stays, 使用说明 appended after it.
-    assert.match(source, /footerLinks\.append\(feedbackBtn, helpLink\);/);
+    // 使用说明 on the left, 问题反馈 on the right.
+    assert.match(source, /footerLinks\.append\(helpLink, feedbackBtn\);/);
     assert.match(source, /feedbackBtn\.textContent = '问题反馈';/);
 
     // Update-check error copy no longer references the removed 安装中心.

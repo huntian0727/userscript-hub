@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.3
-// @description  飞书多维表格增强脚本（v0.30.3，共 20 项功能）：菜单底部去掉「检查更新」按钮，仅保留「有更新」角标（发现有新版本时显示，点击直达更新），更新检查改为纯静默；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.4
+// @description  飞书多维表格增强脚本（v0.30.4，共 20 项功能）：菜单底部「问题反馈」改为红色，并与「使用说明」左右位置互换（左使用说明、右问题反馈）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.3';
+        : '0.30.4';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -13726,7 +13726,7 @@
         const feedbackBtn = document.createElement('button');
         feedbackBtn.type = 'button';
         feedbackBtn.className = 'fbe-hub-link';
-        feedbackBtn.style.cssText = 'padding:0;border:0;background:transparent;cursor:pointer;font-family:inherit;';
+        feedbackBtn.style.cssText = 'padding:0;border:0;background:transparent;cursor:pointer;font-family:inherit;color:#e5484d;';
         feedbackBtn.textContent = '问题反馈';
         feedbackBtn.title = '打开飞书多维表反馈表单（自动预填版本号、浏览器、用户ID与已开启功能，支持粘贴截图；绝不含表格业务数据）';
         feedbackBtn.addEventListener('click', (ev) => {
@@ -13744,7 +13744,7 @@
         helpLink.textContent = '使用说明';
         helpLink.title = '打开使用说明（公司内部飞书文档）';
 
-        footerLinks.append(feedbackBtn, helpLink);
+        footerLinks.append(helpLink, feedbackBtn);
         footer.append(updateGroup, footerLinks);
 
         const statusEl = document.createElement('div');
