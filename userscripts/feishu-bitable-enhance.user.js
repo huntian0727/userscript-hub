@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.11
-// @description  飞书多维表格增强脚本（v0.30.11，共 20 项功能）：字段被删除后，我的筛选仍显示保存时的字段名并标红划线 +「（已删除）」；日期取值一律显示中文；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.12
+// @description  飞书多维表格增强脚本（v0.30.12，共 20 项功能）：修复视图开启「分组」后记录标记与填色失效的问题（按渲染行解析记录，分组标题行不再误判）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.11';
+        : '0.30.12';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -3301,6 +3301,15 @@
             normalizeSchemaFieldForCompare,
             diffTableSchemas,
             resolveCanvasScrolledRow,
+            readGridRowRect,
+            safeReadGridRowRect,
+            isGroupedGridSource,
+            resolveRenderedRowRecordId,
+            getRenderedRowUpperBound,
+            findFirstRowAtOrBelow,
+            findRowAtY,
+            collectVisibleRows,
+            findFirstRecordRow,
             filterGlobalCommands,
             BACKUP_STORAGE_KEYS,
             BACKUP_PREFERENCE_KEY_SET,
@@ -4799,25 +4808,16 @@
         const grid = snap.grid;
         const src = grid.source;
         if (!src) return null;
-        try {
-            if (src.isGrouped || src.isHierarchyValid?.()) return null;
-        } catch { /* ignore */ }
         const rect = canvas.getBoundingClientRect();
         const x = clientX - rect.left;
         const y = clientY - rect.top;
         const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
         if (y < headerHeight || x < 0 || y > rect.height) return null;
-        const rowHeight = Number(src.getRealRowHeight?.(0) || 32);
         const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
-        const row = resolveCanvasScrolledRow(
-            y,
-            headerHeight,
-            visibleRecords.length,
-            rowHeight,
-            (r) => grid.getCellRect({ row: r, col: 0 })
-        );
-        if (row < 0 || row >= visibleRecords.length) return null;
-        const recordId = visibleRecords[row] || src.getRecordIdByIndex?.(row);
+        const grouped = isGroupedGridSource(src);
+        const row = findRowAtY(grid, y, getRenderedRowUpperBound(visibleRecords.length));
+        if (row < 0) return null;
+        const recordId = resolveRenderedRowRecordId(src, visibleRecords, row, grouped);
         if (!recordId) return null;
 
         const visibleFields = snap.activeView.getVisibleFields?.() || [];
@@ -10392,20 +10392,101 @@
         return res;
     }
 
+    // -------------------------------------------------------------------------
+    // 分组视图下的行映射：渲染行里会插入「分组标题行」，行号不再等于 visibleRecords 下标
+    // -------------------------------------------------------------------------
+
+    function readGridRowRect(grid, row) {
+        const rect = grid?.getCellRect?.({ row, col: 0 });
+        if (!rect || !Number.isFinite(rect.y) || !Number.isFinite(rect.height) || rect.height <= 0) return null;
+        return rect;
+    }
+
+    // 事件回调与几何计算里不允许抛错；渲染层需要保留「布局失效」信号时改用 readGridRowRect。
+    function safeReadGridRowRect(grid, row) {
+        try { return readGridRowRect(grid, row); } catch { return null; }
+    }
+
+    function isGroupedGridSource(src) {
+        try { return Boolean(src?.isGrouped); } catch { return false; }
+    }
+
+    function resolveRenderedRowRecordId(src, visibleRecords, row, grouped) {
+        const byIndex = typeof src?.getRecordIdByIndex === 'function' ? src.getRecordIdByIndex(row) : null;
+        if (grouped) return byIndex || null;
+        return visibleRecords?.[row] || byIndex || null;
+    }
+
+    function getRenderedRowUpperBound(visibleRecordCount) {
+        return Math.max(64, (Number(visibleRecordCount) || 0) * 4 + 500);
+    }
+
+    function findFirstRowAtOrBelow(grid, y, upperBound, read = readGridRowRect) {
+        let lo = 0;
+        let hi = Math.max(0, upperBound - 1);
+        let best = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const rect = read(grid, mid);
+            if (!rect) { hi = mid - 1; continue; }
+            if (rect.y + rect.height <= y) lo = mid + 1;
+            else { best = mid; hi = mid - 1; }
+        }
+        return best;
+    }
+
+    // 命中测试：先用二分定位，若遇到没有单元格矩形的行（如分组标题行）则退化为线性扫描。
+    function findRowAtY(grid, y, upperBound, read = safeReadGridRowRect) {
+        const row = findFirstRowAtOrBelow(grid, y, upperBound, read);
+        if (row >= 0) {
+            const rect = read(grid, row);
+            if (rect && y >= rect.y && y < rect.y + rect.height) return row;
+        }
+        for (let index = 0; index < upperBound; index += 1) {
+            const rect = read(grid, index);
+            if (!rect) continue;
+            if (rect.y > y) break;
+            if (y >= rect.y && y < rect.y + rect.height) return index;
+        }
+        return -1;
+    }
+
+    function collectVisibleRows(grid, top, bottom, upperBound, read = readGridRowRect) {
+        const rows = [];
+        let start = findFirstRowAtOrBelow(grid, top, upperBound, read);
+        start = start >= 0 ? Math.max(0, start - 2) : 0;
+        for (let row = start; row < upperBound; row += 1) {
+            const rect = read(grid, row);
+            if (!rect) continue;
+            if (rect.y >= bottom) break;
+            if (rect.y + rect.height <= top) continue;
+            rows.push({ row, rect });
+        }
+        return rows;
+    }
+
+    function findFirstRecordRow(grid, src, visibleRecords, grouped, upperBound, read = safeReadGridRowRect) {
+        const limit = Math.min(Math.max(0, upperBound), 20);
+        for (let row = 0; row < limit; row += 1) {
+            if (!read(grid, row)) continue;
+            if (resolveRenderedRowRecordId(src, visibleRecords, row, grouped)) return row;
+        }
+        return -1;
+    }
+
     function getActiveGridGeometry(canvas, snap) {
         if (!canvas || !snap?.grid) return null;
         const grid = snap.grid;
         const src = grid.source;
         if (!src) return null;
-        try {
-            if (src.isGrouped || src.isHierarchyValid?.()) return null;
-        } catch { /* ignore */ }
         const cr = canvas.getBoundingClientRect();
         if (cr.width < 100 || cr.height < 60) return null;
         const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
         const rowHeaderWidth = Number(grid.rowHeaderWidth || grid.getRowHeaderWidth?.() || 0);
         const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
         const visibleFields = snap.activeView.getVisibleFields?.() || [];
+        const grouped = isGroupedGridSource(src);
+        const rowUpperBound = getRenderedRowUpperBound(visibleRecords.length);
         const frozenCount = Math.max(0, Number(
             src.visibleFrozenCount
             ?? snap.activeView.getVisibleFrozenColumnCount?.()
@@ -10424,12 +10505,14 @@
             ? { x: Number(rightTable.x || 0), y: Number(rightTable.y || headerHeight), w: Number(rightTable.width), h: Number(rightTable.height || 0) }
             : null;
         let lastRowRect = null;
-        if (visibleRecords.length > 0) {
-            try { lastRowRect = grid.getCellRect({ row: visibleRecords.length - 1, col: 0 }); } catch { lastRowRect = null; }
-        }
         let lastColRect = null;
-        if (visibleFields.length > 0 && visibleRecords.length > 0) {
-            try { lastColRect = grid.getCellRect({ row: 0, col: visibleFields.length - 1 }); } catch { lastColRect = null; }
+        if (!grouped) {
+            if (visibleRecords.length > 0) {
+                try { lastRowRect = grid.getCellRect({ row: visibleRecords.length - 1, col: 0 }); } catch { lastRowRect = null; }
+            }
+            if (visibleFields.length > 0 && visibleRecords.length > 0) {
+                try { lastColRect = grid.getCellRect({ row: 0, col: visibleFields.length - 1 }); } catch { lastColRect = null; }
+            }
         }
         const bounds = computeGridDataBounds({
             headerHeight,
@@ -10458,6 +10541,8 @@
             frozenCount,
             frozenRight: bounds.frozenRight,
             rowHeight,
+            grouped,
+            rowUpperBound,
         };
     }
 
@@ -10466,7 +10551,7 @@
         const snap = getInternalBitableSnapshot();
         const geo = getActiveGridGeometry(canvas, snap);
         if (!geo) return null;
-        const { grid, src, cr, headerHeight, dataBottom, dataRight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, rowHeight } = geo;
+        const { grid, src, cr, headerHeight, dataBottom, dataRight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, grouped, rowUpperBound } = geo;
         const x = clientX - cr.left;
         const y = clientY - cr.top;
         if (x < 0 || y < 0 || x > dataRight || y > dataBottom) return null;
@@ -10474,26 +10559,23 @@
         let matchedRow = -1;
         let recordId = null;
         if (y >= headerHeight) {
-            matchedRow = resolveCanvasScrolledRow(
-                y,
-                headerHeight,
-                visibleRecords.length,
-                rowHeight,
-                (r) => grid.getCellRect({ row: r, col: 0 })
-            );
-            if (matchedRow >= 0 && matchedRow < visibleRecords.length) {
-                recordId = visibleRecords[matchedRow] || src.getRecordIdByIndex?.(matchedRow) || null;
+            const row = findRowAtY(grid, y, rowUpperBound);
+            if (row >= 0) {
+                matchedRow = row;
+                recordId = resolveRenderedRowRecordId(src, visibleRecords, row, grouped);
+                // 分组标题行没有对应记录，不提供标记/填色入口。
+                if (!recordId) return null;
             }
         }
 
         let matchedCol = -1;
         let fieldId = null;
         let fieldName = '';
-        if (x >= rowHeaderWidth && visibleFields.length > 0 && visibleRecords.length > 0) {
-            const sampleRow = matchedRow >= 0 ? matchedRow : 0;
+        const colSampleRow = matchedRow >= 0 ? matchedRow : findFirstRecordRow(grid, src, visibleRecords, grouped, rowUpperBound);
+        if (x >= rowHeaderWidth && visibleFields.length > 0 && colSampleRow >= 0) {
             for (let col = 0; col < visibleFields.length; col += 1) {
                 let cellRect;
-                try { cellRect = grid.getCellRect({ row: sampleRow, col }); } catch { continue; }
+                try { cellRect = grid.getCellRect({ row: colSampleRow, col }); } catch { continue; }
                 if (!cellRect) continue;
                 const span = computeClippedHorizontalSpan(cellRect.x, cellRect.width, col, frozenCount, rowHeaderWidth, frozenRight, dataRight);
                 if (!span) continue;
@@ -10544,44 +10626,34 @@
             lastColorOverlaySig = '';
             return;
         }
-        const { grid, cr, headerHeight, dataBottom, dataRight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight } = geo;
+        const { grid, src, cr, headerHeight, dataBottom, dataRight, rowHeaderWidth, visibleRecords, visibleFields, frozenCount, frozenRight, grouped, rowUpperBound } = geo;
         // Fingerprint just the rows in the viewport and fields carrying marks. The
         // visible ID arrays can reorder in place without a resize or count change.
         const rowRectById = new Map();
         const colSpanById = new Map();
-        const layout = [tk, cr.left, cr.top, cr.width, cr.height, headerHeight, dataBottom, dataRight, rowHeaderWidth];
+        const layout = [tk, cr.left, cr.top, cr.width, cr.height, headerHeight, dataBottom, dataRight, rowHeaderWidth, grouped];
         try {
+            let colSampleRow = -1;
             if (counts.rows || counts.cells) {
-                const readRow = row => {
-                    const rect = grid.getCellRect({ row, col: 0 });
-                    if (!Number.isFinite(rect?.y) || !Number.isFinite(rect.height) || rect.height <= 0) {
-                        throw new Error('Row layout unavailable');
-                    }
-                    return rect;
-                };
-                // Binary search also handles variable row heights after scrolling.
-                let lo = 0, hi = visibleRecords.length;
-                while (lo < hi) {
-                    const mid = Math.floor((lo + hi) / 2);
-                    const rect = readRow(mid);
-                    if (rect.y + rect.height <= headerHeight) lo = mid + 1;
-                    else hi = mid;
-                }
-                for (let row = lo; row < visibleRecords.length; row++) {
-                    const rect = readRow(row);
-                    if (rect.y >= dataBottom) break;
-                    const id = visibleRecords[row];
+                // 分组视图下渲染行含分组标题行，按渲染行逐行解析记录 ID。
+                for (const { row, rect } of collectVisibleRows(grid, headerHeight, dataBottom, rowUpperBound)) {
+                    const id = resolveRenderedRowRecordId(src, visibleRecords, row, grouped);
+                    if (!id) continue;
+                    if (colSampleRow < 0) colSampleRow = row;
                     rowRectById.set(id, rect);
                     layout.push([id, rect.y, rect.height]);
                 }
             }
-            if ((counts.cols || counts.cells) && visibleRecords.length) {
+            if ((counts.cols || counts.cells) && colSampleRow < 0) {
+                colSampleRow = findFirstRecordRow(grid, src, visibleRecords, grouped, rowUpperBound, readGridRowRect);
+            }
+            if ((counts.cols || counts.cells) && colSampleRow >= 0) {
                 const marked = new Set(Object.keys(bucket.cols || {}));
                 for (const key of Object.keys(bucket.cells || {})) marked.add(key.slice(key.indexOf('|') + 1));
                 for (let col = 0; col < visibleFields.length; col++) {
                     const id = visibleFields[col];
                     if (!marked.has(id)) continue;
-                    const rect = grid.getCellRect({ row: 0, col });
+                    const rect = grid.getCellRect({ row: colSampleRow, col });
                     const span = computeClippedHorizontalSpan(rect?.x, rect?.width, col, frozenCount, rowHeaderWidth, frozenRight, dataRight);
                     if (!span) continue;
                     colSpanById.set(id, span);
@@ -11328,25 +11400,16 @@
         const grid = snap.grid;
         const src = grid.source;
         if (!src) return null;
-        try {
-            if (src.isGrouped || src.isHierarchyValid?.()) return null;
-        } catch { /* ignore */ }
         const rect = canvas.getBoundingClientRect();
         const x = clientX - rect.left;
         const y = clientY - rect.top;
         const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
         if (y < headerHeight || x < 0 || y > rect.height) return null;
-        const rowHeight = Number(src.getRealRowHeight?.(0) || 32);
         const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
-        const row = resolveCanvasScrolledRow(
-            y,
-            headerHeight,
-            visibleRecords.length,
-            rowHeight,
-            (r) => grid.getCellRect({ row: r, col: 0 })
-        );
-        if (row < 0 || row >= visibleRecords.length) return null;
-        const recordId = visibleRecords[row] || src.getRecordIdByIndex?.(row);
+        const grouped = isGroupedGridSource(src);
+        const row = findRowAtY(grid, y, getRenderedRowUpperBound(visibleRecords.length));
+        if (row < 0) return null;
+        const recordId = resolveRenderedRowRecordId(src, visibleRecords, row, grouped);
         if (!recordId) return null;
         return { row, recordId, title: getRecordDisplayTitle(recordId) };
     }
@@ -11374,18 +11437,18 @@
             return;
         }
         const grid = snap.grid;
+        const src = grid.source;
         const headerHeight = Number(grid.getColHeaderHeight?.() || 36);
         const visibleRecords = snap.activeView.getVisibleRecords?.() || [];
+        const grouped = isGroupedGridSource(src);
+        const rowUpperBound = getRenderedRowUpperBound(visibleRecords.length);
         const markById = new Map(marks.map(m => [m.recordId, m]));
         const visibleMarked = [];
-        for (let row = 0; row < visibleRecords.length; row += 1) {
-            const rid = visibleRecords[row];
+        for (const { row, rect } of collectVisibleRows(grid, headerHeight, cr.height, rowUpperBound, safeReadGridRowRect)) {
+            const rid = resolveRenderedRowRecordId(src, visibleRecords, row, grouped);
+            if (!rid) continue;
             const entry = markById.get(rid);
             if (!entry) continue;
-            let rect = null;
-            try { rect = grid.getCellRect({ row, col: 0 }); } catch { continue; }
-            if (!rect || !Number.isFinite(rect.y)) continue;
-            if (rect.y + rect.height <= headerHeight || rect.y >= cr.height) continue;
             visibleMarked.push({ entry, rect, rid });
         }
         if (visibleMarked.length === 0) {

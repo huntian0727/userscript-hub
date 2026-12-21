@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.30.11，共 20 项功能）：字段被删除后，我的筛选仍显示保存时的字段名并标红划线 +「（已删除）」；日期取值一律显示中文；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
+      "description": "飞书多维表格增强脚本（v0.30.12，共 20 项功能）：修复视图开启「分组」后记录标记与填色失效的问题（按渲染行解析记录，分组标题行不再误判）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.30.11",
+      "channel": "正式发布 · v0.30.12",
       "enabled": true,
       "endpointBaseUrl": "http://10.11.0.40:8123"
     }
