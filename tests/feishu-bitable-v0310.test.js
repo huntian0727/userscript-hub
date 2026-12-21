@@ -18,11 +18,11 @@ test('v0.30.10 renders date filter keywords in Chinese', () => {
 
     assert.deepEqual(parts.map(p => p.value), ['今天', '过去七天内', '未来三十天内', '具体日期（2026/01/01）']);
 
-    // Text fields keep literal values (no false translation).
+    // Date keywords are always localized, regardless of field type.
     const textParts = helpers.filterConditionParts([
         { fieldId: 'f5', fieldType: 1, operator: 'is', value: ['Today'] },
     ], { f5: '文本列' });
-    assert.equal(textParts[0].value, 'Today');
+    assert.equal(textParts[0].value, '今天');
 
     // Snapshot names use the Chinese wording too.
     assert.equal(

@@ -14,14 +14,15 @@ test('v0.30.9 renders each saved condition as field / operator / value with refi
         { fieldId: 'f2', operator: 'contains', value: ['a', 'b'] },
     ], { f1: '人员', f2: '上月计算' });
     assert.deepEqual(parts, [
-        { field: '人员', operator: '等于', value: '孙晓林' },
-        { field: '上月计算', operator: '包含', value: 'a、b' },
+        { fieldId: 'f1', field: '人员', operator: '等于', value: '孙晓林', deleted: false },
+        { fieldId: 'f2', field: '上月计算', operator: '包含', value: 'a、b', deleted: false },
     ]);
 
     // Structured DOM: one row per condition, three styled segments.
     assert.match(source, /nameEl\.className = 'fbe-filter-snapshot-name';/);
     assert.match(source, /condEl\.className = 'fbe-filter-cond';/);
-    assert.match(source, /fieldEl\.className = 'fbe-filter-cond-field';/);
+    assert.match(source, /fieldEl\.className = part\.deleted/);
+    assert.match(source, /fbe-filter-cond-field/);
     assert.match(source, /opEl\.className = 'fbe-filter-cond-op';/);
     assert.match(source, /valEl\.className = 'fbe-filter-cond-val';/);
 

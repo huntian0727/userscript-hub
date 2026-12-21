@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.10
-// @description  飞书多维表格增强脚本（v0.30.10，共 20 项功能）：日期筛选取值改为中文显示；新增字段时字段类型助手默认收起，并新增「全部字段类型说明」弹窗与官方文档入口；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.11
+// @description  飞书多维表格增强脚本（v0.30.11，共 20 项功能）：字段被删除后，我的筛选仍显示保存时的字段名并标红划线 +「（已删除）」；日期取值一律显示中文；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.10';
+        : '0.30.11';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -1234,7 +1234,6 @@
     });
 
     // 日期筛选条件的取值在内部是英文关键字（如 Today / TheLastWeek），界面上实际显示中文。
-    const DATE_FILTER_FIELD_TYPES = new Set([5, 1001, 1002]);
     const DATE_KEYWORD_LABELS = Object.freeze({
         ExactDate: '具体日期',
         Today: '今天',
@@ -1250,12 +1249,6 @@
         TheNextMonth: '未来三十天内',
     });
 
-    function isDateFilterCondition(cond) {
-        const raw = cond?.fieldType;
-        if (raw === undefined || raw === null || raw === '') return true;
-        return DATE_FILTER_FIELD_TYPES.has(Number(raw));
-    }
-
     function formatExactDateValue(raw) {
         const ms = Number(raw);
         if (!Number.isFinite(ms)) return '';
@@ -1267,16 +1260,14 @@
 
     function describeFilterConditionValue(cond, joiner = '、') {
         const rawValue = cond?.value;
-        if (isDateFilterCondition(cond)) {
-            const keyword = Array.isArray(rawValue) ? cleanText(rawValue[0]) : cleanText(rawValue);
-            const label = DATE_KEYWORD_LABELS[keyword];
-            if (label) {
-                if (keyword === 'ExactDate') {
-                    const exact = Array.isArray(rawValue) ? formatExactDateValue(rawValue[1]) : '';
-                    return exact ? `${label}（${exact}）` : label;
-                }
-                return label;
+        const keyword = Array.isArray(rawValue) ? cleanText(rawValue[0]) : cleanText(rawValue);
+        const label = DATE_KEYWORD_LABELS[keyword];
+        if (label) {
+            if (keyword === 'ExactDate') {
+                const exact = Array.isArray(rawValue) ? formatExactDateValue(rawValue[1]) : '';
+                return exact ? `${label}（${exact}）` : label;
             }
+            return label;
         }
         if (Array.isArray(rawValue)) {
             return rawValue.map(v => {
@@ -1324,7 +1315,7 @@
     }
 
     // Structured condition parts for rendering: field / operator / value are styled separately.
-    function filterConditionParts(conditions, fieldNameById = {}) {
+    function filterConditionParts(conditions, fieldNameById = {}, deletedFieldIds = null) {
         const parts = [];
         for (const cond of Array.isArray(conditions) ? conditions : []) {
             if (!cond || typeof cond !== 'object') continue;
@@ -1332,7 +1323,13 @@
             const operator = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
             const value = describeFilterConditionValue(cond, '、');
             if (!field && !operator && !value) continue;
-            parts.push({ field, operator, value });
+            parts.push({
+                fieldId: cleanText(cond.fieldId || ''),
+                field,
+                operator,
+                value,
+                deleted: Boolean(deletedFieldIds && deletedFieldIds.has(cond.fieldId)),
+            });
         }
         return parts;
     }
@@ -1358,6 +1355,16 @@
             const tableId = cleanText(item.tableId || '').slice(0, 80);
             const tableName = cleanText(item.tableName || '').slice(0, 80);
             const accountKey = cleanText(item.accountKey || '').slice(0, 80);
+            const fieldNames = {};
+            if (item.fieldNames && typeof item.fieldNames === 'object' && !Array.isArray(item.fieldNames)) {
+                for (const [key, value] of Object.entries(item.fieldNames)) {
+                    const fieldId = cleanText(key);
+                    const fieldName = cleanText(value).slice(0, 80);
+                    if (!fieldId || !fieldName) continue;
+                    fieldNames[fieldId] = fieldName;
+                    if (Object.keys(fieldNames).length >= 60) break;
+                }
+            }
             const entry = {
                 id: id.slice(0, 120),
                 name,
@@ -1368,6 +1375,7 @@
             if (tableId) entry.tableId = tableId;
             if (tableName) entry.tableName = tableName;
             if (accountKey) entry.accountKey = accountKey;
+            if (Object.keys(fieldNames).length > 0) entry.fieldNames = fieldNames;
             result.push(entry);
             if (result.length >= 30) break;
         }
@@ -5192,6 +5200,12 @@
         }
         const fieldNames = getFieldNameMap(snap.fields);
         let name = summarizeFilterSnapshot(filterInfo.conditions, fieldNames);
+        // 记录保存时的字段名，字段被删除后仍能显示原名并标记「已删除」。
+        const conditionFieldNames = {};
+        for (const cond of filterInfo.conditions) {
+            const fieldName = cleanText(fieldNames?.[cond.fieldId] || '');
+            if (cond.fieldId && fieldName) conditionFieldNames[cond.fieldId] = fieldName;
+        }
         const tableKey = getActiveRecordTableKey(snap);
         const tableId = snap.ams.activeTableId || snap.activeTable?.id || '';
         const tableName = cleanText(snap.activeTable?.name || '');
@@ -5212,6 +5226,7 @@
                 accountKey: accountKey || existing.accountKey || '',
                 createdAt: Date.now(),
                 filterInfo,
+                fieldNames: conditionFieldNames,
             };
             const nextList = filterSnapshots
                 .map((item, index) => index === existingIndex ? updated : item)
@@ -5258,6 +5273,7 @@
             accountKey,
             createdAt: Date.now(),
             filterInfo,
+            fieldNames: conditionFieldNames,
         };
         const persistRes = saveFilterSnapshots([snapshot, ...filterSnapshots]);
         cacheFilterForCurrentView(filterInfo, snapshot.id);
@@ -5954,14 +5970,22 @@
             if (currentAccountKey && item.accountKey && item.accountKey !== currentAccountKey) return false;
             return doesFilterSnapshotBelongToTable(item, currentTableKey, currentTableId);
         });
+        const hasFieldMap = Boolean(snap?.fields && typeof snap.fields === 'object');
         const labels = new Map(visibleSnapshots.map(item => {
             const conditions = item.filterInfo.conditions;
             const names = {};
+            const deletedIds = new Set();
             for (const { fieldId } of conditions) {
                 const field = snap?.fields?.[fieldId];
-                names[fieldId] = field?.name || field?._name || fieldId;
+                if (field) {
+                    names[fieldId] = field?.name || field?._name || fieldId;
+                    continue;
+                }
+                // 字段已被删除：保留保存时的字段名，并标记为「已删除」。
+                names[fieldId] = cleanText(item.fieldNames?.[fieldId] || '') || fieldId;
+                if (hasFieldMap) deletedIds.add(fieldId);
             }
-            return [item.id, filterConditionParts(conditions, names)];
+            return [item.id, filterConditionParts(conditions, names, deletedIds)];
         }));
         const currentViewCacheKey = getFilterCacheViewKey(snap);
         const hasPendingCacheRetry = Boolean(currentViewCacheKey && filterCache[currentViewCacheKey] && filterCacheRestoreLastError);
@@ -6019,9 +6043,17 @@
                             condEl.className = 'fbe-filter-cond';
                             if (part.field) {
                                 const fieldEl = document.createElement('span');
-                                fieldEl.className = 'fbe-filter-cond-field';
+                                fieldEl.className = part.deleted
+                                    ? 'fbe-filter-cond-field is-deleted'
+                                    : 'fbe-filter-cond-field';
                                 fieldEl.textContent = part.field;
                                 condEl.append(fieldEl);
+                                if (part.deleted) {
+                                    const tagEl = document.createElement('span');
+                                    tagEl.className = 'fbe-filter-cond-deleted-tag';
+                                    tagEl.textContent = '（已删除）';
+                                    condEl.append(tagEl);
+                                }
                             }
                             if (part.operator) {
                                 const opEl = document.createElement('span');
@@ -6038,7 +6070,11 @@
                             nameEl.append(condEl);
                         }
                     }
-                    nameEl.title = condParts.map(p => [p.field, p.operator, p.value].filter(Boolean).join(' ')).join('\n') || snapshot.name;
+                    nameEl.title = condParts.map(p => [
+                        p.deleted ? `${p.field}（已删除）` : p.field,
+                        p.operator,
+                        p.value,
+                    ].filter(Boolean).join(' ')).join('\n') || snapshot.name;
                     const applyBtn = document.createElement('button');
                     applyBtn.type = 'button';
                     applyBtn.className = 'fbe-filter-snapshot-btn';
@@ -8656,6 +8692,15 @@
                 font-weight: 600;
                 letter-spacing: -0.01em;
                 color: #1c1c1e;
+            }
+            .fbe-filter-cond-field.is-deleted {
+                color: #ff3b30;
+                text-decoration: line-through;
+                text-decoration-thickness: 1.5px;
+            }
+            .fbe-filter-cond-deleted-tag {
+                font-size: 11.5px;
+                color: #ff3b30;
             }
             .fbe-filter-cond-op {
                 font-size: 11.5px;
