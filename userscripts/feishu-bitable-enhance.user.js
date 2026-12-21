@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.26.0
-// @description  飞书多维表格增强脚本（v0.26.0，共 20 项功能）：重设计工具栏「视图设置」入口，从无文字圆点改为与飞书风格一致的「图标 + 视图设置 + 存档计数 + 展开箭头」显眼按钮，有仅个人可见的调整时自动切换琥珀色圆点提醒；原「我的筛选」保持独立不变。
+// @version      0.27.0
+// @description  飞书多维表格增强脚本（v0.27.0，共 20 项功能）：按 Apple HIG / Liquid Glass 全新升级设置模块与入口——右上角磨砂胶囊「小助手」（智能星芒图标 + 苹果绿状态点，老用户一次性迁至右上角且仍支持自由拖动），双层玻璃顶底栏、Inset Grouped 分组列表、分类语义色图标与苹果绿滑块开关，自动跟随系统浅/深色；工具栏「视图设置」同风格统一。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,10 +26,10 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.26.0';
+        : '0.27.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
-    const POSITION_KEY = 'fbe_launcher_position_v1';
+    const POSITION_KEY = 'fbe_launcher_position_v2';
     const PLUGIN_FAVORITES_KEY = 'fbe_plugin_favorites_v1';
     const FILTER_SNAPSHOTS_KEY = 'fbe_filter_snapshots_v1';
     const FILTER_CACHE_KEY = 'fbe_filter_cache_v1';
@@ -6035,135 +6035,326 @@
         style.id = STYLE_ID;
         style.textContent = `
             #${UI_ROOT_ID} {
+                --hig-bg-grouped: #f2f2f7;
+                --hig-bg-cell: #ffffff;
+                --hig-card-bg: #f7f8fa;
+                --hig-label: #1d1d1f;
+                --hig-label-2: #52525b;
+                --hig-sep: rgba(60, 60, 67, 0.14);
+                --hig-segment-track: rgba(118, 118, 128, 0.12);
+                --hig-switch-off: #d9d9de;
+                --hig-accent-fill: #0071ec;
+                --hig-accent-text: #0062ce;
+                --hig-green: #28a745;
+                --hig-green-ring: rgba(40, 167, 69, 0.24);
+                --hig-green-bg: #e7f6ec;
+                --hig-green-text: #136f2d;
+                --hig-amber-bg: #fff4e0;
+                --hig-amber-text: #944e00;
+                --hig-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(242, 246, 255, 0.84) 100%);
+                --hig-chrome-bg: rgba(255, 255, 255, 0.82);
+                --hig-glass-border: rgba(0, 113, 236, 0.30);
+                --hig-panel-border: rgba(0, 0, 0, 0.08);
+                --hig-shadow: 0 18px 46px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+                --hig-launcher-shadow: 0 8px 22px rgba(0, 62, 148, 0.18), 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 1);
+                --hig-launcher-shadow-hover: 0 10px 28px rgba(0, 62, 148, 0.26), 0 2px 6px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 1);
+                --hig-ico-bg: rgba(0, 113, 236, 0.12);
                 position: fixed;
                 left: 0;
                 top: 0;
                 z-index: 2147483000;
-                width: 36px;
+                width: auto;
                 height: 36px;
-                font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
                 touch-action: none;
                 user-select: none;
             }
-            #${UI_ROOT_ID} .fbe-launcher-btn {
-                display: grid;
-                place-items: center;
-                box-sizing: border-box;
-                width: 36px;
-                height: 36px;
-                padding: 0;
-                border: 1px solid #dee0e3;
-                border-radius: 10px;
-                background: #ffffff;
-                color: #1f2329;
-                box-shadow: 0 2px 10px rgba(31, 35, 41, 0.14);
-                font: 600 15px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-                cursor: pointer;
-                transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            @media (prefers-color-scheme: dark) {
+                #${UI_ROOT_ID} {
+                    --hig-bg-grouped: #111113;
+                    --hig-bg-cell: #1c1c1e;
+                    --hig-card-bg: #232328;
+                    --hig-label: #f5f5f7;
+                    --hig-label-2: #a1a1aa;
+                    --hig-sep: rgba(235, 235, 245, 0.14);
+                    --hig-segment-track: rgba(118, 118, 128, 0.28);
+                    --hig-switch-off: #3a3a3c;
+                    --hig-accent-fill: #0a84ff;
+                    --hig-accent-text: #64b5ff;
+                    --hig-green: #30d158;
+                    --hig-green-ring: rgba(48, 209, 88, 0.30);
+                    --hig-green-bg: rgba(48, 209, 88, 0.18);
+                    --hig-green-text: #6de28a;
+                    --hig-amber-bg: rgba(255, 159, 10, 0.18);
+                    --hig-amber-text: #ffb340;
+                    --hig-glass-bg: linear-gradient(180deg, rgba(44, 48, 58, 0.90) 0%, rgba(26, 28, 34, 0.88) 100%);
+                    --hig-chrome-bg: rgba(28, 28, 32, 0.86);
+                    --hig-glass-border: rgba(92, 176, 255, 0.44);
+                    --hig-panel-border: rgba(255, 255, 255, 0.12);
+                    --hig-shadow: 0 22px 52px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
+                    --hig-launcher-shadow: 0 10px 28px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+                    --hig-launcher-shadow-hover: 0 12px 32px rgba(0, 0, 0, 0.64), 0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+                    --hig-ico-bg: rgba(100, 181, 255, 0.18);
+                }
             }
-            #${UI_ROOT_ID} .fbe-launcher-btn.is-active {
-                background: #eaf0ff;
-                border-color: #3370ff;
-                color: #245bdb;
+            #${UI_ROOT_ID} .fbe-launcher-btn {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 7px;
+                box-sizing: border-box;
+                height: 36px;
+                padding: 0 12px 0 8px;
+                border: 1.5px solid var(--hig-glass-border);
+                border-radius: 999px;
+                background: var(--hig-glass-bg);
+                color: var(--hig-label);
+                box-shadow: var(--hig-launcher-shadow);
+                backdrop-filter: blur(22px) saturate(180%);
+                -webkit-backdrop-filter: blur(22px) saturate(180%);
+                font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+                white-space: nowrap;
+                cursor: pointer;
+                transition: transform 0.18s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.18s ease, border-color 0.18s ease;
             }
             #${UI_ROOT_ID} .fbe-launcher-btn:hover {
-                border-color: #3370ff;
+                transform: translateY(-1px);
+                border-color: var(--hig-accent-fill);
+                box-shadow: var(--hig-launcher-shadow-hover);
+            }
+            #${UI_ROOT_ID} .fbe-launcher-ico {
+                display: grid;
+                place-items: center;
+                width: 22px;
+                height: 22px;
+                border-radius: 999px;
+                background: var(--hig-ico-bg);
+                color: var(--hig-accent-text);
+                flex-shrink: 0;
+            }
+            #${UI_ROOT_ID} .fbe-launcher-ico svg {
+                width: 15px;
+                height: 15px;
+                display: block;
+            }
+            #${UI_ROOT_ID} .fbe-launcher-label {
+                line-height: 1;
+            }
+            #${UI_ROOT_ID} .fbe-launcher-dot {
+                width: 7px;
+                height: 7px;
+                border-radius: 999px;
+                background: #98a2b3;
+                flex-shrink: 0;
+                transition: background-color 0.18s ease, box-shadow 0.18s ease;
+            }
+            #${UI_ROOT_ID} .fbe-launcher-btn.is-active .fbe-launcher-dot {
+                background: var(--hig-green);
+                box-shadow: 0 0 0 2px var(--hig-green-ring);
             }
             #${UI_ROOT_ID} .fbe-menu {
                 position: absolute;
                 box-sizing: border-box;
-                width: min(320px, calc(100vw - 16px));
+                width: min(352px, calc(100vw - 16px));
                 max-height: calc(100vh - 16px);
                 overflow: auto;
-                padding: 10px;
-                border: 1px solid #dee0e3;
-                border-radius: 10px;
-                background: #ffffff;
-                color: #1f2329;
-                box-shadow: 0 8px 24px rgba(31, 35, 41, 0.16);
+                padding: 0;
+                border: 1px solid var(--hig-panel-border);
+                border-radius: 18px;
+                background: var(--hig-bg-grouped);
+                color: var(--hig-label);
+                box-shadow: var(--hig-shadow);
                 user-select: text;
             }
             #${UI_ROOT_ID} .fbe-menu[hidden] {
                 display: none !important;
             }
             #${UI_ROOT_ID} .fbe-menu-header {
+                position: sticky;
+                top: 0;
+                z-index: 2;
                 display: flex;
                 align-items: center;
                 justify-content: flex-start;
+                gap: 10px;
+                padding: 13px 14px 11px;
+                border-bottom: 1px solid var(--hig-sep);
+                background: var(--hig-chrome-bg);
+                backdrop-filter: blur(22px) saturate(180%);
+                -webkit-backdrop-filter: blur(22px) saturate(180%);
+            }
+            #${UI_ROOT_ID} .fbe-menu-app-icon {
+                display: grid;
+                place-items: center;
+                width: 30px;
+                height: 30px;
+                border-radius: 9px;
+                background: var(--hig-glass-bg);
+                border: 1px solid var(--hig-glass-border);
+                color: var(--hig-accent-text);
+                box-shadow: 0 3px 10px rgba(0, 62, 148, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+                flex-shrink: 0;
+            }
+            @media (prefers-color-scheme: dark) {
+                #${UI_ROOT_ID} .fbe-menu-app-icon {
+                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+                }
+            }
+            #${UI_ROOT_ID} .fbe-menu-app-icon svg {
+                width: 17px;
+                height: 17px;
+                display: block;
+            }
+            #${UI_ROOT_ID} .fbe-menu-header-meta {
+                flex: 1;
+                min-width: 0;
+            }
+            #${UI_ROOT_ID} .fbe-menu-title-row {
+                display: flex;
+                align-items: center;
                 gap: 6px;
-                margin-bottom: 8px;
-                padding-bottom: 8px;
-                border-bottom: 1px solid #eff0f1;
+                line-height: 1.2;
             }
             #${UI_ROOT_ID} .fbe-menu-title {
-                font-size: 13px;
+                font-size: 14px;
                 font-weight: 600;
-                color: #1f2329;
+                letter-spacing: -0.01em;
+                color: var(--hig-label);
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-menu-subtitle {
+                margin-top: 2px;
+                font-size: 11px;
+                color: var(--hig-label-2);
+                line-height: 1.25;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
             }
             #${UI_ROOT_ID} .fbe-version-tag {
-                margin-left: auto;
                 padding: 1px 6px;
                 border-radius: 999px;
-                background: #f2f3f5;
-                color: #646a73;
-                font-size: 11px;
-                font-weight: 500;
+                background: var(--hig-segment-track);
+                color: var(--hig-label-2);
+                font: 500 10.5px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+            }
+            #${UI_ROOT_ID} .fbe-menu-body {
+                display: flex;
+                flex-direction: column;
+                gap: 11px;
+                padding: 11px 12px 12px;
             }
             #${UI_ROOT_ID} .fbe-tabs {
-                display: flex;
-                gap: 4px;
-                margin-bottom: 9px;
+                display: grid;
+                grid-template-columns: repeat(6, minmax(0, 1fr));
+                gap: 2px;
+                margin: 0;
                 padding: 3px;
-                border-radius: 8px;
-                background: #f2f3f5;
+                border-radius: 10px;
+                background: var(--hig-segment-track);
             }
             #${UI_ROOT_ID} .fbe-tab {
-                flex: 1;
-                padding: 6px 8px;
+                padding: 5px 2px;
                 border: 0;
-                border-radius: 6px;
+                border-radius: 7.5px;
                 background: transparent;
-                color: #646a73;
-                font: 500 12px/1.4 inherit;
+                color: var(--hig-label-2);
+                font: 500 11.5px/1.3 inherit;
                 cursor: pointer;
-                transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+                white-space: nowrap;
+                transition: background-color 0.18s cubic-bezier(0.32, 0.72, 0, 1), color 0.15s ease, box-shadow 0.18s ease;
             }
             #${UI_ROOT_ID} .fbe-tab:hover {
-                color: #1f2329;
+                color: var(--hig-label);
             }
             #${UI_ROOT_ID} .fbe-tab.is-active {
-                background: #ffffff;
-                color: #245bdb;
+                background: var(--hig-bg-cell);
+                color: var(--hig-label);
                 font-weight: 600;
-                box-shadow: 0 1px 3px rgba(31, 35, 41, 0.12);
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
             }
             #${UI_ROOT_ID} .fbe-tab-panel {
-                display: grid;
-                gap: 6px;
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
             }
             #${UI_ROOT_ID} .fbe-tab-panel[hidden] {
                 display: none !important;
             }
-            #${UI_ROOT_ID} .fbe-feature-list {
-                display: grid;
-                gap: 6px;
-            }
-            #${UI_ROOT_ID} .fbe-feature-btn {
+            #${UI_ROOT_ID} .fbe-section-label {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
+                padding: 0 8px;
+                margin-bottom: -4px;
+                font-size: 11px;
+                font-weight: 600;
+                color: var(--hig-label-2);
+            }
+            #${UI_ROOT_ID} .fbe-feature-list {
+                display: flex;
+                flex-direction: column;
+                border-radius: 14px;
+                background: var(--hig-bg-cell);
+                overflow: hidden;
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+            }
+            #${UI_ROOT_ID} .fbe-panel-cards {
+                display: grid;
                 gap: 8px;
+            }
+            #${UI_ROOT_ID} .fbe-panel-cards:empty {
+                display: none;
+            }
+            #${UI_ROOT_ID} .fbe-feature-btn {
+                position: relative;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
                 width: 100%;
                 box-sizing: border-box;
-                padding: 7px 9px;
-                border: 1px solid #dee0e3;
-                border-radius: 7px;
-                background: #ffffff;
-                color: #1f2329;
+                padding: 10px 12px;
+                border: 0;
+                border-radius: 0;
+                background: transparent;
+                color: var(--hig-label);
                 text-align: left;
                 font: inherit;
-                transition: background-color 0.15s ease, border-color 0.15s ease;
+                transition: background-color 0.15s ease;
             }
+            #${UI_ROOT_ID} .fbe-feature-btn:not(:last-child)::after {
+                content: '';
+                position: absolute;
+                left: 49px;
+                right: 0;
+                bottom: 0;
+                height: 1px;
+                background: var(--hig-sep);
+            }
+            #${UI_ROOT_ID} .fbe-feature-btn:hover {
+                background: rgba(118, 118, 128, 0.07);
+            }
+            #${UI_ROOT_ID} .fbe-feature-icon {
+                display: grid;
+                place-items: center;
+                width: 26px;
+                height: 26px;
+                border-radius: 7px;
+                color: #ffffff;
+                flex-shrink: 0;
+            }
+            #${UI_ROOT_ID} .fbe-feature-icon svg {
+                width: 14px;
+                height: 14px;
+                display: block;
+            }
+            #${UI_ROOT_ID} .fbe-feature-icon.cat-view { background: linear-gradient(180deg, #3291ff, #0071ec); }
+            #${UI_ROOT_ID} .fbe-feature-icon.cat-field { background: linear-gradient(180deg, #7774f8, #5856d6); }
+            #${UI_ROOT_ID} .fbe-feature-icon.cat-personal { background: linear-gradient(180deg, #ffac33, #ff8800); }
+            #${UI_ROOT_ID} .fbe-feature-icon.cat-plugins { background: linear-gradient(180deg, #c66ef2, #9b42d4); }
+            #${UI_ROOT_ID} .fbe-feature-icon.cat-tools { background: linear-gradient(180deg, #38c5b6, #0ea192); }
+            #${UI_ROOT_ID} .fbe-feature-icon.cat-pro { background: linear-gradient(180deg, #64748b, #475569); }
             #${UI_ROOT_ID} .fbe-feature-main {
                 flex: 1;
                 min-width: 0;
@@ -6175,13 +6366,6 @@
                 cursor: pointer;
                 font: inherit;
             }
-            #${UI_ROOT_ID} .fbe-feature-btn.is-on {
-                background: #f0f4ff;
-                border-color: #3370ff;
-            }
-            #${UI_ROOT_ID} .fbe-feature-btn:hover {
-                border-color: #3370ff;
-            }
             #${UI_ROOT_ID} .fbe-feature-text {
                 display: flex;
                 flex-direction: column;
@@ -6191,54 +6375,56 @@
             #${UI_ROOT_ID} .fbe-feature-name {
                 font-size: 13px;
                 font-weight: 500;
-                color: #1f2329;
+                color: var(--hig-label);
+                line-height: 1.3;
             }
             #${UI_ROOT_ID} .fbe-feature-hint {
                 font-size: 11px;
-                color: #646a73;
-                line-height: 1.3;
+                color: var(--hig-label-2);
+                line-height: 1.35;
             }
             #${UI_ROOT_ID} .fbe-feature-pill {
                 position: relative;
                 flex-shrink: 0;
-                width: 32px;
-                height: 18px;
+                width: 38px;
+                height: 22px;
                 padding: 0;
                 border: none;
-                border-radius: 9px;
-                background: #c9cdd4;
+                border-radius: 999px;
+                background: var(--hig-switch-off);
                 cursor: pointer;
-                transition: background-color 0.15s ease;
+                transition: background-color 0.22s cubic-bezier(0.32, 0.72, 0, 1);
             }
             #${UI_ROOT_ID} .fbe-feature-pill::after {
                 content: '';
                 position: absolute;
                 top: 2px;
                 left: 2px;
-                width: 14px;
-                height: 14px;
+                width: 18px;
+                height: 18px;
                 border-radius: 50%;
                 background: #ffffff;
-                box-shadow: 0 1px 2px rgba(31, 35, 41, 0.25);
-                transition: transform 0.15s ease;
+                box-shadow: 0 2px 4px rgba(0, 0, 0, 0.18), 0 0.5px 1px rgba(0, 0, 0, 0.12);
+                transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
             }
             #${UI_ROOT_ID} .fbe-feature-pill:focus-visible {
-                outline: 2px solid #bacefd;
+                outline: 2px solid var(--hig-accent-fill);
                 outline-offset: 2px;
             }
             #${UI_ROOT_ID} .fbe-feature-btn.is-on .fbe-feature-pill {
-                background: #3370ff;
+                background: var(--hig-green);
             }
             #${UI_ROOT_ID} .fbe-feature-btn.is-on .fbe-feature-pill::after {
-                transform: translateX(14px);
+                transform: translateX(16px);
             }
             #${UI_ROOT_ID} .fbe-plugin-card {
                 display: grid;
                 gap: 8px;
-                padding: 10px 11px;
-                border: 1px solid #dee0e3;
-                border-radius: 9px;
-                background: #fafbfc;
+                padding: 11px 12px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 14px;
+                background: var(--hig-bg-cell);
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
             }
             #${UI_ROOT_ID} .fbe-plugin-card[hidden] {
                 display: none !important;
@@ -6246,7 +6432,7 @@
             #${UI_ROOT_ID} .fbe-plugin-card-title {
                 font-size: 13px;
                 font-weight: 600;
-                color: #1f2329;
+                color: var(--hig-label);
             }
             #${UI_ROOT_ID} .fbe-plugin-list {
                 display: grid;
@@ -6259,10 +6445,10 @@
                 align-items: center;
                 justify-content: space-between;
                 gap: 6px;
-                padding: 5px 7px;
-                border: 1px solid #e5e6eb;
-                border-radius: 6px;
-                background: #ffffff;
+                padding: 6px 8px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 9px;
+                background: var(--hig-card-bg);
             }
             #${UI_ROOT_ID} .fbe-plugin-item-main {
                 display: inline-flex;
@@ -6295,60 +6481,67 @@
                 text-overflow: ellipsis;
                 white-space: nowrap;
                 font-size: 12px;
-                color: #1f2329;
+                color: var(--hig-label);
             }
             #${UI_ROOT_ID} .fbe-plugin-item-actions {
                 display: inline-flex;
                 align-items: center;
-                gap: 3px;
+                gap: 4px;
                 flex-shrink: 0;
             }
             #${UI_ROOT_ID} .fbe-plugin-mini-btn {
-                padding: 2px 6px;
-                border: 1px solid #dee0e3;
-                border-radius: 5px;
-                background: #ffffff;
-                color: #3370ff;
-                font: 500 11px/1.5 inherit;
+                padding: 3px 8px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 999px;
+                background: var(--hig-bg-cell);
+                color: var(--hig-accent-text);
+                font: 500 11px/1.4 inherit;
                 cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease;
             }
             #${UI_ROOT_ID} .fbe-plugin-mini-btn:hover:not(:disabled) {
-                border-color: #3370ff;
-                background: #f5f8ff;
+                border-color: var(--hig-accent-fill);
+                background: var(--hig-ico-bg);
             }
             #${UI_ROOT_ID} .fbe-plugin-mini-btn:disabled {
-                opacity: 0.35;
+                opacity: 0.38;
                 cursor: default;
             }
             #${UI_ROOT_ID} .fbe-plugin-mini-btn.is-order {
-                padding: 2px 5px;
-                color: #646a73;
+                padding: 3px 6px;
+                color: var(--hig-label-2);
             }
             #${UI_ROOT_ID} .fbe-plugin-mini-btn.is-remove {
-                color: #646a73;
+                color: var(--hig-label-2);
             }
             #${UI_ROOT_ID} .fbe-plugin-mini-btn.is-remove:hover {
-                border-color: #f54a45;
-                color: #d83931;
-                background: #fff5f5;
+                border-color: #ff453a;
+                color: #d70015;
+                background: rgba(255, 69, 58, 0.10);
+            }
+            @media (prefers-color-scheme: dark) {
+                #${UI_ROOT_ID} .fbe-plugin-mini-btn.is-remove:hover {
+                    color: #ff6961;
+                    background: rgba(255, 69, 58, 0.18);
+                }
             }
             #${UI_ROOT_ID} .fbe-plugin-empty,
             #${UI_ROOT_ID} .fbe-plugin-hint,
             #${UI_ROOT_ID} .fbe-plugin-status {
                 font-size: 11px;
-                line-height: 1.4;
-                color: #646a73;
+                line-height: 1.45;
+                color: var(--hig-label-2);
                 overflow-wrap: anywhere;
             }
             #${UI_ROOT_ID} .fbe-plugin-empty {
                 padding: 8px 6px;
-                border: 1px dashed #dee0e3;
-                border-radius: 6px;
+                border: 1px dashed var(--hig-sep);
+                border-radius: 9px;
                 text-align: center;
-                background: #ffffff;
+                background: var(--hig-card-bg);
             }
             #${UI_ROOT_ID} .fbe-plugin-status {
-                color: #245bdb;
+                color: var(--hig-accent-text);
             }
             /* Shortcut cheat sheet trigger (inline in menu header) + panel */
             #${UI_ROOT_ID} .fbe-shortcut-btn {
@@ -6358,20 +6551,27 @@
                 justify-content: center;
                 flex-shrink: 0;
                 box-sizing: border-box;
-                width: 24px;
-                height: 22px;
+                width: 28px;
+                height: 28px;
                 padding: 0;
-                border: 1px solid #dee0e3;
-                border-radius: 6px;
-                background: #ffffff;
-                color: #3370ff;
-                font: 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                border: 1px solid var(--hig-sep);
+                border-radius: 50%;
+                background: var(--hig-bg-cell);
+                color: var(--hig-label-2);
+                font: 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
                 cursor: pointer;
-                transition: background-color 0.15s ease, border-color 0.15s ease;
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+                transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-shortcut-btn svg {
+                width: 15px;
+                height: 15px;
+                display: block;
             }
             #${UI_ROOT_ID} .fbe-shortcut-btn:hover {
-                background: #f5f8ff;
-                border-color: #3370ff;
+                background: var(--hig-ico-bg);
+                border-color: var(--hig-accent-fill);
+                color: var(--hig-accent-text);
             }
             #${UI_ROOT_ID} .fbe-shortcut-btn[hidden] {
                 display: none !important;
@@ -6387,41 +6587,66 @@
                 box-sizing: border-box;
                 height: 26px;
                 margin-left: 8px;
-                padding: 0 9px;
-                border: 1px solid #bacefd;
-                border-radius: 6px;
-                background: #eef3ff;
-                color: #245bdb;
-                font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                padding: 0 10px;
+                border: 1px solid rgba(0, 113, 236, 0.28);
+                border-radius: 999px;
+                background: rgba(0, 113, 236, 0.10);
+                color: #0062ce;
+                font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
                 white-space: nowrap;
                 cursor: pointer;
                 vertical-align: middle;
+                backdrop-filter: blur(12px) saturate(150%);
+                -webkit-backdrop-filter: blur(12px) saturate(150%);
                 transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
             }
             .fbe-ws-fab-btn:hover,
             .fbe-ws-fab-btn.is-open {
-                background: #dfe9ff;
-                border-color: #3370ff;
-                box-shadow: 0 1px 4px rgba(51, 112, 255, 0.18);
+                background: rgba(0, 113, 236, 0.16);
+                border-color: #0071ec;
+                box-shadow: 0 2px 6px rgba(0, 113, 236, 0.18);
             }
             .fbe-ws-fab-btn.is-unsaved {
-                background: #fff7e6;
-                border-color: #f5c26b;
-                color: #ad5b00;
+                background: #fff4e0;
+                border-color: rgba(230, 138, 0, 0.48);
+                color: #944e00;
             }
             .fbe-ws-fab-btn.is-unsaved:hover,
             .fbe-ws-fab-btn.is-unsaved.is-open {
-                background: #ffefc7;
+                background: #ffe9c2;
                 border-color: #e69d1f;
-                box-shadow: 0 1px 4px rgba(230, 157, 31, 0.22);
+                box-shadow: 0 2px 6px rgba(230, 157, 31, 0.22);
+            }
+            @media (prefers-color-scheme: dark) {
+                .fbe-ws-fab-btn {
+                    border-color: rgba(100, 181, 255, 0.36);
+                    background: rgba(10, 132, 255, 0.20);
+                    color: #64b5ff;
+                }
+                .fbe-ws-fab-btn:hover,
+                .fbe-ws-fab-btn.is-open {
+                    background: rgba(10, 132, 255, 0.28);
+                    border-color: #0a84ff;
+                }
+                .fbe-ws-fab-btn.is-unsaved {
+                    background: rgba(255, 159, 10, 0.20);
+                    border-color: rgba(255, 159, 10, 0.48);
+                    color: #ffb340;
+                }
+                .fbe-ws-fab-btn.is-unsaved:hover,
+                .fbe-ws-fab-btn.is-unsaved.is-open {
+                    background: rgba(255, 159, 10, 0.28);
+                    border-color: #ff9f0a;
+                }
             }
             .fbe-ws-fab-btn[hidden] {
                 display: none !important;
             }
             #${UI_ROOT_ID} > .fbe-ws-fab-btn {
                 position: absolute;
-                right: 44px;
-                bottom: 0;
+                right: calc(100% + 8px);
+                top: 50%;
+                transform: translateY(-50%);
                 height: 28px;
                 margin-left: 0;
                 box-shadow: 0 2px 8px rgba(31, 35, 41, 0.14);
@@ -6500,13 +6725,30 @@
                 box-sizing: border-box;
                 width: min(360px, calc(100vw - 16px));
                 max-height: min(560px, calc(100vh - 16px));
-                padding: 10px 12px;
-                border: 1px solid #dee0e3;
-                border-radius: 10px;
-                background: #ffffff;
-                color: #1f2329;
-                box-shadow: 0 10px 30px rgba(31, 35, 41, 0.2);
-                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                padding: 12px 13px;
+                border: 1px solid rgba(0, 0, 0, 0.08);
+                border-radius: 16px;
+                background: rgba(255, 255, 255, 0.90);
+                backdrop-filter: blur(22px) saturate(180%);
+                -webkit-backdrop-filter: blur(22px) saturate(180%);
+                color: #1d1d1f;
+                box-shadow: 0 18px 46px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
+                font: 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+            }
+            @media (prefers-color-scheme: dark) {
+                .fbe-ws-quick-panel {
+                    border-color: rgba(255, 255, 255, 0.12);
+                    background: rgba(28, 28, 32, 0.90);
+                    color: #f5f5f7;
+                    box-shadow: 0 22px 52px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
+                }
+                .fbe-ws-quick-panel .fbe-ws-quick-close {
+                    color: #a1a1aa;
+                }
+                .fbe-ws-quick-panel .fbe-ws-quick-close:hover {
+                    background: rgba(255, 255, 255, 0.12);
+                    color: #f5f5f7;
+                }
             }
             .fbe-ws-quick-panel[hidden] {
                 display: none !important;
@@ -6525,20 +6767,21 @@
                 flex-shrink: 0;
             }
             .fbe-ws-quick-close {
-                width: 22px;
-                height: 22px;
+                width: 24px;
+                height: 24px;
                 padding: 0;
                 border: none;
-                border-radius: 5px;
+                border-radius: 50%;
                 background: transparent;
-                color: #646a73;
+                color: #52525b;
                 font: 16px/1 sans-serif;
                 cursor: pointer;
                 flex-shrink: 0;
+                transition: background-color 0.15s ease, color 0.15s ease;
             }
             .fbe-ws-quick-close:hover {
-                background: #f2f3f5;
-                color: #1f2329;
+                background: rgba(118, 118, 128, 0.14);
+                color: #1d1d1f;
             }
             .fbe-shortcut-panel {
                 position: fixed;
@@ -7122,22 +7365,23 @@
             #${UI_ROOT_ID} .fbe-marks-card {
                 display: grid;
                 gap: 6px;
-                padding: 9px 10px;
-                border: 1px solid #dee0e3;
-                border-radius: 9px;
-                background: #fafbfc;
+                padding: 11px 12px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 14px;
+                background: var(--hig-bg-cell);
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
             }
             #${UI_ROOT_ID} .fbe-marks-card[hidden] {
                 display: none !important;
             }
             #${UI_ROOT_ID} .fbe-marks-title {
-                font-size: 12px;
+                font-size: 12.5px;
                 font-weight: 600;
-                color: #1f2329;
+                color: var(--hig-label);
             }
             #${UI_ROOT_ID} .fbe-marks-list {
                 display: grid;
-                gap: 4px;
+                gap: 5px;
                 max-height: 160px;
                 overflow-y: auto;
             }
@@ -7146,19 +7390,19 @@
                 align-items: center;
                 justify-content: space-between;
                 gap: 6px;
-                padding: 4px 6px;
-                border: 1px solid #e5e6eb;
-                border-radius: 6px;
-                background: #ffffff;
+                padding: 6px 8px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 9px;
+                background: var(--hig-card-bg);
             }
             #${UI_ROOT_ID} .fbe-marks-main {
                 min-width: 0;
                 flex: 1;
             }
             #${UI_ROOT_ID} .fbe-marks-name {
-                font-size: 11px;
+                font-size: 11.5px;
                 font-weight: 500;
-                color: #1f2329;
+                color: var(--hig-label);
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
@@ -7166,7 +7410,7 @@
             #${UI_ROOT_ID} .fbe-marks-note {
                 font-size: 11px;
                 line-height: 1.45;
-                color: #646a73;
+                color: var(--hig-label-2);
                 white-space: normal;
                 word-break: break-word;
                 overflow-wrap: anywhere;
@@ -7176,10 +7420,11 @@
             #${UI_ROOT_ID} .fbe-ws-card {
                 display: grid;
                 gap: 6px;
-                padding: 9px 10px;
-                border: 1px solid #dee0e3;
-                border-radius: 9px;
-                background: #fafbfc;
+                padding: 11px 12px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 14px;
+                background: var(--hig-bg-cell);
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
             }
             #${UI_ROOT_ID} .fbe-ws-card[hidden] {
                 display: none !important;
@@ -7196,9 +7441,9 @@
                 flex-shrink: 0;
             }
             #${UI_ROOT_ID} .fbe-ws-title {
-                font-size: 12px;
+                font-size: 12.5px;
                 font-weight: 600;
-                color: #1f2329;
+                color: var(--hig-label);
                 white-space: nowrap;
             }
             #${UI_ROOT_ID} .fbe-ws-list {
@@ -7212,7 +7457,7 @@
                 gap: 6px;
                 padding: 9px 10px;
                 border: 1px solid #d0d3d6;
-                border-radius: 10px;
+                border-radius: 11px;
                 background: #f7f8fa;
                 box-shadow: 0 1px 3px rgba(31, 35, 41, 0.06);
             }
@@ -7224,10 +7469,20 @@
                 padding-bottom: 6px;
                 border-bottom: 1px solid #e5e6eb;
             }
+            @media (prefers-color-scheme: dark) {
+                #${UI_ROOT_ID} .fbe-ws-item {
+                    border-color: rgba(235, 235, 245, 0.16);
+                    background: var(--hig-card-bg);
+                    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+                }
+                #${UI_ROOT_ID} .fbe-ws-row-top {
+                    border-bottom-color: rgba(235, 235, 245, 0.12);
+                }
+            }
             #${UI_ROOT_ID} .fbe-ws-name {
-                font-size: 11px;
+                font-size: 11.5px;
                 font-weight: 500;
-                color: #1f2329;
+                color: var(--hig-label);
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
@@ -7238,18 +7493,18 @@
                 gap: 3px;
             }
             #${UI_ROOT_ID} .fbe-ws-badge {
-                padding: 0 4px;
-                border-radius: 3px;
-                background: #f2f3f5;
-                color: #4e5969;
+                padding: 0 5px;
+                border-radius: 4px;
+                background: var(--hig-segment-track);
+                color: var(--hig-label-2);
                 font-size: 10px;
-                line-height: 15px;
+                line-height: 16px;
             }
             #${UI_ROOT_ID} .fbe-ws-current {
                 display: grid;
                 gap: 6px;
                 padding-bottom: 8px;
-                border-bottom: 1px solid #eff0f1;
+                border-bottom: 1px solid var(--hig-sep);
             }
             #${UI_ROOT_ID} .fbe-ws-saved-title {
                 display: flex;
@@ -7258,26 +7513,26 @@
                 margin-top: 2px;
                 font-size: 12px;
                 font-weight: 600;
-                color: #1f2329;
+                color: var(--hig-label);
             }
             #${UI_ROOT_ID} .fbe-ws-saved-count {
                 font-weight: 400;
-                color: #646a73;
+                color: var(--hig-label-2);
                 font-size: 11px;
             }
             #${UI_ROOT_ID} .fbe-ws-current-status {
                 margin-left: 8px;
                 padding: 1px 7px;
                 border-radius: 999px;
-                background: #f2f3f5;
-                color: #4e5969;
+                background: var(--hig-segment-track);
+                color: var(--hig-label-2);
                 font-size: 11px;
-                font-weight: 400;
+                font-weight: 500;
                 white-space: nowrap;
             }
             #${UI_ROOT_ID} .fbe-ws-current-status.is-global {
-                background: #e8f7ed;
-                color: #137333;
+                background: var(--hig-green-bg);
+                color: var(--hig-green-text);
             }
             #${UI_ROOT_ID} .fbe-ws-actions {
                 display: flex;
@@ -7296,31 +7551,24 @@
                 align-items: baseline;
             }
             #${UI_ROOT_ID} .fbe-ws-detail-label {
-                color: #646a73;
+                color: var(--hig-label-2);
                 white-space: nowrap;
                 flex-shrink: 0;
             }
             #${UI_ROOT_ID} .fbe-ws-detail-value {
-                color: #1f2329;
+                color: var(--hig-label);
                 overflow-wrap: anywhere;
-            }
-            #${UI_ROOT_ID} .fbe-tabs {
-                gap: 2px;
-                padding: 2px;
-            }
-            #${UI_ROOT_ID} .fbe-tab {
-                padding: 5px 4px;
-                font-size: 12px;
             }
 
             /* Phase 4 professional cards (#13, #14) */
             #${UI_ROOT_ID} .fbe-pro-card {
                 display: grid;
-                gap: 6px;
-                padding: 9px 10px;
-                border: 1px solid #dee0e3;
-                border-radius: 9px;
-                background: #fafbfc;
+                gap: 7px;
+                padding: 11px 12px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 14px;
+                background: var(--hig-bg-cell);
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
             }
             #${UI_ROOT_ID} .fbe-pro-card[hidden] {
                 display: none !important;
@@ -7328,32 +7576,32 @@
             #${UI_ROOT_ID} .fbe-pro-btn-row {
                 display: flex;
                 flex-wrap: wrap;
-                gap: 4px;
+                gap: 5px;
             }
             #${UI_ROOT_ID} .fbe-header-group {
                 display: grid;
                 gap: 5px;
-                padding: 8px 9px;
-                border: 1px solid #e5e6eb;
-                border-radius: 7px;
-                background: #ffffff;
+                padding: 8px 10px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 10px;
+                background: var(--hig-card-bg);
             }
             #${UI_ROOT_ID} .fbe-header-group-title {
                 font-size: 12px;
                 font-weight: 600;
-                color: #1f2329;
+                color: var(--hig-label);
             }
             #${UI_ROOT_ID} .fbe-header-group-sub {
                 font-size: 11px;
                 line-height: 1.4;
-                color: #646a73;
+                color: var(--hig-label-2);
                 white-space: normal;
                 word-break: break-word;
             }
             #${UI_ROOT_ID} .fbe-snap-group-title {
                 font-size: 11px;
                 font-weight: 600;
-                color: #646a73;
+                color: var(--hig-label-2);
                 margin-top: 2px;
             }
             #${UI_ROOT_ID} .fbe-snap-row {
@@ -7361,10 +7609,10 @@
                 align-items: center;
                 justify-content: space-between;
                 gap: 6px;
-                padding: 4px 7px;
-                border: 1px solid #e5e6eb;
-                border-radius: 6px;
-                background: #ffffff;
+                padding: 5px 8px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 9px;
+                background: var(--hig-card-bg);
             }
             #${UI_ROOT_ID} .fbe-snap-info {
                 display: flex;
@@ -7374,9 +7622,9 @@
                 min-width: 0;
             }
             #${UI_ROOT_ID} .fbe-snap-label {
-                font-size: 11px;
+                font-size: 11.5px;
                 font-weight: 500;
-                color: #1f2329;
+                color: var(--hig-label);
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
@@ -7384,7 +7632,7 @@
             }
             #${UI_ROOT_ID} .fbe-snap-meta {
                 font-size: 10px;
-                color: #8f959e;
+                color: var(--hig-label-2);
                 white-space: nowrap;
                 flex-shrink: 0;
             }
@@ -8202,13 +8450,19 @@
                 background: #fff5f5;
             }
             #${UI_ROOT_ID} .fbe-menu-footer {
+                position: sticky;
+                bottom: 0;
+                z-index: 2;
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
                 gap: 8px;
-                margin-top: 9px;
-                padding-top: 8px;
-                border-top: 1px solid #eff0f1;
+                margin-top: 0;
+                padding: 10px 14px;
+                border-top: 1px solid var(--hig-sep);
+                background: var(--hig-chrome-bg);
+                backdrop-filter: blur(22px) saturate(180%);
+                -webkit-backdrop-filter: blur(22px) saturate(180%);
             }
             #${UI_ROOT_ID} .fbe-update-group {
                 display: inline-flex;
@@ -8219,10 +8473,10 @@
             #${UI_ROOT_ID} .fbe-update-badge {
                 display: inline-flex;
                 align-items: center;
-                padding: 1px 6px;
+                padding: 2px 7px;
                 border: 0;
                 border-radius: 999px;
-                font: 500 11px/1.5 inherit;
+                font: 500 10.5px/1.4 inherit;
                 white-space: nowrap;
                 cursor: default;
             }
@@ -8230,48 +8484,62 @@
                 display: none !important;
             }
             #${UI_ROOT_ID} .fbe-update-badge.is-update {
-                background: #fff3e8;
-                color: #d4380d;
+                background: var(--hig-amber-bg);
+                color: var(--hig-amber-text);
             }
             #${UI_ROOT_ID} .fbe-update-badge.is-clickable {
                 cursor: pointer;
             }
             #${UI_ROOT_ID} .fbe-update-badge.is-clickable:hover {
-                background: #ffe6d2;
+                filter: brightness(0.95);
                 text-decoration: underline;
             }
             #${UI_ROOT_ID} .fbe-update-badge.is-latest {
-                background: #e8f7ed;
-                color: #137333;
+                background: var(--hig-green-bg);
+                color: var(--hig-green-text);
             }
             #${UI_ROOT_ID} .fbe-update-badge.is-error {
-                background: #f2f3f5;
-                color: #646a73;
+                background: var(--hig-segment-track);
+                color: var(--hig-label-2);
             }
             #${UI_ROOT_ID} .fbe-update-btn {
-                padding: 4px 10px;
-                border: 1px solid #dee0e3;
-                border-radius: 6px;
-                background: #ffffff;
-                color: #1f2329;
-                font: 500 12px/1.4 inherit;
+                padding: 4px 11px;
+                border: 1px solid var(--hig-sep);
+                border-radius: 999px;
+                background: var(--hig-bg-cell);
+                color: var(--hig-label);
+                font: 500 11.5px/1.4 inherit;
                 cursor: pointer;
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+                transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
             }
             #${UI_ROOT_ID} .fbe-update-btn:hover:not(:disabled) {
-                border-color: #3370ff;
-                color: #3370ff;
-                background: #f5f8ff;
+                border-color: var(--hig-accent-fill);
+                color: var(--hig-accent-text);
+                background: var(--hig-ico-bg);
             }
             #${UI_ROOT_ID} .fbe-update-btn:disabled {
                 opacity: 0.6;
                 cursor: wait;
             }
+            #${UI_ROOT_ID} .fbe-hub-link {
+                font-size: 11.5px;
+                font-weight: 500;
+                color: var(--hig-accent-text);
+                text-decoration: none;
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-hub-link:hover {
+                text-decoration: underline;
+            }
             #${UI_ROOT_ID} .fbe-status {
-                margin-top: 6px;
-                color: #646a73;
+                padding: 6px 14px 10px;
+                margin-top: 0;
+                color: var(--hig-label-2);
                 font-size: 11px;
                 line-height: 1.4;
                 overflow-wrap: anywhere;
+                background: var(--hig-bg-grouped);
             }
             #${UI_ROOT_ID} .fbe-status[hidden] {
                 display: none !important;
@@ -11559,7 +11827,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'fbe-shortcut-btn';
-        btn.textContent = '⌨';
+        btn.innerHTML = '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4.2" width="14" height="9.6" rx="2"/><path d="M5 7.5h.01M8 7.5h.01M11 7.5h.01M13 7.5h.01M5 10h8"/></svg>';
         btn.title = '快捷键速查 & Excel 对照（Alt + /）';
         btn.setAttribute('aria-label', '查看快捷键速查与 Excel 对照');
         btn.setAttribute('aria-expanded', 'false');
@@ -12265,6 +12533,41 @@
         if (document.getElementById(UI_ROOT_ID)) return;
         ensureStyles();
 
+        const BRAND_SPARKLE_SVG = '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 1.6l1.7 5.2 5.2 1.7-5.2 1.7L10 15.4l-1.7-5.2-5.2-1.7 5.2-1.7z"/><path d="M15.8 12.6l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" opacity=".82"/></svg>';
+        const FEATURE_ICON_SVGS = {
+            viewGuard: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.2l5.8 2.2v4.3c0 3.7-2.5 6.4-5.8 7.2-3.3-.8-5.8-3.5-5.8-7.2V4.4z"/><path d="M6.6 9.1l1.7 1.7 3.3-3.4"/></svg>',
+            filterSnapshots: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 3.8h12.4l-4.8 5.4v4.2l-2.8 1.5V9.2z"/></svg>',
+            filterOnlyVisibleFields: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9s2.7-4.5 7-4.5S16 9 16 9s-2.7 4.5-7 4.5S2 9 2 9z"/><circle cx="9" cy="9" r="2.1"/></svg>',
+            textHoverPreview: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="3.4" width="12.8" height="11.2" rx="2.2"/><path d="M5.6 7h6.8M5.6 10.6h4.2"/></svg>',
+            disableMentionNotify: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 11.4c-.7-.8-1-2.1-1-3.4a2.8 2.8 0 0 0-5-1.7M4.5 8c0 2.5-.9 3.8-1.5 4.5h9.5"/><path d="M7.6 14.4a1.6 1.6 0 0 0 2.8 0"/><path d="M2.6 2.6l12.8 12.8"/></svg>',
+            fieldConfigOnlyVisible: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h12M3 9h12M3 13h7"/><circle cx="13.2" cy="13" r="1.8"/></svg>',
+            recentPeopleFirst: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.4" cy="6.2" r="2.6"/><path d="M2.8 14.4a4.6 4.6 0 0 1 9.2 0"/><path d="M13.6 4.2l.7 1.5 1.7.2-1.2 1.2.3 1.7-1.5-.8-1.5.8.3-1.7-1.2-1.2 1.7-.2z"/></svg>',
+            fieldTypeAssistant: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.4l1.4 3.8L14.2 7.6l-3.8 1.4L9 12.8 7.6 9 3.8 7.6l3.8-1.4z"/><path d="M14 12.4l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>',
+            recordMarks: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2.8h8v12.4L9 12.4l-4 2.8z"/></svg>',
+            cellColorMarks: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5a6.5 6.5 0 1 0 0 13c1 0 1.7-.7 1.7-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.4-.6-.4-1 0-.9.7-1.6 1.6-1.6h1.3A2.8 2.8 0 0 0 15.5 7.3C15.5 4.6 12.6 2.5 9 2.5z"/><circle cx="6.2" cy="7.6" r=".8" fill="currentColor"/><circle cx="9.2" cy="5.8" r=".8" fill="currentColor"/><circle cx="12.2" cy="7.4" r=".8" fill="currentColor"/></svg>',
+            workStateSnapshots: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5.2h12M3 9h12M3 12.8h12"/><circle cx="6.3" cy="5.2" r="1.5" fill="currentColor"/><circle cx="11.7" cy="9" r="1.5" fill="currentColor"/><circle cx="7.4" cy="12.8" r="1.5" fill="currentColor"/></svg>',
+            configBackup: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.8v7.8M6.2 7.8L9 10.6l2.8-2.8"/><path d="M3.2 12v2.1a1.2 1.2 0 0 0 1.2 1.2h9.2a1.2 1.2 0 0 0 1.2-1.2V12"/></svg>',
+            pluginFavorites: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.6l1.9 3.9 4.3.6-3.1 3 .7 4.3L9 12.3l-3.8 2.1.7-4.3-3.1-3 4.3-.6z"/></svg>',
+            shortcutCheatSheet: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4.2" width="14" height="9.6" rx="2"/><path d="M5 7.5h.01M8 7.5h.01M11 7.5h.01M13 7.5h.01M5 10h8"/></svg>',
+            excelMappingGuide: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="3" width="12.8" height="12" rx="2"/><path d="M2.6 7.2h12.8M7 7.2v7.8"/></svg>',
+            impactScopeHints: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="6.4"/><path d="M9 8.2v3.6M9 5.9h.01"/></svg>',
+            recordDetailEnhance: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="3" width="12.4" height="12" rx="2"/><path d="M5.8 6.8h6.4M5.8 9.6h6.4M5.8 12.4h3.8"/></svg>',
+            globalCommandSearch: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="4.8"/><path d="M11.6 11.6l3.4 3.4"/></svg>',
+            schemaExport: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="8.6" height="8.6" rx="1.8"/><path d="M4.2 12H3.8a1.4 1.4 0 0 1-1.4-1.4V3.8a1.4 1.4 0 0 1 1.4-1.4h6.8A1.4 1.4 0 0 1 12 3.8v.4"/></svg>',
+            schemaDiff: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 3.2v11.6M12.8 3.2v11.6"/><circle cx="5.2" cy="6.2" r="1.6" fill="currentColor"/><circle cx="12.8" cy="11.8" r="1.6" fill="currentColor"/><path d="M6.8 6.2h2.4a2 2 0 0 1 2 2v2"/></svg>',
+        };
+        const CATEGORY_FALLBACK_SVGS = {
+            view: FEATURE_ICON_SVGS.filterSnapshots,
+            field: FEATURE_ICON_SVGS.fieldConfigOnlyVisible,
+            personal: FEATURE_ICON_SVGS.recordMarks,
+            plugins: FEATURE_ICON_SVGS.pluginFavorites,
+            tools: FEATURE_ICON_SVGS.globalCommandSearch,
+            pro: FEATURE_ICON_SVGS.schemaDiff,
+        };
+        function getFeatureIconSvg(item) {
+            return FEATURE_ICON_SVGS[item.key] || CATEGORY_FALLBACK_SVGS[item.category] || BRAND_SPARKLE_SVG;
+        }
+
         const root = document.createElement('div');
         root.id = UI_ROOT_ID;
         root.setAttribute('data-fbe-ui', '1');
@@ -12272,7 +12575,7 @@
         const launcher = document.createElement('button');
         launcher.type = 'button';
         launcher.className = 'fbe-launcher-btn';
-        launcher.textContent = '表';
+        launcher.innerHTML = `<span class="fbe-launcher-ico" aria-hidden="true">${BRAND_SPARKLE_SVG}</span><span class="fbe-launcher-label">小助手</span><span class="fbe-launcher-dot" aria-hidden="true"></span>`;
         launcher.setAttribute('aria-label', '飞书多维表格增强助手');
         launcher.setAttribute('aria-expanded', 'false');
         launcher.title = '飞书多维表格增强助手（点击开关功能，可拖动）';
@@ -12288,6 +12591,17 @@
         const header = document.createElement('div');
         header.className = 'fbe-menu-header';
 
+        const appIcon = document.createElement('span');
+        appIcon.className = 'fbe-menu-app-icon';
+        appIcon.setAttribute('aria-hidden', 'true');
+        appIcon.innerHTML = BRAND_SPARKLE_SVG;
+
+        const headerMeta = document.createElement('div');
+        headerMeta.className = 'fbe-menu-header-meta';
+
+        const titleRow = document.createElement('div');
+        titleRow.className = 'fbe-menu-title-row';
+
         const title = document.createElement('span');
         title.className = 'fbe-menu-title';
         title.textContent = '多维表增强助手';
@@ -12296,7 +12610,17 @@
         versionTag.className = 'fbe-version-tag';
         versionTag.textContent = `v${LOCAL_VERSION}`;
 
-        header.append(title, versionTag);
+        titleRow.append(title, versionTag);
+
+        const subtitle = document.createElement('div');
+        subtitle.className = 'fbe-menu-subtitle';
+        subtitle.textContent = '点击功能名直接使用 · 右侧开关控制启用';
+
+        headerMeta.append(titleRow, subtitle);
+        header.append(appIcon, headerMeta);
+
+        const menuBody = document.createElement('div');
+        menuBody.className = 'fbe-menu-body';
 
         const tabBar = document.createElement('div');
         tabBar.className = 'fbe-tabs';
@@ -12306,6 +12630,7 @@
         const featureButtons = new Map();
         const tabButtons = new Map();
         const tabPanels = new Map();
+        const sectionCounts = new Map();
         let pluginCard = null;
         let shortcutHandles = null;
         let workStateQuickHandles = null;
@@ -12341,7 +12666,8 @@
                 openFilterPanelFromChip();
                 return;
             }
-            const nextCard = rowEl?.nextElementSibling;
+            const panelEl = rowEl?.closest?.('.fbe-tab-panel') || tabPanels.get(item.category);
+            const nextCard = panelEl?.querySelector?.(`[data-card-for="${item.key}"]`) || rowEl?.nextElementSibling;
             if (nextCard && !nextCard.hidden && typeof nextCard.scrollIntoView === 'function') {
                 nextCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 return;
@@ -12353,6 +12679,11 @@
             const row = document.createElement('div');
             row.className = 'fbe-feature-btn';
             row.dataset.featureKey = item.key;
+
+            const iconEl = document.createElement('span');
+            iconEl.className = `fbe-feature-icon cat-${item.category || 'tools'}`;
+            iconEl.setAttribute('aria-hidden', 'true');
+            iconEl.innerHTML = getFeatureIconSvg(item);
 
             const mainBtn = document.createElement('button');
             mainBtn.type = 'button';
@@ -12390,7 +12721,7 @@
                 updateSettings({ [item.key]: !settings[item.key] });
             });
 
-            row.append(mainBtn, pill);
+            row.append(iconEl, mainBtn, pill);
 
             featureButtons.set(item.key, { btn: row, mainBtn, pill });
             return row;
@@ -12508,14 +12839,29 @@
             panel.className = 'fbe-tab-panel';
             panel.dataset.tabKey = category.key;
             panel.setAttribute('role', 'tabpanel');
+
+            const sectionLabel = document.createElement('div');
+            sectionLabel.className = 'fbe-section-label';
+            const sectionTitle = document.createElement('span');
+            sectionTitle.textContent = `${category.label}功能`;
+            const sectionCount = document.createElement('span');
+            sectionLabel.append(sectionTitle, sectionCount);
+            sectionCounts.set(category.key, sectionCount);
+
             const list = document.createElement('div');
             list.className = 'fbe-feature-list';
+            const panelCards = document.createElement('div');
+            panelCards.className = 'fbe-panel-cards';
+            const appendSubCard = (key, cardEl) => {
+                cardEl.dataset.cardFor = key;
+                panelCards.append(cardEl);
+            };
 
             for (const item of FEATURE_LIST.filter(f => f.category === category.key)) {
                 list.append(createFeatureButton(item));
                 if (item.key === 'pluginFavorites') {
                     pluginCard = createPluginFavoritesCard();
-                    list.append(pluginCard);
+                    appendSubCard(item.key, pluginCard);
                 }
                 if (item.key === 'schemaExport') {
                     const card = document.createElement('div');
@@ -12538,7 +12884,7 @@
                     const cpBitableBtn = document.createElement('button');
                     cpBitableBtn.type = 'button';
                     cpBitableBtn.className = 'fbe-plugin-mini-btn';
-                    cpBitableBtn.style.cssText = 'background:#3370ff;border-color:#3370ff;color:#fff;';
+                    cpBitableBtn.style.cssText = 'background:var(--hig-accent-fill);border-color:var(--hig-accent-fill);color:#fff;';
                     cpBitableBtn.textContent = '① 复制本表表头';
                     cpBitableBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
@@ -12596,7 +12942,7 @@
                     schemaExportUIHandles = { render: renderExp };
                     renderExp();
                     card.append(head, g1, g2);
-                    list.append(card);
+                    appendSubCard(item.key, card);
                 }
                 if (item.key === 'schemaDiff') {
                     const card = document.createElement('div');
@@ -12698,7 +13044,7 @@
                     schemaDiffUIHandles = { render: renderDiff };
                     renderDiff();
                     card.append(head, tip, listEl);
-                    list.append(card);
+                    appendSubCard(item.key, card);
                 }
                 if (item.key === 'globalCommandSearch') {
                     const card = document.createElement('div');
@@ -12712,7 +13058,7 @@
                     cmdCardUIHandles = { render };
                     render();
                     card.append(b);
-                    list.append(card);
+                    appendSubCard(item.key, card);
                 }
                 if (item.key === 'workStateSnapshots') {
                     const wsCard = document.createElement('div');
@@ -12748,7 +13094,7 @@
                     workStateUIHandles = { render: renderWorkStateCard };
                     renderWorkStateCard();
                     wsCard.append(wsHead, extHint, wsList);
-                    list.append(wsCard);
+                    appendSubCard(item.key, wsCard);
                 }
                 if (item.key === 'configBackup') {
                     const card = document.createElement('div');
@@ -12804,7 +13150,7 @@
                     backupCardUIHandles = { render };
                     render();
                     card.append(head, scopeOpt, scopeWarn, row);
-                    list.append(card);
+                    appendSubCard(item.key, card);
                 }
                 if (item.key === 'recordMarks') {
                     const marksCard = document.createElement('div');
@@ -12869,7 +13215,7 @@
                     };
                     recordMarksUIHandles = { render: renderMarksCard };
                     renderMarksCard();
-                    list.append(marksCard);
+                    appendSubCard(item.key, marksCard);
                 }
                 if (item.key === 'cellColorMarks') {
                     const colorCard = document.createElement('div');
@@ -12960,10 +13306,10 @@
                     cellColorUIHandles = { render: renderColorCard };
                     renderColorCard();
                     colorCard.append(head, noteEl, cList);
-                    list.append(colorCard);
+                    appendSubCard(item.key, colorCard);
                 }
             }
-            panel.append(list);
+            panel.append(sectionLabel, list, panelCards);
             tabPanels.set(category.key, panel);
         }
 
@@ -13004,8 +13350,8 @@
         hubLink.href = 'https://huntian0727.github.io/userscript-hub/';
         hubLink.target = '_blank';
         hubLink.rel = 'noopener noreferrer';
+        hubLink.className = 'fbe-hub-link';
         hubLink.textContent = '安装中心';
-        hubLink.style.cssText = 'font-size:12px;color:#3370ff;text-decoration:none';
 
         footer.append(updateGroup, hubLink);
 
@@ -13014,7 +13360,8 @@
         statusEl.setAttribute('role', 'status');
         statusEl.hidden = true;
 
-        menu.append(header, tabBar, ...tabPanels.values(), footer, statusEl);
+        menuBody.append(tabBar, ...tabPanels.values());
+        menu.append(header, menuBody, footer, statusEl);
         root.append(launcher, menu);
         document.body.append(root);
         shortcutHandles = createShortcutCheatSheet(root, () => {
@@ -13201,8 +13548,8 @@
             const hasSaved = launcherPosition
                 && typeof launcherPosition.x === 'number'
                 && typeof launcherPosition.y === 'number';
-            const left = hasSaved ? b.maxLeft * launcherPosition.x : Math.max(0, b.maxLeft - 20);
-            const top = hasSaved ? b.maxTop * launcherPosition.y : Math.max(0, b.maxTop - 72);
+            const left = hasSaved ? b.maxLeft * launcherPosition.x : Math.max(0, b.maxLeft - 16);
+            const top = hasSaved ? b.maxTop * launcherPosition.y : Math.min(56, b.maxTop);
             moveRoot(left, top, b);
         }
 
@@ -13298,15 +13645,22 @@
 
         function renderMenu() {
             let enabledCount = 0;
+            const catTotals = new Map();
+            const catEnabled = new Map();
             for (const item of FEATURE_LIST) {
                 const active = settings[item.key] === true;
                 if (active) enabledCount += 1;
+                catTotals.set(item.category, (catTotals.get(item.category) || 0) + 1);
+                if (active) catEnabled.set(item.category, (catEnabled.get(item.category) || 0) + 1);
                 const entry = featureButtons.get(item.key);
                 if (!entry) continue;
                 entry.btn.classList.toggle('is-on', active);
                 entry.pill.setAttribute('aria-checked', String(active));
                 entry.pill.setAttribute('aria-pressed', String(active));
                 entry.pill.title = active ? '点击关闭' : '点击开启';
+            }
+            for (const [catKey, countEl] of sectionCounts) {
+                countEl.textContent = `${catEnabled.get(catKey) || 0} / ${catTotals.get(catKey) || 0} 已开启`;
             }
             if (pluginCard) {
                 pluginCard.hidden = settings.pluginFavorites !== true;
