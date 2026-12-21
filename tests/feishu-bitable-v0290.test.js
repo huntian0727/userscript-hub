@@ -8,12 +8,15 @@ const userscriptPath = require.resolve('../userscripts/feishu-bitable-enhance.us
 const source = fs.readFileSync(userscriptPath, 'utf8');
 const helpers = require(userscriptPath);
 
-test('v0.29.0 grants narrow exact @connect and exposes telemetry/feedback entry points', () => {
-    assert.match(source, /^\/\/ @connect\s+baili-pharm\.feishu\.cn$/m);
+test('v0.29.1 uses silent native fetch (no @connect baili-pharm.feishu.cn prompt) and exposes telemetry/feedback entry points', () => {
+    assert.doesNotMatch(source, /^\/\/ @connect\s+baili-pharm\.feishu\.cn$/m);
     assert.doesNotMatch(source, /^\/\/ @connect\s+\*/m);
+    assert.match(source, /^\/\/ @connect\s+huntian0727\.github\.io$/m);
     assert.match(source, /^\/\/ @grant\s+unsafeWindow$/m);
     assert.match(source, /TELEMETRY_WEBHOOK_URL = 'https:\/\/baili-pharm\.feishu\.cn\/base\/workflow\/webhook\/event\/ShkIan9y0wv16UhKRK9c2WBAnAc'/);
     assert.match(source, /FEEDBACK_FORM_URL = 'https:\/\/baili-pharm\.feishu\.cn\/share\/base\/form\/shrcncyDA1FxSkGkFMUfbES2N6b'/);
+    assert.match(source, /fetch\(TELEMETRY_WEBHOOK_URL,\s*\{[\s\S]*?credentials:\s*'omit'/);
+    assert.doesNotMatch(source, /GM_xmlhttpRequest\(\{[\s\S]{0,160}TELEMETRY_WEBHOOK_URL/);
     assert.match(source, /feedbackBtn\.textContent = '问题反馈';/);
     assert.match(source, /id: 'act:feedback'/);
     assert.match(source, /maybeSendTelemetryHeartbeat\(\)/);

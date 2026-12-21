@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.29.0
-// @description  飞书多维表格增强脚本（v0.29.0，共 20 项功能）：接入飞书多维表格管理后台——新增安装/升级/每日活跃 Webhook 统计（含飞书用户ID与开关状态，绝不采集任何表格数据）以及底部常驻「问题反馈」表单入口（自动预填版本号、浏览器环境、用户ID与已开启功能，支持贴图）。
+// @version      0.29.1
+// @description  飞书多维表格增强脚本（v0.29.1，共 20 项功能）：统计上报改为原生 fetch（无需新增 @connect 授权，升级与使用全程无弹窗打扰）；接入飞书多维表格管理后台与底部常驻「问题反馈」表单入口。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -15,7 +15,6 @@
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      huntian0727.github.io
-// @connect      baili-pharm.feishu.cn
 // @updateURL   https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js
 // @downloadURL https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js
 // ==/UserScript==
@@ -31,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.29.0';
+        : '0.29.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -12094,7 +12093,7 @@
     }
 
     function maybeSendTelemetryHeartbeat() {
-        if (!TELEMETRY_WEBHOOK_URL || typeof GM_xmlhttpRequest !== 'function') return;
+        if (!TELEMETRY_WEBHOOK_URL || typeof fetch !== 'function') return;
         if (typeof window !== 'undefined' && window.top !== window.self) return;
         const todayKey = getLocalDateKey(new Date());
         const raw = readStorage(TELEMETRY_STATE_KEY, null);
@@ -12103,7 +12102,7 @@
         const eventType = decideTelemetryEvent(state, LOCAL_VERSION, todayKey);
         if (!eventType) return;
 
-        // Mark attempt before network call to avoid repeated permission prompts / retries on the same day.
+        // Mark attempt before network call to avoid repeated retries on the same day.
         state.lastAttemptDate = todayKey;
         state.lastAttemptVersion = LOCAL_VERSION;
         state.lastAttemptEvent = eventType;
@@ -12121,14 +12120,18 @@
             todayKey,
         });
 
-        GM_xmlhttpRequest({
-            method: 'POST',
-            url: TELEMETRY_WEBHOOK_URL,
-            headers: { 'Content-Type': 'application/json; charset=utf-8' },
-            data: JSON.stringify(payload),
-            timeout: 10000,
-            onload: (res) => {
-                if (res.status >= 200 && res.status < 300) {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timerId = controller ? setTimeout(() => { try { controller.abort(); } catch { /* noop */ } }, 10000) : null;
+        Promise.resolve()
+            .then(() => fetch(TELEMETRY_WEBHOOK_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+                credentials: 'omit',
+                signal: controller ? controller.signal : undefined,
+            }))
+            .then((res) => {
+                if (res && res.ok) {
                     const updated = {
                         ...state,
                         installedAt: state.installedAt || new Date().toISOString(),
@@ -12137,10 +12140,11 @@
                     };
                     writeStorage(TELEMETRY_STATE_KEY, updated);
                 }
-            },
-            onerror: () => { /* silent failure — never disrupt Bitable usage */ },
-            ontimeout: () => { /* silent failure */ },
-        });
+            })
+            .catch(() => { /* silent failure — never disrupt Bitable usage */ })
+            .finally(() => {
+                if (timerId !== null) clearTimeout(timerId);
+            });
     }
 
     function openConfigBackupImportModal() {

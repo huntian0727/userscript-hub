@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.29.0，共 20 项功能）：接入飞书多维表格管理后台——新增安装/升级/每日活跃 Webhook 统计（含飞书用户ID与开关状态，绝不采集任何表格数据）以及底部常驻「问题反馈」表单入口（自动预填版本号、浏览器环境、用户ID与已开启功能，支持贴图）。",
+      "description": "飞书多维表格增强脚本（v0.29.1，共 20 项功能）：统计上报改为原生 fetch（无需新增 @connect 授权，升级与使用全程无弹窗打扰）；接入飞书多维表格管理后台与底部常驻「问题反馈」表单入口。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.29.0",
+      "channel": "正式发布 · v0.29.1",
       "enabled": true
     }
   ]
