@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.12
-// @description  飞书多维表格增强脚本（v0.30.12，共 20 项功能）：修复视图开启「分组」后记录标记与填色失效的问题（按渲染行解析记录，分组标题行不再误判）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.30.13
+// @description  飞书多维表格增强脚本（v0.30.13，共 20 项功能）：修复分组视图下行列填色溢出单元格的问题（整列色带只覆盖真实记录行，数据区按真实末行/末列收紧）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.12';
+        : '0.30.13';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -10474,6 +10474,22 @@
         return -1;
     }
 
+    // 分组视图下需要真实的最后一行来收紧数据区边界（避免填色溢出到空白区）。
+    function findLastValidRow(grid, upperBound, read = safeReadGridRowRect) {
+        let lo = 0;
+        let hi = Math.max(0, upperBound - 1);
+        let best = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (read(grid, mid)) { best = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        for (let row = Math.max(0, best + 1); row < Math.min(upperBound, best + 60); row += 1) {
+            if (read(grid, row)) best = row;
+        }
+        return best;
+    }
+
     function getActiveGridGeometry(canvas, snap) {
         if (!canvas || !snap?.grid) return null;
         const grid = snap.grid;
@@ -10512,6 +10528,14 @@
             }
             if (visibleFields.length > 0 && visibleRecords.length > 0) {
                 try { lastColRect = grid.getCellRect({ row: 0, col: visibleFields.length - 1 }); } catch { lastColRect = null; }
+            }
+        } else {
+            // 分组视图：按真实渲染行/记录行收紧数据区，避免填色溢出到分组标题行或空白区。
+            const lastRowIndex = findLastValidRow(grid, rowUpperBound);
+            if (lastRowIndex >= 0) lastRowRect = safeReadGridRowRect(grid, lastRowIndex);
+            const colSampleRow = findFirstRecordRow(grid, src, visibleRecords, grouped, rowUpperBound);
+            if (visibleFields.length > 0 && colSampleRow >= 0) {
+                try { lastColRect = grid.getCellRect({ row: colSampleRow, col: visibleFields.length - 1 }); } catch { lastColRect = null; }
             }
         }
         const bounds = computeGridDataBounds({
@@ -10634,7 +10658,7 @@
         const layout = [tk, cr.left, cr.top, cr.width, cr.height, headerHeight, dataBottom, dataRight, rowHeaderWidth, grouped];
         try {
             let colSampleRow = -1;
-            if (counts.rows || counts.cells) {
+            if (counts.rows || counts.cells || (grouped && counts.cols)) {
                 // 分组视图下渲染行含分组标题行，按渲染行逐行解析记录 ID。
                 for (const { row, rect } of collectVisibleRows(grid, headerHeight, dataBottom, rowUpperBound)) {
                     const id = resolveRenderedRowRecordId(src, visibleRecords, row, grouped);
@@ -10702,6 +10726,19 @@
             if (!span) continue;
             const bar = document.createElement('div');
             bar.style.cssText = `position:absolute;left:${Math.round(span.left)}px;top:${Math.max(0, Math.round(headerHeight - 3))}px;width:${Math.round(span.width)}px;height:3px;background:${cMeta.border};opacity:0.85;`;
+            if (grouped) {
+                // 分组视图：整列色带只覆盖真实记录行，不压分组标题行与空白区。
+                frag.append(bar);
+                for (const rect of rowRectById.values()) {
+                    const top = Math.max(headerHeight, rect.y);
+                    const bottom = Math.min(dataBottom, rect.y + rect.height);
+                    if (bottom <= top) continue;
+                    const seg = document.createElement('div');
+                    seg.style.cssText = `position:absolute;left:${Math.round(span.left)}px;top:${Math.round(top)}px;width:${Math.round(span.width)}px;height:${Math.round(bottom - top)}px;background:${cMeta.fillCol};`;
+                    frag.append(seg);
+                }
+                continue;
+            }
             const band = document.createElement('div');
             band.style.cssText = `position:absolute;left:${Math.round(span.left)}px;top:${Math.round(headerHeight)}px;width:${Math.round(span.width)}px;height:${Math.round(dataHeight)}px;background:${cMeta.fillCol};`;
             frag.append(band, bar);

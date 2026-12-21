@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.30.12，共 20 项功能）：修复视图开启「分组」后记录标记与填色失效的问题（按渲染行解析记录，分组标题行不再误判）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
+      "description": "飞书多维表格增强脚本（v0.30.13，共 20 项功能）：修复分组视图下行列填色溢出单元格的问题（整列色带只覆盖真实记录行，数据区按真实末行/末列收紧）；更新与安装继续走公司内网中转 http://10.11.0.40:8123。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.30.12",
+      "channel": "正式发布 · v0.30.13",
       "enabled": true,
       "endpointBaseUrl": "http://10.11.0.40:8123"
     }
