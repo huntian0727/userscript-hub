@@ -368,8 +368,10 @@ test('BUG-10: disabled features are excluded from global command search and expo
         fbe_record_marks_v1: { 'baseA|T': [{ recordId: 'r1', title: '机密客户', note: '私密备注', tag: 'important' }] },
     });
     const items = s.api.buildGlobalCommandItems();
-    const leaked = items.filter(it => /^(act:backup|act:header|act:shortcut|act:work-state|mark:)/.test(it.id));
+    const leaked = items.filter(it => /^(act:header|act:shortcut|act:work-state|mark:)/.test(it.id));
     assert.equal(leaked.length, 0);
+    // Config backup is always-on built-in (no toggle switch required).
+    assert.equal(items.filter(it => /^act:backup-/.test(it.id)).length, 2);
     assert.equal(JSON.stringify(items).includes('机密客户'), false);
 });
 

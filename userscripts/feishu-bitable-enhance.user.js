@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.27.1
-// @description  飞书多维表格增强脚本（v0.27.1，共 20 项功能）：外观模式改为跟随飞书页面自动切换浅/深色（不再跟随操作系统）；保留 v0.27.0 的 Apple HIG / Liquid Glass 双层视觉、苹果绿开关与右上角「小助手」磨砂胶囊入口。
+// @version      0.27.2
+// @description  飞书多维表格增强脚本（v0.27.2，共 20 项功能）：「个人」页隐藏我的标记/颜色标记/视图设置冗余卡片；「配置导入导出」改为默认内置功能（无需开关），默认全量导出/导入全部 15 类本地配置（含记录标记、颜色标记、视图设置、我的筛选等），换电脑导入可完整复刻。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.27.1';
+        : '0.27.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -2409,8 +2409,9 @@
         { key: SETTINGS_KEY, label: '功能开关设置', scope: 'preferences' },
         { key: POSITION_KEY, label: '入口位置记忆', scope: 'preferences' },
         { key: PLUGIN_FAVORITES_KEY, label: '插件收藏', scope: 'preferences' },
-        { key: FILTER_SNAPSHOTS_KEY, label: '个人筛选快照', scope: 'business' },
-        { key: FILTER_CACHE_KEY, label: '个人筛选缓存', scope: 'business' },
+        { key: FILTER_SNAPSHOTS_KEY, label: '我的筛选（个人筛选快照）', scope: 'business' },
+        { key: FILTER_CACHE_KEY, label: '我的筛选（当前生效缓存）', scope: 'business' },
+        { key: FILTER_HIDE_HIDDEN_FIELDS_KEY, label: '筛选只看显示偏好', scope: 'preferences' },
         { key: PEOPLE_USAGE_KEY, label: '常用人员记录', scope: 'business' },
         { key: SHORTCUT_PLATFORM_KEY, label: '快捷键平台偏好', scope: 'preferences' },
         { key: FIELD_HELPER_EXPANDED_KEY, label: '字段助手展开态', scope: 'preferences' },
@@ -2418,7 +2419,7 @@
         { key: RECORD_PINNED_FIELDS_KEY, label: '记录置顶字段', scope: 'preferences' },
         { key: RECORD_MARKS_KEY, label: '记录个人标记', scope: 'business' },
         { key: CELL_COLOR_MARKS_KEY, label: '表格颜色标记', scope: 'business' },
-        { key: WORK_STATE_SNAPSHOTS_KEY, label: '工作状态快照', scope: 'business' },
+        { key: WORK_STATE_SNAPSHOTS_KEY, label: '视图设置快照', scope: 'business' },
         { key: SCHEMA_SNAPSHOTS_KEY, label: '表结构快照', scope: 'business' },
     ]);
 
@@ -2460,6 +2461,9 @@
                     }
                 }
                 return { ok: true, value: normalizeFilterCache(val) };
+            case FILTER_HIDE_HIDDEN_FIELDS_KEY:
+                if (typeof val !== 'boolean') return { ok: false, error: '筛选只看显示偏好必须是布尔值' };
+                return { ok: true, value: val };
             case PEOPLE_USAGE_KEY:
                 if (!isPlainObject(val)) return { ok: false, error: '常用人员记录必须是对象' };
                 return { ok: true, value: normalizePeopleUsage(val) };
@@ -2523,8 +2527,10 @@
         }
     }
 
-    function buildConfigBackupPayload(readKeyFn, version = '0.21.3', nowIso = new Date().toISOString(), options = {}) {
-        const includeBusinessData = options && options.includeBusinessData === true;
+    function buildConfigBackupPayload(readKeyFn, version = '0.27.2', nowIso = new Date().toISOString(), options = {}) {
+        const includeBusinessData = options && typeof options.includeBusinessData === 'boolean'
+            ? options.includeBusinessData
+            : true;
         const data = {};
         for (const item of BACKUP_STORAGE_KEYS) {
             if (!includeBusinessData && item.scope !== 'preferences') continue;
@@ -11406,26 +11412,22 @@
                 },
             });
         }
-        if (settings.configBackup === true) {
-            add({
-                id: 'act:backup-export', categoryLabel: '个人', label: '导出脚本配置备份 (JSON)',
-                subtitle: '默认仅导出纯偏好设置（业务相关数据可在卡片内另行勾选）',
-                keywords: 'backup export json 备份 导出 配置 云盘',
-                run: () => {
-                    if (settings.configBackup !== true) return showFbeToast('「配置导入导出」已停用，请先开启后再使用');
-                    exportConfigBackupFile();
-                },
-            });
-            add({
-                id: 'act:backup-import', categoryLabel: '个人', label: '导入脚本配置备份 (JSON)',
-                subtitle: '支持选择文件或粘贴 JSON（自动校验版本与结构）',
-                keywords: 'backup import json 恢复 导入 配置',
-                run: () => {
-                    if (settings.configBackup !== true) return showFbeToast('「配置导入导出」已停用，请先开启后再使用');
-                    openConfigBackupImportModal();
-                },
-            });
-        }
+        add({
+            id: 'act:backup-export', categoryLabel: '个人', label: '导出脚本配置备份 (JSON)',
+            subtitle: '默认全量导出全部 15 类配置（含标记、颜色标记、视图设置、我的筛选）',
+            keywords: 'backup export json 备份 导出 配置 云盘',
+            run: () => {
+                exportConfigBackupFile();
+            },
+        });
+        add({
+            id: 'act:backup-import', categoryLabel: '个人', label: '导入脚本配置备份 (JSON)',
+            subtitle: '支持选择文件或粘贴 JSON（新电脑建议选覆盖导入以完整复刻）',
+            keywords: 'backup import json 恢复 导入 配置',
+            run: () => {
+                openConfigBackupImportModal();
+            },
+        });
 
         // 2. Open menu tabs
         for (const cat of FEATURE_CATEGORIES) {
@@ -11652,7 +11654,7 @@
         document.getElementById(BACKUP_OVERLAY_ID)?.remove();
     }
 
-    let backupIncludeBusinessData = false;
+    let backupIncludeBusinessData = true;
     let lastKnownGoodBackupSnapshot = null;
 
     function readLiveConfigValueForBackup(key) {
@@ -11665,7 +11667,9 @@
             case PLUGIN_FAVORITES_KEY: return pluginFavorites;
             case FILTER_SNAPSHOTS_KEY: return filterSnapshots;
             case FILTER_CACHE_KEY: return filterCache;
+            case FILTER_HIDE_HIDDEN_FIELDS_KEY: return filterHideHiddenFields;
             case PEOPLE_USAGE_KEY: return peopleUsage;
+            case FIELD_HELPER_EXPANDED_KEY: return fieldHelperExpanded;
             case RECORD_PINNED_FIELDS_KEY: return recordPinnedFieldsMap;
             case RECORD_DRAWER_WIDTH_KEY: return recordDrawerWidth || undefined;
             case RECORD_MARKS_KEY: return recordMarksMap;
@@ -11679,7 +11683,7 @@
     function createCurrentConfigBackup(options = {}) {
         const includeBusinessData = typeof options.includeBusinessData === 'boolean'
             ? options.includeBusinessData
-            : false;
+            : true;
         return buildConfigBackupPayload(
             readLiveConfigValueForBackup,
             LOCAL_VERSION,
@@ -11698,7 +11702,7 @@
         const dateTag = new Date().toISOString().slice(0, 10);
         const scopeTag = includeBusinessData ? 'full' : 'prefs';
         const filename = `feishu-bitable-enhance-backup-${scopeTag}-${dateTag}.json`;
-        const scopeLabel = includeBusinessData ? '完整备份（含业务相关数据）' : '仅偏好设置';
+        const scopeLabel = includeBusinessData ? '完整配置备份' : '仅偏好设置';
         try {
             const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
             const url = URL.createObjectURL(blob);
@@ -11723,6 +11727,8 @@
         peopleUsage = normalizePeopleUsage(readStorage(PEOPLE_USAGE_KEY, {}));
         filterSnapshots = normalizeFilterSnapshots(readStorage(FILTER_SNAPSHOTS_KEY, []));
         filterCache = normalizeFilterCache(readStorage(FILTER_CACHE_KEY, {}));
+        filterHideHiddenFields = readStorage(FILTER_HIDE_HIDDEN_FIELDS_KEY, true) !== false;
+        fieldHelperExpanded = Boolean(readStorage(FIELD_HELPER_EXPANDED_KEY, false));
         recordMarksMap = normalizeRecordMarks(readStorage(RECORD_MARKS_KEY, {}));
         cellColorMarksMap = normalizeCellColorMarks(readStorage(CELL_COLOR_MARKS_KEY, {}));
         const pinnedRaw = readStorage(RECORD_PINNED_FIELDS_KEY, {});
@@ -11784,7 +11790,6 @@
     }
 
     function openConfigBackupImportModal() {
-        if (!settings.configBackup) return;
         closeConfigBackupImportModal();
 
         const overlay = document.createElement('div');
@@ -11815,7 +11820,7 @@
 
         const tip = document.createElement('div');
         tip.style.color = '#646a73';
-        tip.textContent = '请选择本脚本导出的 .json 备份文件（或粘贴 JSON）。导入前会自动校验版本与数据结构，不兼容或损坏的文件将被拒绝且不会覆盖现有配置；若文件含业务相关数据，下方预览会明确标出。';
+        tip.textContent = '请选择本脚本导出的 .json 备份文件（或粘贴 JSON）。换电脑完整复刻建议选择「覆盖导入」，增量补充建议选择「合并导入」；导入前会自动校验版本与数据结构。';
 
         const fileRow = document.createElement('div');
         fileRow.style.cssText = 'display:flex;gap:8px;align-items:center;';
@@ -12982,7 +12987,9 @@
             };
 
             for (const item of FEATURE_LIST.filter(f => f.category === category.key)) {
-                list.append(createFeatureButton(item));
+                if (item.key !== 'configBackup') {
+                    list.append(createFeatureButton(item));
+                }
                 if (item.key === 'pluginFavorites') {
                     pluginCard = createPluginFavoritesCard();
                     appendSubCard(item.key, pluginCard);
@@ -13185,66 +13192,18 @@
                     appendSubCard(item.key, card);
                 }
                 if (item.key === 'workStateSnapshots') {
-                    const wsCard = document.createElement('div');
-                    wsCard.className = 'fbe-ws-card';
-                    const wsHead = document.createElement('div');
-                    wsHead.className = 'fbe-ws-head';
-                    const wsTitle = document.createElement('span');
-                    wsTitle.className = 'fbe-ws-title';
-                    wsTitle.textContent = '🎛 视图设置';
-                    const wsSaveBtn = document.createElement('button');
-                    wsSaveBtn.type = 'button';
-                    wsSaveBtn.className = 'fbe-plugin-mini-btn';
-                    wsSaveBtn.textContent = '保存当前视图';
-                    wsSaveBtn.addEventListener('click', (ev) => {
-                        ev.stopPropagation();
-                        const res = captureCurrentWorkStateSnapshot();
-                        showFbeToast(res.message);
-                    });
-                    wsHead.append(wsTitle, wsSaveBtn);
-
-                    const extHint = document.createElement('div');
-                    extHint.className = 'fbe-marks-note';
-                    extHint.textContent = '🎛 视图设置面板：查看当前视图内容、保存/应用/删除保存视图、应用到全局与撤销。';
-
-                    const wsList = document.createElement('div');
-                    wsList.className = 'fbe-ws-list';
-                    const renderWorkStateCard = () => {
-                        wsCard.hidden = settings.workStateSnapshots !== true;
-                        const items = renderWorkStateSnapshotList(wsList);
-                        wsTitle.textContent = `🎛 视图设置 (${items.length})`;
-                        workStateQuickHandles?.render?.();
-                    };
-                    workStateUIHandles = { render: renderWorkStateCard };
-                    renderWorkStateCard();
-                    wsCard.append(wsHead, extHint, wsList);
-                    appendSubCard(item.key, wsCard);
+                    // Keep toolbar 视图设置 button/popover live-synced without rendering a duplicate inline card in the menu.
+                    workStateUIHandles = { render: () => workStateQuickHandles?.render?.() };
                 }
                 if (item.key === 'configBackup') {
                     const card = document.createElement('div');
                     card.className = 'fbe-pro-card';
                     const head = document.createElement('div');
                     head.className = 'fbe-ws-title';
-                    head.textContent = '💾 本地配置备份（默认仅导出偏好）';
-                    const scopeOpt = document.createElement('label');
-                    scopeOpt.style.cssText = 'display:inline-flex;align-items:flex-start;gap:5px;font-size:11px;color:#4e5969;cursor:pointer;line-height:1.4;';
-                    const scopeChk = document.createElement('input');
-                    scopeChk.type = 'checkbox';
-                    scopeChk.checked = backupIncludeBusinessData;
-                    const scopeWarn = document.createElement('div');
-                    scopeWarn.className = 'fbe-marks-note';
-                    const updateScopeNotice = () => {
-                        scopeWarn.textContent = backupIncludeBusinessData
-                            ? '⚠️ 已扩大备份范围：导出将包含记录标题/备注、常用人员、筛选条件值及表结构/公式，请按内部敏感文件妥善保管。'
-                            : '默认仅导出开关、入口位置、插件收藏等纯偏好设置，不含记录标题、人员姓名、筛选值或公式。';
-                        scopeWarn.style.color = backupIncludeBusinessData ? '#b25900' : '#646a73';
-                    };
-                    scopeChk.addEventListener('change', () => {
-                        backupIncludeBusinessData = scopeChk.checked;
-                        updateScopeNotice();
-                    });
-                    scopeOpt.append(scopeChk, document.createTextNode('同时导出业务相关数据（标记/人员/筛选/快照）'));
-                    updateScopeNotice();
+                    head.textContent = '💾 配置导入导出（默认全量）';
+                    const descEl = document.createElement('div');
+                    descEl.className = 'fbe-marks-note';
+                    descEl.textContent = '默认内置开启，无需开关。导出包含全部 15 类本地配置：功能开关、入口位置、插件收藏、记录标记、颜色标记、视图设置、「我的筛选」及快照历史等；在另一台电脑选择「覆盖导入」即可完整复刻。';
 
                     const row = document.createElement('div');
                     row.className = 'fbe-pro-btn-row';
@@ -13252,17 +13211,16 @@
                     expBtn.type = 'button';
                     expBtn.className = 'fbe-plugin-mini-btn';
                     expBtn.textContent = '📤 导出 JSON';
-                    expBtn.addEventListener('click', (ev) => { ev.stopPropagation(); exportConfigBackupFile({ includeBusinessData: backupIncludeBusinessData }); });
+                    expBtn.addEventListener('click', (ev) => { ev.stopPropagation(); exportConfigBackupFile({ includeBusinessData: true }); });
                     const copyBtn = document.createElement('button');
                     copyBtn.type = 'button';
                     copyBtn.className = 'fbe-plugin-mini-btn';
                     copyBtn.textContent = '复制 JSON';
                     copyBtn.addEventListener('click', (ev) => {
                         ev.stopPropagation();
-                        const payload = createCurrentConfigBackup({ includeBusinessData: backupIncludeBusinessData });
+                        const payload = createCurrentConfigBackup({ includeBusinessData: true });
                         const sections = summarizeConfigBackup(payload);
-                        const label = backupIncludeBusinessData ? '完整配置备份' : '偏好配置备份';
-                        copyTextToClipboard(JSON.stringify(payload, null, 2), `已复制${label} JSON（${sections.length} 类）`);
+                        copyTextToClipboard(JSON.stringify(payload, null, 2), `已复制完整配置备份 JSON（${sections.length} 类）`);
                     });
                     const impBtn = document.createElement('button');
                     impBtn.type = 'button';
@@ -13270,167 +13228,17 @@
                     impBtn.textContent = '📥 导入 JSON';
                     impBtn.addEventListener('click', (ev) => { ev.stopPropagation(); setMenuOpen(false); openConfigBackupImportModal(); });
                     row.append(expBtn, copyBtn, impBtn);
-                    const render = () => { card.hidden = settings.configBackup !== true; scopeChk.checked = backupIncludeBusinessData; updateScopeNotice(); };
-                    backupCardUIHandles = { render };
-                    render();
-                    card.append(head, scopeOpt, scopeWarn, row);
+                    backupCardUIHandles = { render: () => { card.hidden = false; } };
+                    card.append(head, descEl, row);
                     appendSubCard(item.key, card);
                 }
                 if (item.key === 'recordMarks') {
-                    const marksCard = document.createElement('div');
-                    marksCard.className = 'fbe-marks-card';
-                    const mTitle = document.createElement('div');
-                    mTitle.className = 'fbe-marks-title';
-                    const mList = document.createElement('div');
-                    mList.className = 'fbe-marks-list';
-                    marksCard.append(mTitle, mList);
-                    const renderMarksCard = () => {
-                        marksCard.hidden = settings.recordMarks !== true;
-                        const tk = getActiveRecordTableKey();
-                        const items = recordMarksMap[tk] || [];
-                        mTitle.textContent = `📌 我的标记（当前表 ${items.length}）`;
-                        mList.innerHTML = '';
-                        if (items.length === 0) {
-                            const empty = document.createElement('div');
-                            empty.className = 'fbe-marks-note';
-                            empty.textContent = '使用步骤：① 在表格任意行上「右键」→ 点顶部「📌 标记」的 ⭐/🚩/❓/📝 即可直接标记（无需打开详情）→ ② 行左侧会实时显示徽标，点击可打开详情 → ③ 也可在记录详情顶部标记，全部自动汇总到这里。';
-                            mList.append(empty);
-                            return;
-                        }
-                        for (const entry of items) {
-                            const row = document.createElement('div');
-                            row.className = 'fbe-marks-item';
-                            const tagMeta = RECORD_MARK_TAGS.find(t => t.key === entry.tag);
-                            const main = document.createElement('div');
-                            main.className = 'fbe-marks-main';
-                            const nameEl = document.createElement('div');
-                            nameEl.className = 'fbe-marks-name';
-                            nameEl.textContent = `${tagMeta?.label || '🚩'} ${entry.title}`;
-                            main.append(nameEl);
-                            if (entry.note) {
-                                const noteEl = document.createElement('div');
-                                noteEl.className = 'fbe-marks-note';
-                                noteEl.textContent = entry.note;
-                                main.append(noteEl);
-                            }
-                            const acts = document.createElement('span');
-                            acts.className = 'fbe-plugin-item-actions';
-                            const jumpBtn = document.createElement('button');
-                            jumpBtn.type = 'button';
-                            jumpBtn.className = 'fbe-plugin-mini-btn';
-                            jumpBtn.textContent = '跳转';
-                            jumpBtn.addEventListener('click', (event) => {
-                                event.stopPropagation();
-                                setMenuOpen(false);
-                                openRecordCardById(entry.recordId);
-                            });
-                            const delBtn = document.createElement('button');
-                            delBtn.type = 'button';
-                            delBtn.className = 'fbe-plugin-mini-btn is-remove';
-                            delBtn.textContent = '删';
-                            delBtn.addEventListener('click', (event) => {
-                                event.stopPropagation();
-                                saveRecordMarksMap(removeRecordMark(recordMarksMap, tk, entry.recordId));
-                            });
-                            acts.append(jumpBtn, delBtn);
-                            row.append(main, acts);
-                            mList.append(row);
-                        }
-                    };
-                    recordMarksUIHandles = { render: renderMarksCard };
-                    renderMarksCard();
-                    appendSubCard(item.key, marksCard);
+                    // Inline card intentionally omitted on 个人 tab; row badges & right-click menu remain active.
+                    recordMarksUIHandles = null;
                 }
                 if (item.key === 'cellColorMarks') {
-                    const colorCard = document.createElement('div');
-                    colorCard.className = 'fbe-ws-card';
-                    const head = document.createElement('div');
-                    head.className = 'fbe-ws-head';
-                    const titleEl = document.createElement('span');
-                    titleEl.className = 'fbe-ws-title';
-                    titleEl.textContent = '🎨 表格颜色标记';
-                    const clearAllBtn = document.createElement('button');
-                    clearAllBtn.type = 'button';
-                    clearAllBtn.className = 'fbe-plugin-mini-btn is-remove';
-                    clearAllBtn.textContent = '清空本表';
-                    clearAllBtn.addEventListener('click', (ev) => {
-                        ev.stopPropagation();
-                        const tk = getActiveRecordTableKey();
-                        const counts = countTableColorMarks(cellColorMarksMap, tk);
-                        if (!counts.total) return showFbeToast('当前表暂无颜色标记');
-                        if (!window.confirm(`确定清空当前表的全部 ${counts.total} 处颜色标记吗？`)) return;
-                        saveCellColorMarksMap(clearTableColorMarks(cellColorMarksMap, tk));
-                        showFbeToast('已清空本表颜色标记');
-                    });
-                    head.append(titleEl, clearAllBtn);
-
-                    const noteEl = document.createElement('div');
-                    noteEl.className = 'fbe-marks-note';
-                    noteEl.textContent = '右键表格单元格 / 行号 / 列头 → 顶部「🎨 填色」选择颜色。仅保存在本地半透明高亮显示（支持 JSON 备份），不影响原数据与协作者。';
-
-                    const cList = document.createElement('div');
-                    cList.className = 'fbe-ws-list';
-                    const renderColorCard = () => {
-                        colorCard.hidden = settings.cellColorMarks !== true;
-                        const tk = getActiveRecordTableKey();
-                        const bucket = tk ? cellColorMarksMap[tk] : null;
-                        const counts = countTableColorMarks(cellColorMarksMap, tk);
-                        titleEl.textContent = `🎨 颜色标记（行${counts.rows}/列${counts.cols}/格${counts.cells}）`;
-                        clearAllBtn.hidden = counts.total === 0;
-                        cList.innerHTML = '';
-                        if (!bucket || counts.total === 0) return;
-                        const snap = getInternalBitableSnapshot();
-                        const entries = [];
-                        for (const [rid, ck] of Object.entries(bucket.rows || {})) {
-                            entries.push({ scope: 'row', key: rid, ck, label: `整行 · ${getRecordDisplayTitle(rid)}` });
-                        }
-                        for (const [fid, ck] of Object.entries(bucket.cols || {})) {
-                            const fn = cleanText(snap?.fields?.[fid]?.name || fid);
-                            entries.push({ scope: 'col', key: fid, ck, label: `整列 · ${fn}` });
-                        }
-                        for (const [cellKey, ck] of Object.entries(bucket.cells || {})) {
-                            const sep = cellKey.indexOf('|');
-                            const rid = sep > 0 ? cellKey.slice(0, sep) : cellKey;
-                            const fid = sep > 0 ? cellKey.slice(sep + 1) : '';
-                            const fn = cleanText(snap?.fields?.[fid]?.name || fid);
-                            entries.push({ scope: 'cell', key: cellKey, ck, label: `格 · ${getRecordDisplayTitle(rid)} / ${fn}` });
-                        }
-                        for (const e of entries.slice(0, 60)) {
-                            const cMeta = EXCEL_COLOR_MAP.get(e.ck);
-                            const row = document.createElement('div');
-                            row.className = 'fbe-snap-row';
-                            const info = document.createElement('div');
-                            info.className = 'fbe-snap-info';
-                            const dot = document.createElement('span');
-                            dot.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:50%;background:${cMeta?.swatch || '#ccc'};border:1px solid ${cMeta?.border || '#999'};flex-shrink:0;`;
-                            const lbl = document.createElement('span');
-                            lbl.className = 'fbe-snap-label';
-                            lbl.textContent = e.label;
-                            lbl.title = e.label;
-                            info.append(dot, lbl);
-                            const rm = document.createElement('button');
-                            rm.type = 'button';
-                            rm.className = 'fbe-plugin-mini-btn is-remove';
-                            rm.textContent = '×';
-                            rm.title = '移除该标记';
-                            rm.addEventListener('click', (ev) => {
-                                ev.stopPropagation();
-                                saveCellColorMarksMap(setCellColorMark(cellColorMarksMap, tk, e.scope, e.key, ''));
-                            });
-                            row.append(info, rm);
-                            cList.append(row);
-                        }
-                        if (entries.length > 60) {
-                            const more = document.createElement('div');
-                            more.className = 'fbe-marks-note';
-                            more.textContent = `仅展示前 60 项，共 ${entries.length} 处颜色标记`;
-                            cList.append(more);
-                        }
-                    };
-                    cellColorUIHandles = { render: renderColorCard };
-                    renderColorCard();
-                    colorCard.append(head, noteEl, cList);
-                    appendSubCard(item.key, colorCard);
+                    // Inline card intentionally omitted on 个人 tab; right-click fill colors remain active.
+                    cellColorUIHandles = null;
                 }
             }
             panel.append(sectionLabel, list, panelCards);
@@ -13770,13 +13578,18 @@
 
         function renderMenu() {
             let enabledCount = 0;
+            let toggleableTotal = 0;
             const catTotals = new Map();
             const catEnabled = new Map();
             for (const item of FEATURE_LIST) {
-                const active = settings[item.key] === true;
-                if (active) enabledCount += 1;
-                catTotals.set(item.category, (catTotals.get(item.category) || 0) + 1);
-                if (active) catEnabled.set(item.category, (catEnabled.get(item.category) || 0) + 1);
+                const isAlwaysOn = item.key === 'configBackup';
+                const active = isAlwaysOn ? true : settings[item.key] === true;
+                if (!isAlwaysOn) {
+                    toggleableTotal += 1;
+                    if (active) enabledCount += 1;
+                    catTotals.set(item.category, (catTotals.get(item.category) || 0) + 1);
+                    if (active) catEnabled.set(item.category, (catEnabled.get(item.category) || 0) + 1);
+                }
                 const entry = featureButtons.get(item.key);
                 if (!entry) continue;
                 entry.btn.classList.toggle('is-on', active);
@@ -13794,7 +13607,7 @@
             shortcutHandles?.render?.();
             workStateQuickHandles?.render?.();
             launcher.classList.toggle('is-active', enabledCount > 0);
-            launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${FEATURE_LIST.length} 项，可拖动）`;
+            launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${toggleableTotal} 项，可拖动）`;
         }
 
         uiHandles = {
@@ -13891,7 +13704,6 @@
         cmdCardUIHandles?.render?.();
         backupCardUIHandles?.render?.();
         if (!settings.globalCommandSearch) closeGlobalCommandSearch();
-        if (!settings.configBackup) closeConfigBackupImportModal();
     }
 
     let fieldScanScheduled = false;

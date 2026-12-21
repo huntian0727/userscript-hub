@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.27.1，共 20 项功能）：外观模式改为跟随飞书页面自动切换浅/深色（不再跟随操作系统）；保留 v0.27.0 的 Apple HIG / Liquid Glass 双层视觉、苹果绿开关与右上角「小助手」磨砂胶囊入口。",
+      "description": "飞书多维表格增强脚本（v0.27.2，共 20 项功能）：「个人」页隐藏我的标记/颜色标记/视图设置冗余卡片；「配置导入导出」改为默认内置功能（无需开关），默认全量导出/导入全部 15 类本地配置（含记录标记、颜色标记、视图设置、我的筛选等），换电脑导入可完整复刻。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.27.1",
+      "channel": "正式发布 · v0.27.2",
       "enabled": true
     }
   ]

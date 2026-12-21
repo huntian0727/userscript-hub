@@ -143,11 +143,11 @@ class MockElement {
     }
 }
 
-test('metadata defines v0.27.1 release and preserves hub update URLs', () => {
+test('metadata defines v0.27.2 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.27.1');
+    assert.equal(meta.version, '0.27.2');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -604,23 +604,25 @@ test('v0.16.0 #18 filterGlobalCommands ranks prefix, substring, keyword, and ali
 });
 
 test('v0.17.0 #24 config backup helpers build, validate, strip unknown keys, summarize, and merge safely', () => {
-    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 14);
+    assert.equal(helpers.BACKUP_STORAGE_KEYS.length, 15);
     const store = {
         fbe_settings_v1: { viewGuard: false, configBackup: true },
         fbe_plugin_favorites_v1: [{ id: 'p1', name: '开发工具' }],
         fbe_record_marks_v1: { 'b|t': [{ recordId: 'rec1', tag: 'important', title: 'A' }] },
         evil_secret_key: 'must-not-export',
     };
-    const payload = helpers.buildConfigBackupPayload((k) => store[k], '0.21.3', '2026-12-20T07:00:00.000Z');
-    assert.equal(payload.schemaVersion, 1);
-    assert.equal(payload.scope, 'preferences');
-    assert.equal(payload.includesBusinessData, false);
-    assert.equal(Object.prototype.hasOwnProperty.call(payload.data, 'evil_secret_key'), false);
-    assert.equal(Object.prototype.hasOwnProperty.call(payload.data, 'fbe_record_marks_v1'), false);
+    const prefsPayload = helpers.buildConfigBackupPayload((k) => store[k], '0.27.2', '2026-12-20T07:00:00.000Z', { includeBusinessData: false });
+    assert.equal(prefsPayload.schemaVersion, 1);
+    assert.equal(prefsPayload.scope, 'preferences');
+    assert.equal(prefsPayload.includesBusinessData, false);
+    assert.equal(Object.prototype.hasOwnProperty.call(prefsPayload.data, 'evil_secret_key'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(prefsPayload.data, 'fbe_record_marks_v1'), false);
 
-    const fullPayload = helpers.buildConfigBackupPayload((k) => store[k], '0.21.3', '2026-12-20T07:00:00.000Z', { includeBusinessData: true });
+    // Default exports full backup including business data.
+    const fullPayload = helpers.buildConfigBackupPayload((k) => store[k], '0.27.2', '2026-12-20T07:00:00.000Z');
     assert.equal(fullPayload.scope, 'full');
     assert.equal(fullPayload.includesBusinessData, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(fullPayload.data, 'evil_secret_key'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(fullPayload.data, 'fbe_record_marks_v1'), true);
 
     // Invalid JSON / missing data

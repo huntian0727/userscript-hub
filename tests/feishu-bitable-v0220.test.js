@@ -230,9 +230,9 @@ test('v0.23.4 runtime: launcher omits mode preset row while feature switches kee
     assert.equal(helpers.detectActivePreset(env.api.getSettings()), 'standard');
     assert.equal(helpers.NEW_USER_DEFAULT_PRESET, 'standard');
 
-    // Feature slider switches still mount and work; personal data stays untouched.
+    // Feature slider switches still mount and work (configBackup is always-on built-in without a switch); personal data stays untouched.
     const pills = buttons.filter(b => String(b.className || '').includes('fbe-feature-pill'));
-    assert.equal(pills.length, helpers.FEATURE_LIST.length);
+    assert.equal(pills.length, helpers.FEATURE_LIST.length - 1);
     const toggledKey = pills[0].parentElement.dataset.featureKey;
     assert.ok(toggledKey, 'feature pill should belong to a feature row');
     const before = env.api.getSettings()[toggledKey];

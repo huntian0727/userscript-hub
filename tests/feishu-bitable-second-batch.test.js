@@ -293,30 +293,37 @@ test('BUG-07: storage write failures are surfaced honestly, localStorage fallbac
     assert.equal(recovery.data.fbe_work_state_snapshots_v1['baseA|T|A'].length, 1);
 });
 
-test('DATA-01: default backup exports preferences only; business data requires explicit opt-in', () => {
+test('DATA-01: default backup exports all 15 categories including marks, color marks, view settings, and my filters', () => {
     const s = createSandbox({
         fbe_settings_v1: { viewGuard: true },
         fbe_plugin_favorites_v1: [{ id: 'p1', name: '开发工具' }],
         fbe_record_marks_v1: { 'baseA|T': [{ recordId: 'r1', tag: 'important', title: '机密客户A', note: '敏感备注' }] },
+        fbe_cell_color_marks_v1: { 'baseA|T': { rows: { r1: 'yellow' }, cols: {}, cells: {} } },
+        fbe_work_state_snapshots_v1: { 'baseA|T|V': [{ id: 'ws1', name: '视图快照', state: {} }] },
+        fbe_filter_hide_hidden_fields_v1: false,
         fbe_people_usage_v1: { '张伟': { name: '张伟', count: 3, lastUsed: 1 } },
         fbe_filter_snapshots_v1: [{ id: 'f1', name: '大客户', filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'fA', operator: 'is', value: '内部价' }] } }],
         fbe_schema_snapshots_v1: { 'baseA|T': [{ id: 'sc1', kind: 'manual', label: '基线', schema: { fields: [{ fieldId: 'f1', name: '毛利', type: 20, formula: 'SUM([A])' }] } }] },
     });
-    const defBackup = s.api.createCurrentConfigBackup();
-    const defText = JSON.stringify(defBackup);
-    assert.equal(defBackup.scope, 'preferences');
-    assert.equal(defBackup.includesBusinessData, false);
-    assert.ok(defBackup.data.fbe_settings_v1);
-    assert.ok(defBackup.data.fbe_plugin_favorites_v1);
-    for (const forbidden of ['机密客户A', '敏感备注', '张伟', '内部价', 'SUM([A])']) {
-        assert.equal(defText.includes(forbidden), false, `default backup must not contain ${forbidden}`);
-    }
-
-    const fullBackup = s.api.createCurrentConfigBackup({ includeBusinessData: true });
+    const fullBackup = s.api.createCurrentConfigBackup();
     assert.equal(fullBackup.scope, 'full');
     assert.equal(fullBackup.includesBusinessData, true);
+    assert.ok(fullBackup.data.fbe_settings_v1);
+    assert.ok(fullBackup.data.fbe_plugin_favorites_v1);
     assert.ok(fullBackup.data.fbe_record_marks_v1);
+    assert.ok(fullBackup.data.fbe_cell_color_marks_v1);
+    assert.ok(fullBackup.data.fbe_work_state_snapshots_v1);
+    assert.ok(fullBackup.data.fbe_filter_snapshots_v1);
+    assert.equal(fullBackup.data.fbe_filter_hide_hidden_fields_v1, false);
     assert.ok(fullBackup.data.fbe_schema_snapshots_v1);
+
+    const prefsOnly = s.api.createCurrentConfigBackup({ includeBusinessData: false });
+    const prefsText = JSON.stringify(prefsOnly);
+    assert.equal(prefsOnly.scope, 'preferences');
+    assert.equal(prefsOnly.includesBusinessData, false);
+    for (const forbidden of ['机密客户A', '敏感备注', '张伟', '内部价', 'SUM([A])']) {
+        assert.equal(prefsText.includes(forbidden), false, `preferences-only backup must not contain ${forbidden}`);
+    }
 });
 
 test('DATA-02: incompatible/corrupted backups are rejected with zero writes, and corrupted legacy storage still boots cleanly', () => {
