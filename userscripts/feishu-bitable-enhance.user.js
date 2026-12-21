@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.4
-// @description  飞书多维表格增强脚本（v0.25.4，共 20 项功能）：精简「视图设置 → 当前视图」区域，不再展示排序、行高、冻结列、隐藏字段明细，仅保留状态与操作按钮；保存视图卡片仍完整展示存档内容；原「我的筛选」保持独立不变。
+// @version      0.25.5
+// @description  飞书多维表格增强脚本（v0.25.5，共 20 项功能）：当前视图已保存全局时隐藏「撤销」；保存视图卡片去掉顶部「筛选/排序/分组/隐藏」统计行改为保存时间，隐藏默认值（分组无、行高1、冻结1列）及隐藏字段明细，仅展示已修改的设置项；原「我的筛选」保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.4';
+        : '0.25.5';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -5418,6 +5418,7 @@
         if (barInfo?.saveBtn) {
             const res = performViewSaveClick({ clickable: barInfo.saveBtn, summary: '当前视图设置' });
             if (res.ok) {
+                undoViewSnapshot = null;
                 currentViewGlobalSaved = true;
                 currentViewHasUnsavedOverride = false;
                 globalSaveSuppressUntil = Date.now() + 3500;
@@ -10099,6 +10100,10 @@
     }
 
     function applyUndoViewSnapshot() {
+        if (currentViewGlobalSaved) {
+            showFbeToast('当前视图已保存到全局，不支持撤销');
+            return false;
+        }
         if (!undoViewSnapshot) {
             showFbeToast('没有可撤销的上一版视图');
             return false;
@@ -10352,14 +10357,14 @@
         if (!key) return { ok: false, message: '未识别当前数据表或视图' };
         const fieldNames = getFieldNameMap(snap.fields);
         const curList = workStateSnapshotsMap[key] || [];
-        const badges = summarizeWorkStateBadges(state);
-        const defaultName = (badges.length ? badges.join(' / ') : '默认视图').slice(0, 50);
+        const now = Date.now();
+        const defaultName = formatSavedViewTimestamp(now);
         const entry = {
-            id: `ws_${Date.now().toString(36)}`,
+            id: `ws_${now.toString(36)}`,
             name: defaultName,
             state,
             fieldNames,
-            createdAt: Date.now(),
+            createdAt: now,
         };
         const persistRes = saveWorkStateSnapshotsMap({
             ...workStateSnapshotsMap,
@@ -11841,16 +11846,17 @@
         };
     }
 
+    function formatSavedViewTimestamp(ts) {
+        const num = Number(ts);
+        if (!Number.isFinite(num) || num <= 0) return '已保存';
+        const d = new Date(num);
+        if (Number.isNaN(d.getTime())) return '已保存';
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
     function renderWorkStateSnapshotList(listEl) {
         const items = getCurrentViewSettingsList();
-        const activeViewName = cleanText(getInternalBitableSnapshot()?.activeView?.name || '');
-        const formatSavedName = (rawName) => {
-            const n = cleanText(rawName || '');
-            if (activeViewName && n.startsWith(`${activeViewName} · `)) {
-                return n.slice(activeViewName.length + 3).trim() || n;
-            }
-            return n.replace(/^表格\s*·\s*/, '').trim() || n;
-        };
         listEl.innerHTML = '';
         if (items.length === 0) {
             const empty = document.createElement('div');
@@ -11860,7 +11866,7 @@
             return items;
         }
         for (const entry of items) {
-            const displayName = formatSavedName(entry.name);
+            const displayName = formatSavedViewTimestamp(entry.createdAt);
             const row = document.createElement('div');
             row.className = 'fbe-ws-item';
             const top = document.createElement('div');
@@ -11868,7 +11874,7 @@
             const nameEl = document.createElement('span');
             nameEl.className = 'fbe-ws-name';
             nameEl.textContent = displayName;
-            nameEl.title = displayName;
+            nameEl.title = `保存于 ${displayName}`;
             const acts = document.createElement('span');
             acts.className = 'fbe-plugin-item-actions';
             const applyBtn = document.createElement('button');
@@ -11906,14 +11912,30 @@
             detailWrap.className = 'fbe-ws-detail';
             const detail = buildViewStateDetail(entry.state, entry.fieldNames);
             const conjunction = entry.state?.filterInfo?.conjunction === 'or' ? '（满足任一）' : '（满足全部）';
-            appendViewDetailLine(detailWrap, '筛选', detail.filterLines.length
-                ? `${detail.filterLines.join('；')}${conjunction}`
-                : '无');
-            appendViewDetailLine(detailWrap, '分组', detail.groupLines.join('；'));
-            appendViewDetailLine(detailWrap, '排序', detail.sortLines.join('；'));
-            appendViewDetailLine(detailWrap, '行高', detail.rowHeightLevel == null ? '默认' : `等级 ${detail.rowHeightLevel}`);
-            appendViewDetailLine(detailWrap, '冻结列', detail.frozenColCount ? `冻结 ${detail.frozenColCount} 列` : '无');
-            appendViewDetailLine(detailWrap, '隐藏字段', detail.hiddenFields.join('、'));
+            let shownCount = 0;
+            if (detail.filterLines.length > 0) {
+                appendViewDetailLine(detailWrap, '筛选', `${detail.filterLines.join('；')}${conjunction}`);
+                shownCount += 1;
+            }
+            if (detail.groupLines.length > 0) {
+                appendViewDetailLine(detailWrap, '分组', detail.groupLines.join('；'));
+                shownCount += 1;
+            }
+            if (detail.sortLines.length > 0) {
+                appendViewDetailLine(detailWrap, '排序', detail.sortLines.join('；'));
+                shownCount += 1;
+            }
+            if (detail.rowHeightLevel != null && Number(detail.rowHeightLevel) !== 1) {
+                appendViewDetailLine(detailWrap, '行高', `等级 ${detail.rowHeightLevel}`);
+                shownCount += 1;
+            }
+            if (detail.frozenColCount != null && Number(detail.frozenColCount) > 1) {
+                appendViewDetailLine(detailWrap, '冻结列', `冻结 ${detail.frozenColCount} 列`);
+                shownCount += 1;
+            }
+            if (shownCount === 0) {
+                appendViewDetailLine(detailWrap, '内容', '默认视图');
+            }
             row.append(top, detailWrap);
 
             const report = lastWorkStateApplyReports.get(entry.id);
@@ -12056,6 +12078,7 @@
             currentStatus.textContent = currentViewGlobalSaved ? '已保存全局' : '仅个人可见';
             currentStatus.classList.toggle('is-global', currentViewGlobalSaved);
             globalBtn.hidden = currentViewGlobalSaved;
+            undoBtn.hidden = currentViewGlobalSaved;
         }
 
         function render() {
