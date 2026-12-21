@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.1
-// @description  飞书多维表格增强脚本（v0.25.1，共 20 项功能）：视图设置面板优化当前视图展示（去掉视图名、筛选/分组不再重复显示，增加「仅个人可见 / 已保存全局」状态）、「保存当前视图」更名、应用到全局弹窗加粗醒目提醒、保存视图卡片加大间距；原「我的筛选」保存的筛选条件保持独立不变。
+// @version      0.25.2
+// @description  飞书多维表格增强脚本（v0.25.2，共 20 项功能）：补齐视图设置面板优化，去除保存视图条目开头的「表格 · 」前缀（兼容已保存旧条目），并增强多条保存视图卡片之间的视觉分隔；原「我的筛选」保存的筛选条件保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.1';
+        : '0.25.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -6409,6 +6409,7 @@
                 overflow-y: auto;
                 display: grid;
                 gap: 12px;
+                padding: 2px 2px 4px;
             }
             .fbe-ws-quick-actions {
                 display: inline-flex;
@@ -7103,16 +7104,18 @@
                 display: grid;
                 gap: 6px;
                 padding: 9px 10px;
-                border: 1px solid #e5e6eb;
-                border-radius: 9px;
-                background: #ffffff;
-                box-shadow: 0 1px 2px rgba(31, 35, 41, 0.04);
+                border: 1px solid #d0d3d6;
+                border-radius: 10px;
+                background: #f7f8fa;
+                box-shadow: 0 1px 3px rgba(31, 35, 41, 0.06);
             }
             #${UI_ROOT_ID} .fbe-ws-row-top {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
                 gap: 4px;
+                padding-bottom: 6px;
+                border-bottom: 1px solid #e5e6eb;
             }
             #${UI_ROOT_ID} .fbe-ws-name {
                 font-size: 11px;
@@ -10290,7 +10293,7 @@
         const fieldNames = getFieldNameMap(snap.fields);
         const curList = workStateSnapshotsMap[key] || [];
         const badges = summarizeWorkStateBadges(state);
-        const defaultName = `${cleanText(snap.activeView?.name || '视图')} · ${badges.join('/')}`.slice(0, 50);
+        const defaultName = (badges.length ? badges.join(' / ') : '默认视图').slice(0, 50);
         const entry = {
             id: `ws_${Date.now().toString(36)}`,
             name: defaultName,
@@ -11780,6 +11783,14 @@
 
     function renderWorkStateSnapshotList(listEl) {
         const items = getCurrentViewSettingsList();
+        const activeViewName = cleanText(getInternalBitableSnapshot()?.activeView?.name || '');
+        const formatSavedName = (rawName) => {
+            const n = cleanText(rawName || '');
+            if (activeViewName && n.startsWith(`${activeViewName} · `)) {
+                return n.slice(activeViewName.length + 3).trim() || n;
+            }
+            return n.replace(/^表格\s*·\s*/, '').trim() || n;
+        };
         listEl.innerHTML = '';
         if (items.length === 0) {
             const empty = document.createElement('div');
@@ -11789,14 +11800,15 @@
             return items;
         }
         for (const entry of items) {
+            const displayName = formatSavedName(entry.name);
             const row = document.createElement('div');
             row.className = 'fbe-ws-item';
             const top = document.createElement('div');
             top.className = 'fbe-ws-row-top';
             const nameEl = document.createElement('span');
             nameEl.className = 'fbe-ws-name';
-            nameEl.textContent = entry.name;
-            nameEl.title = entry.name;
+            nameEl.textContent = displayName;
+            nameEl.title = displayName;
             const acts = document.createElement('span');
             acts.className = 'fbe-plugin-item-actions';
             const applyBtn = document.createElement('button');
@@ -11818,8 +11830,8 @@
                 const listNext = items.filter(i => i.id !== entry.id);
                 const prevList = items.slice();
                 setCurrentViewSettingsList(listNext);
-                showFbeToast(`已删除保存视图「${entry.name}」`, 6500, {
-                    label: entry.name,
+                showFbeToast(`已删除保存视图「${displayName}」`, 6500, {
+                    label: displayName,
                     restore: () => {
                         const key = getCurrentViewSettingsKey();
                         if (key) saveWorkStateSnapshotsMap({ ...workStateSnapshotsMap, [key]: prevList });
