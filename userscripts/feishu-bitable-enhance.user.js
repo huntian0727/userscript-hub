@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.27.2
-// @description  飞书多维表格增强脚本（v0.27.2，共 20 项功能）：「个人」页隐藏我的标记/颜色标记/视图设置冗余卡片；「配置导入导出」改为默认内置功能（无需开关），默认全量导出/导入全部 15 类本地配置（含记录标记、颜色标记、视图设置、我的筛选等），换电脑导入可完整复刻。
+// @version      0.28.0
+// @description  飞书多维表格增强脚本（v0.28.0，共 20 项功能）：重构页签为 4 个精简分组页签（视图/字段/个人/工具），功能就近归位并聚合（视图设置入「视图」、记录详情入「视图」、插件收藏入「个人」、表结构与备份入「工具」），新增可记忆展开/折叠的分组面板，预留未来新增页签与功能空间。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.27.2';
+        : '0.28.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -44,6 +44,7 @@
     const CELL_COLOR_MARKS_KEY = 'fbe_cell_color_marks_v1';
     const WORK_STATE_SNAPSHOTS_KEY = 'fbe_work_state_snapshots_v1';
     const SCHEMA_SNAPSHOTS_KEY = 'fbe_schema_snapshots_v1';
+    const GROUP_COLLAPSE_KEY = 'fbe_group_collapse_v1';
     const UI_ROOT_ID = 'fbe-launcher-root';
     const MODAL_OVERLAY_ID = 'fbe-modal-overlay';
     const SCHEMA_DIFF_OVERLAY_ID = 'fbe-schema-diff-overlay';
@@ -80,120 +81,144 @@
             label: '人员默认不通知',
             hint: '自动取消人员字段下拉菜单的默认通知勾选',
             category: 'field',
+            group: 'field-people',
         },
         {
             key: 'viewGuard',
             label: '公共视图防乱改',
             hint: '仅在点击「保存」保存公共视图修改时弹窗提醒确认',
             category: 'view',
+            group: 'view-manage',
         },
         {
             key: 'fieldConfigOnlyVisible',
             label: '字段配置只看显示',
             hint: '在字段配置弹窗中增加「只看显示」过滤按钮',
             category: 'field',
+            group: 'field-config',
         },
         {
             key: 'pluginFavorites',
             label: '插件收藏置顶',
             hint: '收藏的插件置顶显示在插件面板「最近使用」最上方，不改共享侧边栏',
-            category: 'plugins',
+            category: 'personal',
+            group: 'personal-plugins',
+            iconTone: 'plugins',
         },
         {
             key: 'filterSnapshots',
             label: '我的筛选',
             hint: '仅保存筛选条件（留在飞书筛选面板内，不改动排序/分组或公共视图）',
             category: 'view',
+            group: 'view-filter',
         },
         {
             key: 'filterOnlyVisibleFields',
             label: '筛选字段只看显示',
             hint: '筛选条件选择字段时，下拉仅列出当前视图可见字段（支持搜索）',
             category: 'view',
+            group: 'view-filter',
         },
         {
             key: 'textHoverPreview',
             label: '长文本悬停预览',
             hint: '鼠标悬停在被截断的文字上时，浮窗显示完整内容',
             category: 'view',
+            group: 'view-reading',
         },
         {
             key: 'recentPeopleFirst',
             label: '人员常用置顶',
             hint: '置顶常用姓名，点击填入搜索，再核对部门并选择本人',
             category: 'field',
+            group: 'field-people',
         },
         {
             key: 'shortcutCheatSheet',
             label: '快捷键速查',
             hint: '菜单标题右侧 ⌨ 按钮或 Alt + / 呼出多维表格快捷键速查面板',
             category: 'tools',
+            group: 'tools-guide',
         },
         {
             key: 'excelMappingGuide',
             label: 'Excel 功能对照',
             hint: '在 ⌨ 速查面板中提供 Excel → 多维表格对照与入口定位',
             category: 'tools',
+            group: 'tools-guide',
         },
         {
             key: 'impactScopeHints',
             label: '操作影响范围提示',
             hint: '在菜单项旁用轻量徽标提示影响整表、共享视图还是仅自己可见',
             category: 'tools',
+            group: 'tools-guide',
         },
         {
             key: 'fieldTypeAssistant',
             label: '字段类型选择助手',
             hint: '在新增字段弹窗中按用途本地推荐合适字段类型',
             category: 'field',
+            group: 'field-config',
         },
         {
             key: 'recordDetailEnhance',
             label: '记录详情增强',
             hint: '记录抽屉支持隐藏空字段、常用字段置顶、搜索、记住宽度与上下翻条',
-            category: 'tools',
+            category: 'view',
+            group: 'view-reading',
         },
         {
             key: 'recordMarks',
             label: '记录个人标记',
             hint: '在表格行上右键即可直接打 ⭐/🚩/❓/📝 标记（也支持在详情顶部标记），行左侧实时显示徽标',
             category: 'personal',
+            group: 'personal-marks',
         },
         {
             key: 'cellColorMarks',
             label: '表格颜色标记',
             hint: '类似 Excel：右键单元格/行号/列头即可给单元格、整行或整列填色（仅本地半透明高亮，不改原数据）',
             category: 'personal',
+            group: 'personal-marks',
         },
         {
             key: 'workStateSnapshots',
             label: '视图设置',
             hint: '在工具栏「视图设置」按钮中保存/应用/删除保存视图，支持应用到全局与撤销',
-            category: 'personal',
+            category: 'view',
+            group: 'view-manage',
         },
         {
             key: 'schemaExport',
             label: '表头复制',
             hint: '复制表头到多维表（带完整字段结构，可粘贴导入）或 Excel（尝试携带格式）',
-            category: 'pro',
+            category: 'tools',
+            group: 'tools-schema',
+            iconTone: 'pro',
         },
         {
             key: 'schemaDiff',
             label: '结构变更记录',
             hint: '仅对比字段结构变更（自动留最近 10 次 + 手动基线长期保留，不恢复视图筛选）',
-            category: 'pro',
+            category: 'tools',
+            group: 'tools-schema',
+            iconTone: 'pro',
         },
         {
             key: 'globalCommandSearch',
             label: '全局命令搜索',
             hint: '按 Alt + K 或点入口统一搜索功能、数据表、视图、字段与个人标记',
             category: 'tools',
+            group: 'tools-guide',
         },
         {
             key: 'configBackup',
             label: '配置导入导出',
             hint: '导出/导入本地全部开关、收藏、标记、别名、快照与历史（JSON 文件）',
-            category: 'personal',
+            category: 'tools',
+            group: 'tools-backup',
+            alwaysOn: true,
         },
     ];
 
@@ -201,10 +226,21 @@
         { key: 'view', label: '视图' },
         { key: 'field', label: '字段' },
         { key: 'personal', label: '个人' },
-        { key: 'plugins', label: '插件' },
         { key: 'tools', label: '工具' },
-        { key: 'pro', label: '专业' },
     ];
+
+    const FEATURE_GROUPS = Object.freeze([
+        { key: 'view-manage', category: 'view', label: '视图与保护' },
+        { key: 'view-filter', category: 'view', label: '筛选增强' },
+        { key: 'view-reading', category: 'view', label: '阅读与详情' },
+        { key: 'field-config', category: 'field', label: '字段管理' },
+        { key: 'field-people', category: 'field', label: '人员字段' },
+        { key: 'personal-marks', category: 'personal', label: '标记与填色' },
+        { key: 'personal-plugins', category: 'personal', label: '我的插件' },
+        { key: 'tools-guide', category: 'tools', label: '检索与速查' },
+        { key: 'tools-schema', category: 'tools', label: '表结构' },
+        { key: 'tools-backup', category: 'tools', label: '备份与迁移', alwaysOn: true },
+    ]);
 
     const FEATURE_PRESETS = Object.freeze([
         {
@@ -2421,6 +2457,7 @@
         { key: CELL_COLOR_MARKS_KEY, label: '表格颜色标记', scope: 'business' },
         { key: WORK_STATE_SNAPSHOTS_KEY, label: '视图设置快照', scope: 'business' },
         { key: SCHEMA_SNAPSHOTS_KEY, label: '表结构快照', scope: 'business' },
+        { key: GROUP_COLLAPSE_KEY, label: '分组折叠偏好', scope: 'preferences' },
     ]);
 
     const BACKUP_KEY_SET = new Set(BACKUP_STORAGE_KEYS.map(item => item.key));
@@ -2522,12 +2559,15 @@
                     }
                 }
                 return { ok: true, value: normalizeSchemaSnapshotsV2(val) };
+            case GROUP_COLLAPSE_KEY:
+                if (!isPlainObject(val)) return { ok: false, error: '分组折叠偏好必须是对象' };
+                return { ok: true, value: val };
             default:
                 return { ok: false, error: '未识别的配置项' };
         }
     }
 
-    function buildConfigBackupPayload(readKeyFn, version = '0.27.2', nowIso = new Date().toISOString(), options = {}) {
+    function buildConfigBackupPayload(readKeyFn, version = '0.28.0', nowIso = new Date().toISOString(), options = {}) {
         const includeBusinessData = options && typeof options.includeBusinessData === 'boolean'
             ? options.includeBusinessData
             : true;
@@ -3113,6 +3153,7 @@
             DEFAULT_SETTINGS,
             FEATURE_LIST,
             FEATURE_CATEGORIES,
+            FEATURE_GROUPS,
             FEATURE_PRESETS,
             NEW_USER_DEFAULT_PRESET,
             buildPresetSettings,
@@ -6383,7 +6424,8 @@
             }
             #${UI_ROOT_ID} .fbe-tabs {
                 display: grid;
-                grid-template-columns: repeat(6, minmax(0, 1fr));
+                grid-auto-flow: column;
+                grid-auto-columns: minmax(0, 1fr);
                 gap: 2px;
                 margin: 0;
                 padding: 3px;
@@ -6428,6 +6470,72 @@
                 font-weight: 600;
                 color: var(--hig-label-2);
             }
+            #${UI_ROOT_ID} .fbe-group {
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+            #${UI_ROOT_ID} .fbe-group-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                width: 100%;
+                box-sizing: border-box;
+                padding: 5px 8px;
+                border: 0;
+                border-radius: 8px;
+                background: transparent;
+                color: var(--hig-label-2);
+                font: 600 11.5px/1.25 inherit;
+                cursor: pointer;
+                text-align: left;
+                transition: background-color 0.15s ease, color 0.15s ease;
+            }
+            #${UI_ROOT_ID} .fbe-group-header:hover {
+                background: rgba(118, 118, 128, 0.10);
+                color: var(--hig-label);
+            }
+            #${UI_ROOT_ID} .fbe-group-title-wrap {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                min-width: 0;
+            }
+            #${UI_ROOT_ID} .fbe-group-caret {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 12px;
+                height: 12px;
+                opacity: 0.78;
+                transition: transform 0.18s cubic-bezier(0.32, 0.72, 0, 1);
+            }
+            #${UI_ROOT_ID} .fbe-group-caret svg {
+                width: 11px;
+                height: 11px;
+                display: block;
+            }
+            #${UI_ROOT_ID} .fbe-group.is-collapsed .fbe-group-caret {
+                transform: rotate(-90deg);
+            }
+            #${UI_ROOT_ID} .fbe-group-count {
+                font-size: 10.5px;
+                font-weight: 500;
+                color: var(--hig-label-2);
+                padding: 1px 6px;
+                border-radius: 999px;
+                background: var(--hig-segment-track);
+                white-space: nowrap;
+            }
+            #${UI_ROOT_ID} .fbe-group-body {
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+            }
+            #${UI_ROOT_ID} .fbe-group-body[hidden] {
+                display: none !important;
+            }
             #${UI_ROOT_ID} .fbe-feature-list {
                 display: flex;
                 flex-direction: column;
@@ -6435,6 +6543,9 @@
                 background: var(--hig-bg-cell);
                 overflow: hidden;
                 box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+            }
+            #${UI_ROOT_ID} .fbe-feature-list:empty {
+                display: none;
             }
             #${UI_ROOT_ID} .fbe-panel-cards {
                 display: grid;
@@ -11414,7 +11525,7 @@
         }
         add({
             id: 'act:backup-export', categoryLabel: '个人', label: '导出脚本配置备份 (JSON)',
-            subtitle: '默认全量导出全部 15 类配置（含标记、颜色标记、视图设置、我的筛选）',
+            subtitle: '默认全量导出全部 16 类配置（含标记、颜色标记、视图设置、我的筛选）',
             keywords: 'backup export json 备份 导出 配置 云盘',
             run: () => {
                 exportConfigBackupFile();
@@ -11676,6 +11787,7 @@
             case CELL_COLOR_MARKS_KEY: return cellColorMarksMap;
             case WORK_STATE_SNAPSHOTS_KEY: return workStateSnapshotsMap;
             case SCHEMA_SNAPSHOTS_KEY: return schemaSnapshotsMap;
+            case GROUP_COLLAPSE_KEY: return groupCollapseMap;
             default: return undefined;
         }
     }
@@ -11720,6 +11832,17 @@
         }
     }
 
+    function normalizeGroupCollapseMap(raw) {
+        const out = {};
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+        for (const [k, v] of Object.entries(raw)) {
+            if (k && v === true) out[k] = true;
+        }
+        return out;
+    }
+
+    let groupCollapseMap = normalizeGroupCollapseMap(readStorage(GROUP_COLLAPSE_KEY, {}));
+
     function reloadAllRuntimeCachesFromStorage() {
         settings = normalizeSettings(readStorage(SETTINGS_KEY, null));
         launcherPosition = readStorage(POSITION_KEY, null);
@@ -11736,6 +11859,7 @@
         recordDrawerWidth = Number(readStorage(RECORD_DRAWER_WIDTH_KEY, 0)) || 0;
         workStateSnapshotsMap = normalizeWorkStateSnapshots(readStorage(WORK_STATE_SNAPSHOTS_KEY, {}));
         schemaSnapshotsMap = normalizeSchemaSnapshotsV2(readStorage(SCHEMA_SNAPSHOTS_KEY, {}));
+        groupCollapseMap = normalizeGroupCollapseMap(readStorage(GROUP_COLLAPSE_KEY, {}));
     }
 
     function applyImportedConfigBackup(payload, mode = 'merge') {
@@ -12760,6 +12884,8 @@
         const tabButtons = new Map();
         const tabPanels = new Map();
         const sectionCounts = new Map();
+        const groupCounts = new Map();
+        const groupRefs = new Map();
         let pluginCard = null;
         let shortcutHandles = null;
         let workStateQuickHandles = null;
@@ -12810,7 +12936,7 @@
             row.dataset.featureKey = item.key;
 
             const iconEl = document.createElement('span');
-            iconEl.className = `fbe-feature-icon cat-${item.category || 'tools'}`;
+            iconEl.className = `fbe-feature-icon cat-${item.iconTone || item.category || 'tools'}`;
             iconEl.setAttribute('aria-hidden', 'true');
             iconEl.innerHTML = getFeatureIconSvg(item);
 
@@ -12976,24 +13102,73 @@
             const sectionCount = document.createElement('span');
             sectionLabel.append(sectionTitle, sectionCount);
             sectionCounts.set(category.key, sectionCount);
+            panel.append(sectionLabel);
 
-            const list = document.createElement('div');
-            list.className = 'fbe-feature-list';
-            const panelCards = document.createElement('div');
-            panelCards.className = 'fbe-panel-cards';
-            const appendSubCard = (key, cardEl) => {
-                cardEl.dataset.cardFor = key;
-                panelCards.append(cardEl);
-            };
+            const groups = FEATURE_GROUPS.filter(g => g.category === category.key);
+            for (const grp of groups) {
+                const grpItems = FEATURE_LIST.filter(f => f.group === grp.key);
+                if (grpItems.length === 0) continue;
 
-            for (const item of FEATURE_LIST.filter(f => f.category === category.key)) {
-                if (item.key !== 'configBackup') {
-                    list.append(createFeatureButton(item));
-                }
-                if (item.key === 'pluginFavorites') {
-                    pluginCard = createPluginFavoritesCard();
-                    appendSubCard(item.key, pluginCard);
-                }
+                const groupEl = document.createElement('section');
+                groupEl.className = 'fbe-group';
+                groupEl.dataset.groupKey = grp.key;
+
+                const groupHeader = document.createElement('button');
+                groupHeader.type = 'button';
+                groupHeader.className = 'fbe-group-header';
+
+                const titleWrap = document.createElement('span');
+                titleWrap.className = 'fbe-group-title-wrap';
+                const caretEl = document.createElement('span');
+                caretEl.className = 'fbe-group-caret';
+                caretEl.setAttribute('aria-hidden', 'true');
+                caretEl.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.25L6 7.75L9.5 4.25"/></svg>';
+                const gTitle = document.createElement('span');
+                gTitle.textContent = grp.label;
+                titleWrap.append(caretEl, gTitle);
+
+                const gCount = document.createElement('span');
+                gCount.className = 'fbe-group-count';
+                groupCounts.set(grp.key, gCount);
+                groupHeader.append(titleWrap, gCount);
+
+                const groupBody = document.createElement('div');
+                groupBody.className = 'fbe-group-body';
+
+                const applyCollapsed = (collapsed) => {
+                    groupEl.classList.toggle('is-collapsed', collapsed);
+                    groupBody.hidden = collapsed;
+                    groupHeader.setAttribute('aria-expanded', String(!collapsed));
+                };
+                applyCollapsed(groupCollapseMap[grp.key] === true);
+                groupHeader.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const nextCollapsed = !groupBody.hidden;
+                    if (nextCollapsed) groupCollapseMap[grp.key] = true;
+                    else delete groupCollapseMap[grp.key];
+                    applyCollapsed(nextCollapsed);
+                    writeStorage(GROUP_COLLAPSE_KEY, groupCollapseMap);
+                });
+                groupRefs.set(grp.key, { applyCollapsed });
+
+                const list = document.createElement('div');
+                list.className = 'fbe-feature-list';
+                const panelCards = document.createElement('div');
+                panelCards.className = 'fbe-panel-cards';
+                const appendSubCard = (key, cardEl) => {
+                    cardEl.dataset.cardFor = key;
+                    panelCards.append(cardEl);
+                };
+
+                for (const item of grpItems) {
+                    if (item.key !== 'configBackup') {
+                        list.append(createFeatureButton(item));
+                    }
+                    if (item.key === 'pluginFavorites') {
+                        pluginCard = createPluginFavoritesCard();
+                        appendSubCard(item.key, pluginCard);
+                    }
                 if (item.key === 'schemaExport') {
                     const card = document.createElement('div');
                     card.className = 'fbe-pro-card';
@@ -13203,7 +13378,7 @@
                     head.textContent = '💾 配置导入导出（默认全量）';
                     const descEl = document.createElement('div');
                     descEl.className = 'fbe-marks-note';
-                    descEl.textContent = '默认内置开启，无需开关。导出包含全部 15 类本地配置：功能开关、入口位置、插件收藏、记录标记、颜色标记、视图设置、「我的筛选」及快照历史等；在另一台电脑选择「覆盖导入」即可完整复刻。';
+                    descEl.textContent = '默认内置开启，无需开关。导出包含全部 16 类本地配置：功能开关、入口位置、插件收藏、记录标记、颜色标记、视图设置、「我的筛选」、分组折叠偏好及快照历史等；在另一台电脑选择「覆盖导入」即可完整复刻。';
 
                     const row = document.createElement('div');
                     row.className = 'fbe-pro-btn-row';
@@ -13236,12 +13411,15 @@
                     // Inline card intentionally omitted on 个人 tab; row badges & right-click menu remain active.
                     recordMarksUIHandles = null;
                 }
-                if (item.key === 'cellColorMarks') {
-                    // Inline card intentionally omitted on 个人 tab; right-click fill colors remain active.
-                    cellColorUIHandles = null;
+                    if (item.key === 'cellColorMarks') {
+                        // Inline card intentionally omitted on 个人 tab; right-click fill colors remain active.
+                        cellColorUIHandles = null;
+                    }
                 }
+                groupBody.append(list, panelCards);
+                groupEl.append(groupHeader, groupBody);
+                panel.append(groupEl);
             }
-            panel.append(sectionLabel, list, panelCards);
             tabPanels.set(category.key, panel);
         }
 
@@ -13581,6 +13759,8 @@
             let toggleableTotal = 0;
             const catTotals = new Map();
             const catEnabled = new Map();
+            const grpTotals = new Map();
+            const grpEnabled = new Map();
             for (const item of FEATURE_LIST) {
                 const isAlwaysOn = item.key === 'configBackup';
                 const active = isAlwaysOn ? true : settings[item.key] === true;
@@ -13589,6 +13769,10 @@
                     if (active) enabledCount += 1;
                     catTotals.set(item.category, (catTotals.get(item.category) || 0) + 1);
                     if (active) catEnabled.set(item.category, (catEnabled.get(item.category) || 0) + 1);
+                    if (item.group) {
+                        grpTotals.set(item.group, (grpTotals.get(item.group) || 0) + 1);
+                        if (active) grpEnabled.set(item.group, (grpEnabled.get(item.group) || 0) + 1);
+                    }
                 }
                 const entry = featureButtons.get(item.key);
                 if (!entry) continue;
@@ -13599,6 +13783,13 @@
             }
             for (const [catKey, countEl] of sectionCounts) {
                 countEl.textContent = `${catEnabled.get(catKey) || 0} / ${catTotals.get(catKey) || 0} 已开启`;
+            }
+            for (const [grpKey, gCountEl] of groupCounts) {
+                const tot = grpTotals.get(grpKey) || 0;
+                gCountEl.textContent = tot === 0 ? '常驻' : `${grpEnabled.get(grpKey) || 0} / ${tot}`;
+            }
+            for (const [grpKey, ref] of groupRefs) {
+                ref.applyCollapsed(groupCollapseMap[grpKey] === true);
             }
             if (pluginCard) {
                 pluginCard.hidden = settings.pluginFavorites !== true;
