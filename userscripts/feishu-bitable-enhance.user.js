@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.30.0
-// @description  飞书多维表格增强脚本（v0.30.0，共 20 项功能）：更新检查与安装地址切换为公司内网中转入口 http://10.11.0.40:8123（中转服务器从 GitHub 拉取并同步代码），脚本发布仍走原 GitHub 仓库。
+// @version      0.30.1
+// @description  飞书多维表格增强脚本（v0.30.1，共 20 项功能）：隐藏「字段配置只看显示」「筛选字段只看显示」两个菜单开关，二者改为常开（功能保留）；更新检查与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.30.0';
+        : '0.30.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -100,6 +100,7 @@
             hint: '在字段配置弹窗中增加「只看显示字段」滑块开关',
             category: 'field',
             group: 'field-config',
+            alwaysOn: true,
         },
         {
             key: 'pluginFavorites',
@@ -122,6 +123,7 @@
             hint: '筛选条件选择字段时，下拉仅列出当前视图可见字段（支持搜索）',
             category: 'view',
             group: 'view-filter',
+            alwaysOn: true,
         },
         {
             key: 'textHoverPreview',
@@ -3331,6 +3333,9 @@
     }
 
     let settings = resolveInitialSettings(readStorage(SETTINGS_KEY, null));
+    // 「字段配置只看显示」「筛选字段只看显示」已改为常开，不再提供开关（仅隐藏开关、功能保留）。
+    settings.fieldConfigOnlyVisible = true;
+    settings.filterOnlyVisibleFields = true;
     let launcherPosition = readStorage(POSITION_KEY, null);
 
     function updateSettings(patch) {
@@ -11697,7 +11702,7 @@
         }
 
         // 3. Toggle features
-        for (const f of FEATURE_LIST) {
+        for (const f of FEATURE_LIST.filter(f => !f.alwaysOn)) {
             const on = settings[f.key] === true;
             add({
                 id: `feat:${f.key}`, categoryLabel: '开关',
@@ -13454,7 +13459,7 @@
                 };
 
                 for (const item of grpItems) {
-                    if (item.key !== 'configBackup') {
+                    if (!item.alwaysOn) {
                         list.append(createFeatureButton(item));
                     }
                     if (item.key === 'pluginFavorites') {
@@ -14073,7 +14078,7 @@
             const grpTotals = new Map();
             const grpEnabled = new Map();
             for (const item of FEATURE_LIST) {
-                const isAlwaysOn = item.key === 'configBackup';
+                const isAlwaysOn = Boolean(item.alwaysOn);
                 const active = isAlwaysOn ? true : settings[item.key] === true;
                 if (!isAlwaysOn) {
                     toggleableTotal += 1;

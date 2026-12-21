@@ -17,7 +17,7 @@ test('v0.27.2 hides redundant inline cards for marks, color marks, and view sett
 });
 
 test('v0.27.2 makes config backup always-on built-in without switch and full 15-category default', () => {
-    assert.match(source, /if \(item\.key !== 'configBackup'\) \{\s*list\.append\(createFeatureButton\(item\)\);/);
+    assert.match(source, /if \(!item\.alwaysOn\) \{\s*list\.append\(createFeatureButton\(item\)\);/);
     assert.match(source, /backupCardUIHandles = \{ render: \(\) => \{ card\.hidden = false; \} \};/);
     assert.doesNotMatch(source, /if \(!settings\.configBackup\) return;/);
     assert.doesNotMatch(source, /if \(!settings\.configBackup\) closeConfigBackupImportModal\(\);/);
