@@ -1,12 +1,11 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.31.0
-// @description  飞书多维表格增强脚本（v0.31.0，共 20 项功能）：新增管理后台「高级权限 · 自定义角色」自由拖拽排序与目录分类；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.31.1
+// @description  飞书多维表格增强脚本（v0.31.1，共 20 项功能）：新增多维表格「高级权限」弹窗内「自定义角色」自由拖拽排序与目录分类；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
-// @match        https://baili-pharm.feishu.cn/admin*
 // @icon         data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==
 // @license      MIT
 // @run-at       document-idle
@@ -23,12 +22,6 @@
 (() => {
     'use strict';
 
-    // 管理后台页面只运行「自定义角色」排序与目录功能，其余增强一律不介入。
-    if (typeof location !== 'undefined' && typeof location.pathname === 'string' && location.pathname.startsWith('/admin')) {
-        installAdminRoleOrganizer();
-        return;
-    }
-
     const SCRIPT_ID = 'feishu-bitable-enhance';
     const SCRIPT_META_URL = `http://10.11.0.40:8123/userscripts/${SCRIPT_ID}.meta.js`;
     const SCRIPT_DOWNLOAD_URL = `http://10.11.0.40:8123/userscripts/${SCRIPT_ID}.user.js`;
@@ -37,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.31.0';
+        : '0.31.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -15240,9 +15233,9 @@
     }
     // --- end admin custom role organization model ---
 
-    // 管理后台 · 高级权限「自定义角色」：自由拖拽排序 + 目录分类。
-    // 仅在 /admin 页面运行；函数完全自包含，页面顶部会提前调用它。
-    function installAdminRoleOrganizer() {
+    // 多维表格「高级权限」弹窗里的「自定义角色」：自由拖拽排序 + 目录分类。
+    // 只在检测到该列表时接管；其余增强照常运行，互不影响。
+    function installCustomRoleOrganizer() {
         const roleOrgKey = 'customRoleOrganization';
         const roleOrgStyleId = 'fbe-role-org-style';
         const roleOrgHostId = 'fbe-role-org-host';
@@ -15315,7 +15308,7 @@
             return null;
         };
 
-        const collectRows = scope => {
+        const collectRows = (scope, label) => {
             const leaves = [...scope.querySelectorAll('*')].filter(node => {
                 if (!roleVisible(node)) return false;
                 const text = roleText(node);
@@ -15333,6 +15326,8 @@
                     row = row.parentElement;
                 }
                 if (!row || byRow.has(row)) continue;
+                // 只接管「自定义角色」标题之后的条目，避免把上方的系统角色算进来。
+                if (!(label.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
                 byRow.set(row, text);
             }
             return [...byRow.entries()].map(([row, name]) => ({ row, name }));
@@ -15343,8 +15338,8 @@
             if (!label) return null;
             let scope = label.parentElement;
             for (let depth = 0; depth < 6 && scope; depth += 1) {
-                const rows = collectRows(scope);
-                if (rows.length >= 2) {
+                const rows = collectRows(scope, label);
+                if (rows.length >= 1) {
                     const parent = commonAncestor(rows.map(item => item.row));
                     if (parent) return { parent, rows };
                 }
@@ -15697,7 +15692,11 @@
 
     if (document.body) {
         installObserversAndListeners();
+        installCustomRoleOrganizer();
     } else {
-        document.addEventListener('DOMContentLoaded', installObserversAndListeners, { once: true });
+        document.addEventListener('DOMContentLoaded', () => {
+            installObserversAndListeners();
+            installCustomRoleOrganizer();
+        }, { once: true });
     }
 })();
