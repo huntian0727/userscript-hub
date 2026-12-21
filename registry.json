@@ -102,9 +102,9 @@
     {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
-      "description": "飞书多维表格增强脚本（v0.25.7，共 20 项功能）：将底部提示（Toast）默认及短提示显示时长统一延长至 3 秒；原「我的筛选」保持独立不变。",
+      "description": "飞书多维表格增强脚本（v0.26.0，共 20 项功能）：重设计工具栏「视图设置」入口，从无文字圆点改为与飞书风格一致的「图标 + 视图设置 + 存档计数 + 展开箭头」显眼按钮，有仅个人可见的调整时自动切换琥珀色圆点提醒；原「我的筛选」保持独立不变。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.25.7",
+      "channel": "正式发布 · v0.26.0",
       "enabled": true
     }
   ]

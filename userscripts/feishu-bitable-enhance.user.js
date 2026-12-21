@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.25.7
-// @description  飞书多维表格增强脚本（v0.25.7，共 20 项功能）：将底部提示（Toast）默认及短提示显示时长统一延长至 3 秒；原「我的筛选」保持独立不变。
+// @version      0.26.0
+// @description  飞书多维表格增强脚本（v0.26.0，共 20 项功能）：重设计工具栏「视图设置」入口，从无文字圆点改为与飞书风格一致的「图标 + 视图设置 + 存档计数 + 展开箭头」显眼按钮，有仅个人可见的调整时自动切换琥珀色圆点提醒；原「我的筛选」保持独立不变。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.25.7';
+        : '0.26.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v1';
@@ -168,7 +168,7 @@
         {
             key: 'workStateSnapshots',
             label: '视图设置',
-            hint: '在 🎛 面板查看当前视图内容，保存/应用/删除保存视图，支持应用到全局与撤销',
+            hint: '在工具栏「视图设置」按钮中保存/应用/删除保存视图，支持应用到全局与撤销',
             category: 'personal',
         },
         {
@@ -5527,6 +5527,8 @@
         }, 350);
     }
 
+    let lastSyncedGlobalSavedState = null;
+
     function applyPersonalFilterCollapse() {
         if (Date.now() < suppressFilterCacheSyncUntil) return;
         removePersonalFilterChip();
@@ -5537,6 +5539,11 @@
         const bars = findAllViewSaveBarInfos();
         for (const barInfo of bars) {
             collapseFilterBar(barInfo);
+        }
+        const nextSaved = syncCurrentViewGlobalState();
+        if (lastSyncedGlobalSavedState !== nextSaved) {
+            lastSyncedGlobalSavedState = nextSaved;
+            workStateUIHandles?.render?.();
         }
     }
 
@@ -6369,58 +6376,120 @@
             #${UI_ROOT_ID} .fbe-shortcut-btn[hidden] {
                 display: none !important;
             }
-            /* Work-state snapshot quick trigger (docked in toolbar) + popover */
+            /* View settings toolbar trigger (explicit icon + label + saved count + unsaved state) + popover */
             .fbe-ws-fab-btn {
                 position: relative;
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
+                gap: 5px;
                 flex-shrink: 0;
                 box-sizing: border-box;
-                width: 28px;
-                height: 24px;
-                margin-left: 6px;
-                padding: 0;
+                height: 26px;
+                margin-left: 8px;
+                padding: 0 9px;
                 border: 1px solid #bacefd;
-                border-radius: 12px;
+                border-radius: 6px;
                 background: #eef3ff;
                 color: #245bdb;
-                font: 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                white-space: nowrap;
                 cursor: pointer;
                 vertical-align: middle;
-                transition: background-color 0.15s ease, border-color 0.15s ease;
+                transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
             }
             .fbe-ws-fab-btn:hover,
             .fbe-ws-fab-btn.is-open {
-                background: #e0e9ff;
+                background: #dfe9ff;
                 border-color: #3370ff;
+                box-shadow: 0 1px 4px rgba(51, 112, 255, 0.18);
+            }
+            .fbe-ws-fab-btn.is-unsaved {
+                background: #fff7e6;
+                border-color: #f5c26b;
+                color: #ad5b00;
+            }
+            .fbe-ws-fab-btn.is-unsaved:hover,
+            .fbe-ws-fab-btn.is-unsaved.is-open {
+                background: #ffefc7;
+                border-color: #e69d1f;
+                box-shadow: 0 1px 4px rgba(230, 157, 31, 0.22);
             }
             .fbe-ws-fab-btn[hidden] {
                 display: none !important;
             }
             #${UI_ROOT_ID} > .fbe-ws-fab-btn {
                 position: absolute;
-                right: 40px;
+                right: 44px;
                 bottom: 0;
+                height: 28px;
                 margin-left: 0;
+                box-shadow: 0 2px 8px rgba(31, 35, 41, 0.14);
+            }
+            .fbe-ws-fab-icon {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 14px;
+                height: 14px;
+                flex-shrink: 0;
+            }
+            .fbe-ws-fab-icon svg {
+                width: 14px;
+                height: 14px;
+                display: block;
+            }
+            .fbe-ws-fab-label {
+                line-height: 1;
+            }
+            .fbe-ws-fab-dot {
+                width: 6px;
+                height: 6px;
+                border-radius: 999px;
+                background: #fa8c16;
+                flex-shrink: 0;
+            }
+            .fbe-ws-fab-dot[hidden] {
+                display: none !important;
             }
             .fbe-ws-fab-badge {
-                position: absolute;
-                top: -6px;
-                right: -6px;
-                min-width: 15px;
-                height: 15px;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                min-width: 16px;
+                height: 16px;
                 padding: 0 4px;
                 box-sizing: border-box;
                 border-radius: 999px;
                 background: #3370ff;
                 color: #ffffff;
-                font: 600 9px/15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                font: 600 10px/16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
                 text-align: center;
-                pointer-events: none;
+                flex-shrink: 0;
+            }
+            .fbe-ws-fab-btn.is-unsaved .fbe-ws-fab-badge {
+                background: #e68a00;
             }
             .fbe-ws-fab-badge[hidden] {
                 display: none !important;
+            }
+            .fbe-ws-fab-caret {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 10px;
+                height: 10px;
+                opacity: 0.78;
+                flex-shrink: 0;
+                transition: transform 0.15s ease;
+            }
+            .fbe-ws-fab-caret svg {
+                width: 10px;
+                height: 10px;
+                display: block;
+            }
+            .fbe-ws-fab-btn.is-open .fbe-ws-fab-caret {
+                transform: rotate(180deg);
             }
             .fbe-ws-quick-panel {
                 position: fixed;
@@ -11977,16 +12046,35 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'fbe-ws-fab-btn';
-        btn.textContent = '🎛';
-        btn.title = '视图设置（查看当前视图、保存/应用视图、应用到全局、撤销）';
+        btn.title = '视图设置（保存/应用个人视图存档，或应用到全局）';
         btn.setAttribute('aria-label', '打开视图设置面板');
         btn.setAttribute('aria-expanded', 'false');
         dockedWorkStateButton = btn;
 
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'fbe-ws-fab-icon';
+        iconWrap.setAttribute('aria-hidden', 'true');
+        iconWrap.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><circle cx="5.5" cy="4.5" r="1.6" fill="currentColor"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><circle cx="10.5" cy="8" r="1.6" fill="currentColor"/><line x1="2.5" y1="11.5" x2="13.5" y2="11.5"/><circle cx="6.5" cy="11.5" r="1.6" fill="currentColor"/></svg>';
+
+        const btnLabel = document.createElement('span');
+        btnLabel.className = 'fbe-ws-fab-label';
+        btnLabel.textContent = '视图设置';
+
+        const unsavedDot = document.createElement('span');
+        unsavedDot.className = 'fbe-ws-fab-dot';
+        unsavedDot.hidden = true;
+        unsavedDot.setAttribute('aria-hidden', 'true');
+
         const badge = document.createElement('span');
         badge.className = 'fbe-ws-fab-badge';
         badge.hidden = true;
-        btn.append(badge);
+
+        const caretWrap = document.createElement('span');
+        caretWrap.className = 'fbe-ws-fab-caret';
+        caretWrap.setAttribute('aria-hidden', 'true');
+        caretWrap.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
+
+        btn.append(iconWrap, btnLabel, unsavedDot, badge, caretWrap);
 
         const panel = document.createElement('div');
         panel.id = 'fbe-ws-quick-panel';
@@ -12094,10 +12182,16 @@
 
         function syncCurrentStatus() {
             syncCurrentViewGlobalState();
+            lastSyncedGlobalSavedState = currentViewGlobalSaved;
             currentStatus.textContent = currentViewGlobalSaved ? '已保存全局' : '仅个人可见';
             currentStatus.classList.toggle('is-global', currentViewGlobalSaved);
             globalBtn.hidden = currentViewGlobalSaved;
             undoBtn.hidden = currentViewGlobalSaved;
+            btn.classList.toggle('is-unsaved', !currentViewGlobalSaved);
+            unsavedDot.hidden = currentViewGlobalSaved;
+            btn.title = currentViewGlobalSaved
+                ? '视图设置（当前已保存全局，点击保存或切换视图存档）'
+                : '视图设置（当前有仅个人可见的调整，点击保存/应用到全局/撤销）';
         }
 
         function render() {
