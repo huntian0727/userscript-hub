@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.28.0
-// @description  飞书多维表格增强脚本（v0.28.0，共 20 项功能）：重构页签为 4 个精简分组页签（视图/字段/个人/工具），功能就近归位并聚合（视图设置入「视图」、记录详情入「视图」、插件收藏入「个人」、表结构与备份入「工具」），新增可记忆展开/折叠的分组面板，预留未来新增页签与功能空间。
+// @version      0.28.1
+// @description  飞书多维表格增强脚本（v0.28.1，共 20 项功能）：字段配置弹窗原「只看显示」按钮改为「只看显示字段」滑块开关，与筛选面板保持统一交互与外观，并适配飞书深浅色主题。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -26,7 +26,7 @@
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.28.0';
+        : '0.28.1';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -93,7 +93,7 @@
         {
             key: 'fieldConfigOnlyVisible',
             label: '字段配置只看显示',
-            hint: '在字段配置弹窗中增加「只看显示」过滤按钮',
+            hint: '在字段配置弹窗中增加「只看显示字段」滑块开关',
             category: 'field',
             group: 'field-config',
         },
@@ -696,7 +696,7 @@
             const text = cleanText(el.textContent);
             if (!text) return true;
             if (FIELD_BATCH_ACTION_RE.test(text) || FIELD_ADD_TEXT_RE.test(text)) return true;
-            if (/^(字段配置|字段管理|管理字段|只看显示|固定列|冻结列|Customize Field|Field configuration|Manage fields|Freeze)$/i.test(text)) return true;
+            if (/^(字段配置|字段管理|管理字段|只看显示(?:字段)?|固定列|冻结列|Customize Field|Field configuration|Manage fields|Freeze)$/i.test(text)) return true;
             return false;
         };
 
@@ -5360,6 +5360,11 @@
                 btn.setAttribute?.('data-fbe-theme', theme);
             }
         }
+        for (const bar of document.querySelectorAll?.('.fbe-field-filter-bar') || []) {
+            if (bar.getAttribute?.('data-fbe-theme') !== theme) {
+                bar.setAttribute?.('data-fbe-theme', theme);
+            }
+        }
         return theme;
     }
 
@@ -8805,45 +8810,52 @@
                 pointer-events: none;
             }
 
-            /* Field config "只看显示" bar */
+            /* Field config "只看显示字段" bar */
             .fbe-field-filter-bar {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
                 gap: 8px;
-                padding: 6px 12px;
+                padding: 7px 12px;
                 border-bottom: 1px solid #eff0f1;
                 background: #fafbfc;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+                font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
             }
-            .fbe-only-visible-btn {
+            .fbe-field-filter-toggle {
                 display: inline-flex;
                 align-items: center;
-                gap: 4px;
-                padding: 3px 10px;
-                border: 1px solid #dee0e3;
-                border-radius: 5px;
-                background: #ffffff;
+                gap: 7px;
+                cursor: pointer;
                 color: #1f2329;
                 font-size: 12px;
                 line-height: 1.4;
                 font-weight: 500;
-                cursor: pointer;
-                transition: all 0.15s ease;
+                user-select: none;
             }
-            .fbe-only-visible-btn:hover {
-                border-color: #3370ff;
-                color: #3370ff;
+            .fbe-field-filter-toggle:hover {
+                color: #245bdb;
             }
-            .fbe-only-visible-btn.is-active {
-                background: #3370ff;
-                border-color: #3370ff;
-                color: #ffffff;
+            .fbe-field-filter-toggle.is-active {
+                color: #245bdb;
             }
             .fbe-field-filter-stat {
                 font-size: 11px;
                 color: #646a73;
                 white-space: nowrap;
+            }
+            .fbe-field-filter-bar[data-fbe-theme="dark"] {
+                border-bottom-color: rgba(235, 235, 245, 0.12);
+                background: #232328;
+            }
+            .fbe-field-filter-bar[data-fbe-theme="dark"] .fbe-field-filter-toggle {
+                color: #f5f5f7;
+            }
+            .fbe-field-filter-bar[data-fbe-theme="dark"] .fbe-field-filter-toggle:hover,
+            .fbe-field-filter-bar[data-fbe-theme="dark"] .fbe-field-filter-toggle.is-active {
+                color: #64b5ff;
+            }
+            .fbe-field-filter-bar[data-fbe-theme="dark"] .fbe-field-filter-stat {
+                color: #a1a1aa;
             }
 
             /* Shared modal overlay for view guard & save confirmation */
@@ -9195,7 +9207,7 @@
     }
 
     // =========================================================================
-    // Feature 3: 字段配置「只看显示」按钮
+    // Feature 3: 字段配置「只看显示字段」滑块开关
     // =========================================================================
 
     const panelFilterState = new WeakMap();
@@ -9237,13 +9249,16 @@
             }
         }
 
-        const { button, stat } = state;
+        const { toggle, button, stat } = state;
+        if (toggle) {
+            toggle.classList.toggle('is-active', state.onlyVisible);
+        }
         if (button) {
-            button.classList.toggle('is-active', state.onlyVisible);
-            const pressed = String(state.onlyVisible);
-            if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
-            const label = state.onlyVisible ? '✓ 只看显示' : '只看显示';
-            if (button.textContent !== label) button.textContent = label;
+            const checked = String(state.onlyVisible);
+            if (button.getAttribute('aria-checked') !== checked) button.setAttribute('aria-checked', checked);
+            button.title = state.onlyVisible
+                ? '当前：仅显示可见字段'
+                : '当前：显示全部字段（含已隐藏字段）';
         }
         if (stat) {
             const summary = rows.length === 0 ? '未检测到字段项' : state.onlyVisible
@@ -9283,17 +9298,29 @@
         const bar = document.createElement('div');
         bar.className = 'fbe-field-filter-bar';
         bar.setAttribute('data-fbe-ui', '1');
+        bar.setAttribute('data-fbe-theme', detectFeishuPageTheme());
+
+        const toggle = document.createElement('div');
+        toggle.className = 'fbe-field-filter-toggle';
+        toggle.title = '开启后仅显示当前视图可见字段；关闭后显示全部字段（含已隐藏字段）';
+
+        const label = document.createElement('span');
+        label.className = 'fbe-filter-visible-toggle-label';
+        label.textContent = '只看显示字段';
 
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'fbe-only-visible-btn';
-        button.setAttribute('aria-pressed', 'false');
-        button.textContent = '只看显示';
+        button.className = 'fbe-filter-visible-switch';
+        button.setAttribute('role', 'switch');
+        button.setAttribute('aria-label', '只看显示字段');
+        button.setAttribute('aria-checked', 'false');
+
+        toggle.append(label, button);
 
         const stat = document.createElement('span');
         stat.className = 'fbe-field-filter-stat';
 
-        bar.append(button, stat);
+        bar.append(toggle, stat);
 
         // Insert right after Feishu's search box wrapper if found, otherwise at the top of the panel
         const exactSearchWrap = panel.querySelector('.bitable-field-panel-search');
@@ -9332,6 +9359,7 @@
         const state = {
             onlyVisible: false,
             bar,
+            toggle,
             button,
             stat,
             rafId: 0,
@@ -9350,7 +9378,8 @@
             });
         };
 
-        button.addEventListener('click', (event) => {
+        toggle.addEventListener('click', (event) => {
+            event.preventDefault();
             event.stopPropagation();
             state.onlyVisible = !state.onlyVisible;
             applyFieldConfigFilter(panel);
