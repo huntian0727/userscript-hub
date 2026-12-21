@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.31.4
-// @description  飞书多维表格增强脚本（v0.31.4，共 20 项功能）：「高级权限 · 自定义角色」拖拽排序与目录分类：目录可拖拽排序、编辑模式下改名/删除（去掉常驻按钮与还原入口）、Apple 风格界面；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.31.5
+// @description  飞书多维表格增强脚本（v0.31.5，共 20 项功能）：「高级权限 · 自定义角色」目录改为淡蓝色卡片以凸显；角色「⋯」菜单改为贴着按钮弹出（不再跑到页面底部）；目录可拖拽排序、编辑模式改名/删除；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.31.4';
+        : '0.31.5';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -15235,7 +15235,7 @@
 
     // 多维表格「高级权限」弹窗里的「自定义角色」：自由拖拽排序 + 目录分类。
     // 只在检测到该列表时接管；其余增强照常运行，互不影响。
-function installCustomRoleOrganizer() {
+    function installCustomRoleOrganizer() {
         const roleOrgKey = 'customRoleOrganization';
         const roleOrgStyleId = 'fbe-role-org-style';
         const roleOrgHostId = 'fbe-role-org-host';
@@ -15246,23 +15246,21 @@ function installCustomRoleOrganizer() {
         const titleSelector = '.bitable-perm-v2-role-menus-box__title.custom-role-title';
         const nameSelector = '.bitable-perm-v2-role-menu-text-name';
         const moreSelector = '.bitable-perm-v2-role-menu-more button';
+        const menuSelector = '.ud__menu-normal, .ud__menu, [role="menu"]';
 
         const styles = `
             [${roleHiddenAttribute}] { display: none !important; }
             #${roleOrgHostId} { margin: 6px 0 8px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; line-height: 1.4; color: #1c1c1e; }
             #${roleOrgHostId} .fbe-role-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; flex-wrap: wrap; }
             #${roleOrgHostId} .fbe-role-btn {
-                padding: 0; border: 0; border-radius: 980px; cursor: pointer;
+                border: 0; border-radius: 980px; cursor: pointer; height: 26px; padding: 0 12px;
                 background: rgba(0, 122, 255, 0.10); color: #007aff;
                 font: 600 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-                letter-spacing: 0.01em; height: 26px; padding: 0 12px;
-                transition: background-color 0.15s ease, color 0.15s ease;
+                letter-spacing: 0.01em; transition: background-color 0.15s ease, color 0.15s ease;
             }
             #${roleOrgHostId} .fbe-role-btn:hover { background: rgba(0, 122, 255, 0.16); color: #0066d6; }
             #${roleOrgHostId} .fbe-role-btn.is-primary { background: #007aff; color: #ffffff; box-shadow: 0 1px 2px rgba(0, 122, 255, 0.24), 0 3px 8px rgba(0, 122, 255, 0.16); }
             #${roleOrgHostId} .fbe-role-btn.is-primary:hover { background: #0071eb; color: #ffffff; }
-            #${roleOrgHostId} .fbe-role-btn.is-danger { background: rgba(255, 59, 48, 0.10); color: #ff3b30; }
-            #${roleOrgHostId} .fbe-role-btn.is-danger:hover { background: rgba(255, 59, 48, 0.16); color: #e0352b; }
             #${roleOrgHostId} .fbe-role-input {
                 flex: 1; min-width: 0; box-sizing: border-box;
                 border: 1px solid rgba(0, 122, 255, 0.45); border-radius: 8px; background: #ffffff; color: #1c1c1e;
@@ -15271,17 +15269,18 @@ function installCustomRoleOrganizer() {
             }
             #${roleOrgHostId} .fbe-role-input:focus { box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.14); }
             #${roleOrgHostId} .fbe-role-folder {
-                border: 1px solid rgba(60, 60, 67, 0.10); border-radius: 12px; background: rgba(255, 255, 255, 0.72);
-                margin-bottom: 6px; overflow: hidden; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+                border: 1px solid rgba(0, 122, 255, 0.22); border-radius: 12px;
+                background: linear-gradient(180deg, rgba(0, 122, 255, 0.12), rgba(0, 122, 255, 0.06));
+                margin-bottom: 7px; overflow: hidden; box-shadow: 0 1px 2px rgba(0, 122, 255, 0.06);
             }
             #${roleOrgHostId} .fbe-role-folder.is-drop-target { outline: 2px solid #007aff; }
-            #${roleOrgHostId} .fbe-role-folder-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; cursor: pointer; font-weight: 600; color: #1c1c1e; user-select: none; }
-            #${roleOrgHostId} .fbe-role-folder-head:hover { background: rgba(0, 0, 0, 0.03); }
+            #${roleOrgHostId} .fbe-role-folder-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; cursor: pointer; font-weight: 600; color: #0b4f9e; user-select: none; }
+            #${roleOrgHostId} .fbe-role-folder-head:hover { background: rgba(0, 122, 255, 0.08); }
             #${roleOrgHostId} .fbe-role-folder-head.is-drop-before { box-shadow: inset 0 2px 0 #007aff; }
             #${roleOrgHostId} .fbe-role-folder-head.is-drop-after { box-shadow: inset 0 -2px 0 #007aff; }
-            #${roleOrgHostId} .fbe-role-caret { width: 10px; color: #8e8e93; }
+            #${roleOrgHostId} .fbe-role-caret { width: 10px; color: #4a7fb8; }
             #${roleOrgHostId} .fbe-role-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-            #${roleOrgHostId} .fbe-role-folder-count { color: #8e8e93; font-weight: 400; font-size: 12px; }
+            #${roleOrgHostId} .fbe-role-folder-count { color: #4a7fb8; font-weight: 500; font-size: 12px; }
             #${roleOrgHostId} .fbe-role-folder-body { padding: 0 6px 7px; }
             #${roleOrgHostId} .fbe-role-folder-body[hidden] { display: none !important; }
             #${roleOrgHostId} .fbe-role-delete {
@@ -15294,15 +15293,15 @@ function installCustomRoleOrganizer() {
             #${roleOrgHostId} .fbe-role-root.is-drop-target { outline: 2px dashed rgba(0, 122, 255, 0.45); }
             #${roleOrgHostId} .fbe-role-section-title { margin: 8px 2px 4px; color: #8e8e93; font-size: 11px; font-weight: 600; letter-spacing: 0.01em; }
             #${roleOrgHostId} .fbe-role-item { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 9px; cursor: grab; user-select: none; color: #1c1c1e; }
-            #${roleOrgHostId} .fbe-role-item:hover { background: rgba(0, 122, 255, 0.06); }
-            #${roleOrgHostId} .fbe-role-item.is-selected { background: rgba(0, 122, 255, 0.10); color: #007aff; font-weight: 600; }
+            #${roleOrgHostId} .fbe-role-item:hover { background: rgba(0, 122, 255, 0.08); }
+            #${roleOrgHostId} .fbe-role-item.is-selected { background: rgba(0, 122, 255, 0.14); color: #007aff; font-weight: 600; }
             #${roleOrgHostId} .fbe-role-item.is-dragging { opacity: 0.45; }
             #${roleOrgHostId} .fbe-role-item.is-drop-before { box-shadow: inset 0 2px 0 #007aff; }
             #${roleOrgHostId} .fbe-role-item.is-drop-after { box-shadow: inset 0 -2px 0 #007aff; }
             #${roleOrgHostId} .fbe-role-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             #${roleOrgHostId} .fbe-role-item-more { padding: 0 4px; border: 0; background: transparent; color: #8e8e93; font-size: 15px; line-height: 1; cursor: pointer; border-radius: 5px; }
             #${roleOrgHostId} .fbe-role-item-more:hover { background: rgba(0, 0, 0, 0.06); color: #1c1c1e; }
-            #${roleOrgHostId} .fbe-role-empty { padding: 6px 8px; color: #8e8e93; font-size: 12px; }
+            #${roleOrgHostId} .fbe-role-empty { padding: 6px 8px; color: #6b8cae; font-size: 12px; }
             #${roleOrgHostId} .fbe-role-note { margin: 6px 2px 0; color: #8e8e93; font-size: 11px; }
         `;
 
@@ -15352,7 +15351,6 @@ function installCustomRoleOrganizer() {
         let lastSignature = '';
         let editing = false;
         const drafts = new Map();
-        const revealed = new Set();
 
         const clearDropMarks = host => {
             for (const node of host.querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-target')) {
@@ -15360,23 +15358,55 @@ function installCustomRoleOrganizer() {
             }
         };
 
-        const revealForMenu = native => {
-            native.removeAttribute(roleHiddenAttribute);
-            revealed.add(native);
-            const started = Date.now();
-            const check = () => {
-                const menuOpen = [...document.querySelectorAll('.ud__menu-normal, .ud__menu, [role="menu"]')].some(el => {
-                    const rect = el.getBoundingClientRect();
-                    return rect.width > 40 && rect.height > 20 && rect.x > -2000;
-                });
-                if (menuOpen && Date.now() - started < 8000) {
-                    window.setTimeout(check, 250);
+        const findOpenMenu = () => [...document.querySelectorAll(menuSelector)].find(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 40 && rect.height > 20;
+        });
+
+        // 原生菜单锚定在已隐藏的原生行上，会跑到屏幕外；这里把它挪到我们自己的「⋯」按钮旁边。
+        const positionMenuAt = (menu, trigger) => {
+            menu.style.position = 'fixed';
+            menu.style.left = '0px';
+            menu.style.top = '0px';
+            menu.style.right = 'auto';
+            menu.style.bottom = 'auto';
+            menu.style.margin = '0';
+            menu.style.zIndex = '2147483000';
+            const rect = trigger.getBoundingClientRect();
+            const size = menu.getBoundingClientRect();
+            let left = rect.right - size.width;
+            let top = rect.bottom + 6;
+            left = Math.max(8, Math.min(left, window.innerWidth - size.width - 8));
+            if (top + size.height > window.innerHeight - 8) top = Math.max(8, rect.top - size.height - 6);
+            menu.style.left = `${Math.round(left)}px`;
+            menu.style.top = `${Math.round(top)}px`;
+            const placed = menu.getBoundingClientRect();
+            const dx = left - placed.left;
+            const dy = top - placed.top;
+            if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+                menu.style.transform = `translate(${Math.round(dx)}px, ${Math.round(dy)}px)`;
+            }
+        };
+
+        const openNativeMenuAt = (trigger, moreBtn) => {
+            moreBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            let tries = 0;
+            const tick = () => {
+                const menu = findOpenMenu();
+                if (menu) {
+                    positionMenuAt(menu, trigger);
+                    if (tries < 6) {
+                        tries += 1;
+                        window.setTimeout(tick, 60);
+                    }
                     return;
                 }
-                revealed.delete(native);
-                if (document.getElementById(roleOrgHostId)) native.setAttribute(roleHiddenAttribute, '');
+                if (tries < 20) {
+                    tries += 1;
+                    window.setTimeout(tick, 40);
+                }
             };
-            window.setTimeout(check, 250);
+            window.setTimeout(tick, 0);
         };
 
         const render = (force = false) => {
@@ -15396,7 +15426,7 @@ function installCustomRoleOrganizer() {
 
             let host = document.getElementById(roleOrgHostId);
             const hostReady = Boolean(host) && host.parentElement === box;
-            const allHidden = rows.every(item => revealed.has(item.row) || item.row.hasAttribute(roleHiddenAttribute));
+            const allHidden = rows.every(item => item.row.hasAttribute(roleHiddenAttribute));
             const signature = JSON.stringify({
                 keys,
                 names: keys.map(key => nameById.get(key)),
@@ -15426,9 +15456,7 @@ function installCustomRoleOrganizer() {
                 render(true);
             };
 
-            for (const { row } of rows) {
-                if (!revealed.has(row)) row.setAttribute(roleHiddenAttribute, '');
-            }
+            for (const { row } of rows) row.setAttribute(roleHiddenAttribute, '');
             const layout = roleLayout(keys, org);
             host.innerHTML = '';
 
@@ -15471,8 +15499,7 @@ function installCustomRoleOrganizer() {
                     }
                     drafts.clear();
                     editing = false;
-                    if (next.folders.some(f => !f.name)) render(true);
-                    else persist(next);
+                    persist(next);
                 } else {
                     editing = true;
                     render(true);
@@ -15503,8 +15530,7 @@ function installCustomRoleOrganizer() {
                     more.title = '更多操作';
                     more.addEventListener('click', event => {
                         event.stopPropagation();
-                        revealForMenu(native);
-                        moreBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        openNativeMenuAt(more, moreBtn);
                     });
                     item.append(more);
                 }
