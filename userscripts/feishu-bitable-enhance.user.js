@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.28.2
-// @description  飞书多维表格增强脚本（v0.28.2，共 20 项功能）：「插件收藏置顶」统一改用「☆ 收藏 / ★ 已收藏」按钮文案，并在收藏卡片新增「打开插件」入口及每条收藏插件一键直达打开功能。
+// @version      0.29.0
+// @description  飞书多维表格增强脚本（v0.29.0，共 20 项功能）：接入飞书多维表格管理后台——新增安装/升级/每日活跃 Webhook 统计（含飞书用户ID与开关状态，绝不采集任何表格数据）以及底部常驻「问题反馈」表单入口（自动预填版本号、浏览器环境、用户ID与已开启功能，支持贴图）。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -13,7 +13,9 @@
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      huntian0727.github.io
+// @connect      baili-pharm.feishu.cn
 // @updateURL   https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js
 // @downloadURL https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js
 // ==/UserScript==
@@ -24,9 +26,12 @@
     const SCRIPT_ID = 'feishu-bitable-enhance';
     const SCRIPT_META_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.meta.js`;
     const SCRIPT_DOWNLOAD_URL = `https://huntian0727.github.io/userscript-hub/userscripts/${SCRIPT_ID}.user.js`;
+    const TELEMETRY_WEBHOOK_URL = 'https://baili-pharm.feishu.cn/base/workflow/webhook/event/ShkIan9y0wv16UhKRK9c2WBAnAc';
+    const FEEDBACK_FORM_URL = 'https://baili-pharm.feishu.cn/share/base/form/shrcncyDA1FxSkGkFMUfbES2N6b';
+    const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.28.2';
+        : '0.29.0';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -3054,6 +3059,79 @@
         return { map, saved: true, entry };
     }
 
+    function detectBrowserEnvLabel(ua = '') {
+        const s = String(ua || '');
+        let browser = 'Unknown';
+        if (/Edg\//i.test(s)) browser = 'Edge';
+        else if (/Chrome\//i.test(s) && !/Edg\//i.test(s)) browser = 'Chrome';
+        else if (/Firefox\//i.test(s)) browser = 'Firefox';
+        else if (/Safari\//i.test(s) && !/Chrome\//i.test(s)) browser = 'Safari';
+        let os = 'Unknown';
+        if (/Windows/i.test(s)) os = 'Windows';
+        else if (/Mac OS X|Macintosh/i.test(s)) os = 'macOS';
+        else if (/Linux/i.test(s)) os = 'Linux';
+        return `${browser} / ${os}`;
+    }
+
+    function decideTelemetryEvent(state, version, todayKey) {
+        const curVer = String(version || '').trim();
+        const curDay = String(todayKey || '').trim();
+        if (!curVer || !curDay) return null;
+        const st = (state && typeof state === 'object') ? state : {};
+        if (!st.installedAt) {
+            if (st.lastAttemptDate === curDay && st.lastAttemptEvent === '首次安装') return null;
+            return '首次安装';
+        }
+        if (st.lastVersion !== curVer) {
+            if (st.lastAttemptDate === curDay && st.lastAttemptVersion === curVer && st.lastAttemptEvent === '版本升级') return null;
+            return '版本升级';
+        }
+        if (st.lastDailyDate !== curDay) {
+            if (st.lastAttemptDate === curDay && st.lastAttemptEvent === '每日活跃') return null;
+            return '每日活跃';
+        }
+        return null;
+    }
+
+    function buildTelemetryPayload({
+        eventType = '每日活跃',
+        userId = '',
+        tenantId = '',
+        deviceId = '',
+        version = '',
+        browserEnv = '',
+        enabledLabels = [],
+        todayKey = '',
+    } = {}) {
+        const list = Array.isArray(enabledLabels) ? enabledLabels.map(x => String(x || '').trim()).filter(Boolean) : [];
+        const uid = String(userId || '').trim() || String(deviceId || 'anon');
+        const day = String(todayKey || '').trim();
+        return {
+            eventKey: `${eventType}|${uid}|${version}|${day}`,
+            userId: uid,
+            eventType: String(eventType || '每日活跃'),
+            scriptVersion: String(version || ''),
+            deviceId: String(deviceId || ''),
+            enabledCount: list.length,
+            enabledFeatures: list.join(',').slice(0, 800),
+            browserEnv: String(browserEnv || ''),
+            tenantId: String(tenantId || ''),
+            reportDate: day,
+        };
+    }
+
+    function buildFeedbackFormUrl(baseUrl, { version = '', browserEnv = '', userId = '', enabledFeatures = '' } = {}) {
+        const root = String(baseUrl || '').trim();
+        if (!root) return '';
+        const params = [];
+        if (version) params.push(`prefill_${encodeURIComponent('脚本版本')}=${encodeURIComponent(String(version))}`);
+        if (browserEnv) params.push(`prefill_${encodeURIComponent('浏览器环境')}=${encodeURIComponent(String(browserEnv))}`);
+        if (userId) params.push(`prefill_${encodeURIComponent('用户ID')}=${encodeURIComponent(String(userId))}`);
+        if (enabledFeatures) params.push(`prefill_${encodeURIComponent('已开启功能')}=${encodeURIComponent(String(enabledFeatures).slice(0, 300))}`);
+        if (params.length === 0) return root;
+        return `${root}${root.includes('?') ? '&' : '?'}${params.join('&')}`;
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             compareScriptVersions,
@@ -3148,6 +3226,10 @@
             buildViewStateDetail,
             parseColorLuminanceWithAlpha,
             resolveThemeFromSignals,
+            detectBrowserEnvLabel,
+            decideTelemetryEvent,
+            buildTelemetryPayload,
+            buildFeedbackFormUrl,
             FILTER_OPERATOR_LABELS,
             buildFilterFieldPickerOptions,
             DEFAULT_SETTINGS,
@@ -11591,6 +11673,14 @@
                 openConfigBackupImportModal();
             },
         });
+        add({
+            id: 'act:feedback', categoryLabel: '工具', label: '提交问题反馈 / 新功能建议',
+            subtitle: '打开飞书多维表反馈表单（自动预填版本号与已开启功能，支持截图）',
+            keywords: 'feedback bug issue 反馈 建议 联系 报错',
+            run: () => {
+                openFeedbackForm();
+            },
+        });
 
         // 2. Open menu tabs
         for (const cat of FEATURE_CATEGORIES) {
@@ -11963,6 +12053,94 @@
         onSettingsChanged();
         showFbeToast(`已${mode === 'overwrite' ? '覆盖' : '合并'}导入 ${writtenKeys.length} 类配置`);
         return { ok: true, appliedCount: writtenKeys.length };
+    }
+
+    function readFeishuUserIdentity() {
+        const hostWin = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : (typeof window !== 'undefined' ? window : null);
+        const u = hostWin?.User || hostWin?.__INITIAL_STATE__?.user || null;
+        const userId = String(u?.id || u?.user_id || u?.userId || '').trim();
+        const tenantId = String(u?.tenantId || u?.tenant_id || '').trim();
+        return { userId, tenantId };
+    }
+
+    function getEnabledFeatureLabelsForTelemetry() {
+        return FEATURE_LIST
+            .filter(item => item.key !== 'configBackup' && settings[item.key] === true)
+            .map(item => item.label);
+    }
+
+    function openFeedbackForm() {
+        const { userId } = readFeishuUserIdentity();
+        const browserEnv = detectBrowserEnvLabel(typeof navigator !== 'undefined' ? navigator.userAgent : '');
+        const enabledFeatures = getEnabledFeatureLabelsForTelemetry().join(',');
+        const url = buildFeedbackFormUrl(FEEDBACK_FORM_URL, {
+            version: LOCAL_VERSION,
+            browserEnv,
+            userId,
+            enabledFeatures,
+        });
+        if (url && typeof window !== 'undefined' && typeof window.open === 'function') {
+            window.open(url, '_blank', 'noopener');
+        }
+    }
+
+    function generateLocalDeviceId() {
+        try {
+            if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+                return `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+            }
+        } catch { /* fallback below */ }
+        return `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    function maybeSendTelemetryHeartbeat() {
+        if (!TELEMETRY_WEBHOOK_URL || typeof GM_xmlhttpRequest !== 'function') return;
+        if (typeof window !== 'undefined' && window.top !== window.self) return;
+        const todayKey = getLocalDateKey(new Date());
+        const raw = readStorage(TELEMETRY_STATE_KEY, null);
+        const state = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? { ...raw } : {};
+        if (!state.deviceId) state.deviceId = generateLocalDeviceId();
+        const eventType = decideTelemetryEvent(state, LOCAL_VERSION, todayKey);
+        if (!eventType) return;
+
+        // Mark attempt before network call to avoid repeated permission prompts / retries on the same day.
+        state.lastAttemptDate = todayKey;
+        state.lastAttemptVersion = LOCAL_VERSION;
+        state.lastAttemptEvent = eventType;
+        writeStorage(TELEMETRY_STATE_KEY, state);
+
+        const { userId, tenantId } = readFeishuUserIdentity();
+        const payload = buildTelemetryPayload({
+            eventType,
+            userId,
+            tenantId,
+            deviceId: state.deviceId,
+            version: LOCAL_VERSION,
+            browserEnv: detectBrowserEnvLabel(typeof navigator !== 'undefined' ? navigator.userAgent : ''),
+            enabledLabels: getEnabledFeatureLabelsForTelemetry(),
+            todayKey,
+        });
+
+        GM_xmlhttpRequest({
+            method: 'POST',
+            url: TELEMETRY_WEBHOOK_URL,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            data: JSON.stringify(payload),
+            timeout: 10000,
+            onload: (res) => {
+                if (res.status >= 200 && res.status < 300) {
+                    const updated = {
+                        ...state,
+                        installedAt: state.installedAt || new Date().toISOString(),
+                        lastVersion: LOCAL_VERSION,
+                        lastDailyDate: todayKey,
+                    };
+                    writeStorage(TELEMETRY_STATE_KEY, updated);
+                }
+            },
+            onerror: () => { /* silent failure — never disrupt Bitable usage */ },
+            ontimeout: () => { /* silent failure */ },
+        });
     }
 
     function openConfigBackupImportModal() {
@@ -13557,14 +13735,32 @@
         updateGroup.className = 'fbe-update-group';
         updateGroup.append(updateBtn, updateBadge);
 
+        const footerLinks = document.createElement('span');
+        footerLinks.style.cssText = 'display:inline-flex;align-items:center;gap:10px;flex-shrink:0;';
+
+        const feedbackBtn = document.createElement('button');
+        feedbackBtn.type = 'button';
+        feedbackBtn.className = 'fbe-hub-link';
+        feedbackBtn.style.cssText = 'padding:0;border:0;background:transparent;cursor:pointer;font-family:inherit;';
+        feedbackBtn.textContent = '问题反馈';
+        feedbackBtn.title = '打开飞书多维表反馈表单（自动预填版本号、浏览器、用户ID与已开启功能，支持粘贴截图；绝不含表格业务数据）';
+        feedbackBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            setMenuOpen(false);
+            openFeedbackForm();
+        });
+
         const hubLink = document.createElement('a');
         hubLink.href = 'https://huntian0727.github.io/userscript-hub/';
         hubLink.target = '_blank';
         hubLink.rel = 'noopener noreferrer';
         hubLink.className = 'fbe-hub-link';
         hubLink.textContent = '安装中心';
+        hubLink.title = '统计说明：仅上报用户ID、脚本版本与功能开关状态用于内部统计，绝不采集任何表格数据';
 
-        footer.append(updateGroup, hubLink);
+        footerLinks.append(feedbackBtn, hubLink);
+        footer.append(updateGroup, footerLinks);
 
         const statusEl = document.createElement('div');
         statusEl.className = 'fbe-status';
@@ -14244,6 +14440,7 @@
         window.addEventListener('popstate', checkViewChanged);
         window.addEventListener('hashchange', checkViewChanged);
         setTimeout(() => { autoRecordSchemaSnapshotTick(true); renderGridMarkRail(); renderGridColorOverlay(true); }, 1500);
+        setTimeout(() => { maybeSendTelemetryHeartbeat(); }, 2500);
         setInterval(() => {
             if (document.hidden) return;
             syncFeishuPageTheme();
