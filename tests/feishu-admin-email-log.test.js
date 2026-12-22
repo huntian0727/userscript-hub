@@ -44,5 +44,8 @@ test('Email log status filter injects a multi-select Status field and filters cu
     assert.ok(statusSection.includes('All statuses') && statusSection.includes('全部状态'));
     assert.ok(statusSection.includes('Showing') && statusSection.includes('on this page'));
     assert.ok(statusSection.includes('Reset|重置'));
-    assert.ok(statusSection.includes('Received') && statusSection.includes('Quarantined'));
+    assert.ok(statusSection.includes('const observed = new Set()'));
+    assert.ok(statusSection.includes('return [...observed].map(text => ({ id: text, label: text }));'));
+    assert.ok(!statusSection.includes('statusDefs'));
+    assert.ok(statusSection.includes('wanted.has(normalize(status))'));
 });

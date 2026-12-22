@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.19.4
+// @version      0.19.5
 // @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览与状态筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
@@ -1224,17 +1224,6 @@
         const emptyAttr = 'data-feishu-email-status-empty';
         const noteAttr = 'data-feishu-email-status-count';
         const styleId = 'feishu-email-log-status-filter-style';
-        const statusDefs = [
-            { key: 'Received', en: 'Received', zh: '已接收', aliases: ['Received', '已接收', '接收成功'] },
-            { key: 'Sent', en: 'Sent', zh: '已发送', aliases: ['Sent', '已发送', '发送成功'] },
-            { key: 'Failed', en: 'Failed', zh: '失败', aliases: ['Failed', '失败', '发送失败', '接收失败'] },
-            { key: 'Quarantined', en: 'Quarantined', zh: '已隔离', aliases: ['Quarantined', '已隔离', '隔离'] },
-            { key: 'Processing', en: 'Processing', zh: '处理中', aliases: ['Processing', '处理中'] },
-            { key: 'Spam', en: 'Spam', zh: '垃圾邮件', aliases: ['Spam', '垃圾邮件', '疑似垃圾邮件'] },
-            { key: 'Resending', en: 'Resending', zh: '重发中', aliases: ['Resending', 'Retry', '重发中', '重试'] },
-            { key: 'Redirected', en: 'Redirected', zh: '已重定向', aliases: ['Redirected', '已重定向', '重定向'] },
-            { key: 'WaitForApprove', en: 'Under approval', zh: '待审批', aliases: ['Under approval', 'WaitForApprove', '待审批', '审批中'] },
-        ];
         const checkIcon = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="m5 12.5 4.2 4.2L19 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
         const arrowIcon = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.293 7.707a1 1 0 0 1 1.414 0L12 16l8.293-8.293a1 1 0 1 1 1.414 1.414l-8.293 8.293a2 2 0 0 1-2.828 0L2.293 9.121a1 1 0 0 1 0-1.414Z" fill="currentColor"/></svg>';
         const style = document.createElement('style');
@@ -1282,7 +1271,7 @@
         let filterRoot = null;
         let language = 'en';
         const selected = new Set();
-        const dynamic = new Set();
+        const observed = new Set();
 
         function normalize(value) {
             return String(value || '').trim().toLowerCase();
@@ -1293,16 +1282,7 @@
         }
 
         function allOptions() {
-            const options = statusDefs.map(def => ({
-                id: def.key,
-                label: isChinese() ? def.zh : def.en,
-                aliases: def.aliases,
-            }));
-            for (const text of dynamic) {
-                if (statusDefs.some(def => def.aliases.some(alias => normalize(alias) === normalize(text)))) continue;
-                options.push({ id: `text:${text}`, label: text, aliases: [text] });
-            }
-            return options;
+            return [...observed].map(text => ({ id: text, label: text }));
         }
 
         function rowStatus(row) {
@@ -1363,11 +1343,13 @@
             if (!row) return;
             const value = row.querySelector('.feishu-email-status-value');
             if (!value) return;
-            const selectedOptions = allOptions().filter(option => selected.has(option.id));
+            const selectedLabels = [...selected];
             let text;
-            if (!selectedOptions.length) text = isChinese() ? '全部状态' : 'All statuses';
-            else if (selectedOptions.length === 1) text = selectedOptions[0].label;
-            else text = isChinese() ? `已选 ${selectedOptions.length} 项` : `${selectedOptions.length} statuses selected`;
+            if (!selectedLabels.length) text = isChinese() ? '全部状态' : 'All statuses';
+            else if (selectedLabels.length === 1) text = selectedLabels[0];
+            else text = isChinese()
+                ? `${selectedLabels[0]} 等 ${selectedLabels.length} 项`
+                : `${selectedLabels[0]} +${selectedLabels.length - 1}`;
             if (value.textContent !== text) value.textContent = text;
             value.title = text;
             const menu = row.querySelector(`[${menuAttr}]`);
@@ -1515,21 +1497,17 @@
                 updateCountNote(false, 0, 0);
                 return;
             }
-            const options = allOptions();
-            const selectedOptions = options.filter(option => selected.has(option.id));
-            const active = selectedOptions.length > 0;
-            const aliases = active
-                ? new Set(selectedOptions.flatMap(option => option.aliases.map(normalize)))
-                : null;
+            const active = selected.size > 0;
+            const wanted = new Set([...selected].map(normalize));
             let visible = 0;
             let discovered = false;
             for (const row of rows) {
                 const status = rowStatus(row);
-                if (status && !dynamic.has(status)) {
-                    dynamic.add(status);
+                if (status && !observed.has(status)) {
+                    observed.add(status);
                     discovered = true;
                 }
-                const show = !active || aliases.has(normalize(status));
+                const show = !active || wanted.has(normalize(status));
                 row.toggleAttribute(hiddenRowAttr, !show);
                 if (show) visible++;
             }
@@ -1547,7 +1525,7 @@
             frame = 0;
             if (!onEmailLogPage()) {
                 selected.clear();
-                dynamic.clear();
+                observed.clear();
                 host = null;
                 filterRoot = null;
                 if (style.isConnected) style.remove();
