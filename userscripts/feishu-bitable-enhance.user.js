@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.32.1
+// @version      0.32.2
 // @description  按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
@@ -27,7 +27,7 @@
     const FEEDBACK_FORM_URL = 'https://baili-pharm.feishu.cn/share/base/form/shrcncyDA1FxSkGkFMUfbES2N6b';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.32.1';
+        : '0.32.2';
 
     const SETTINGS_KEY = 'fbe_settings_v1'; // Keep the legacy backup field and leave the old installation untouched.
     const BASE_PREFERENCES_KEY = 'fbe_base_preferences_v2';
@@ -3223,6 +3223,8 @@
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             compareScriptVersions,
+            feedbackEnvironment,
+            buildFeedbackUrl,
             getLocalDateKey,
             resolveUpdateCheckStatus,
             normalizeUpdateCheckCache,
@@ -12293,7 +12295,7 @@
         });
         add({
             id: 'act:feedback', categoryLabel: '工具', label: '提交问题反馈 / 新功能建议',
-            subtitle: '打开飞书反馈表单，手动填写问题或建议',
+            subtitle: '反馈问题或建议，可附多张截图。打开时附带浏览器、系统和助手版本信息',
             keywords: 'feedback bug issue 反馈 建议 联系 报错',
             run: () => {
                 openFeedbackForm();
@@ -12674,8 +12676,43 @@
         return { ok: true, appliedCount: writtenKeys.length };
     }
 
+    // Only build the environment label when the employee opens the feedback form.
+    function feedbackEnvironment(ua) {
+        const browsers = [
+            ['Edge', /(?:Edg|EdgiOS|EdgA|Edge)\/(\d{1,4})/],
+            ['Opera', /OPR\/(\d{1,4})/],
+            ['Firefox', /(?:Firefox|FxiOS)\/(\d{1,4})/],
+            ['Chrome', /(?:Chrome|CriOS)\/(\d{1,4})/],
+            ['Safari', /Version\/(\d{1,4}).*Safari\//],
+        ];
+        let browser = '其他浏览器';
+        for (const [name, pattern] of browsers) {
+            const match = pattern.exec(ua);
+            if (match) {
+                browser = name + ' ' + match[1];
+                break;
+            }
+        }
+        const os = /Android/i.test(ua) ? 'Android'
+            : /iPhone|iPad|iPod/i.test(ua) ? 'iOS'
+            : /Windows/i.test(ua) ? 'Windows'
+            : /Macintosh|Mac OS X/i.test(ua) ? 'macOS'
+            : /CrOS/i.test(ua) ? 'ChromeOS'
+            : /Linux/i.test(ua) ? 'Linux' : '其他系统';
+        return browser + ' / ' + os;
+    }
+
+    function buildFeedbackUrl(ua, version) {
+        const url = new URL(FEEDBACK_FORM_URL);
+        for (const [question, value] of [['脚本版本', version], ['浏览器环境', feedbackEnvironment(ua)]]) {
+            url.searchParams.set('prefill_' + question, value);
+            url.searchParams.set('hide_' + question, '1');
+        }
+        return url.href;
+    }
+
     function openFeedbackForm() {
-        window.open(FEEDBACK_FORM_URL, '_blank', 'noopener,noreferrer');
+        window.open(buildFeedbackUrl(navigator.userAgent || '', LOCAL_VERSION), '_blank', 'noopener,noreferrer');
     }
 
     function openConfigBackupImportModal() {
@@ -14315,7 +14352,7 @@
         feedbackBtn.className = 'fbe-hub-link';
         feedbackBtn.style.cssText = 'padding:0;border:0;background:transparent;cursor:pointer;font-family:inherit;color:#e5484d;';
         feedbackBtn.textContent = '问题反馈';
-        feedbackBtn.title = '打开飞书反馈表单，手动填写问题或建议';
+        feedbackBtn.title = '反馈问题或建议，可附多张截图。打开时附带浏览器、系统和助手版本信息';
         feedbackBtn.addEventListener('click', (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
