@@ -55,7 +55,7 @@ test('Email log status filter scans all pages and renders a virtual full-result 
     assert.ok(statusSection.includes('SCAN_CONCURRENCY = 10'));
     assert.ok(statusSection.includes('SCAN_MAX_TOTAL = 10000'));
     assert.ok(statusSection.includes('/email/mail_log/search'));
-    assert.ok(statusSection.includes('/email/mail_log/get_detail'));
+    assert.ok(statusSection.includes('get_detail'));
     assert.ok(statusSection.includes('data-feishu-email-bulk-panel'));
     assert.ok(statusSection.includes('data-feishu-email-bulk-native-hidden'));
     assert.ok(statusSection.includes('data-feishu-bulk-body'));
@@ -64,10 +64,17 @@ test('Email log status filter scans all pages and renders a virtual full-result 
     assert.ok(statusSection.includes('Math.min(SCAN_PAGE_SIZE, current.total - offset)'));
     assert.ok(statusSection.includes('resetBulk'));
     assert.ok(statusSection.includes('Reset|重置'));
-    assert.ok(statusSection.includes('pendingDetailRow'));
-    assert.ok(statusSection.includes('activeDetailXhr'));
-    assert.ok(statusSection.includes('activeDetailXhr.abort()'));
-    assert.ok(statusSection.includes('nativeRowDepsKey'));
-    assert.ok(statusSection.includes('lastNativeDepsKey'));
-    assert.ok(!statusSection.includes('detailClearTimer'));
+    assert.ok(statusSection.includes('rowRecords.get(rowElement)'));
+    assert.ok(!statusSection.includes('pendingDetailRow'));
+    assert.ok(!statusSection.includes('nativeRowDepsKey'));
+    assert.ok(statusSection.includes('activeDetailXhr !== xhr'));
+});
+
+test('Filtered preview rejects mismatched email identities even with identical subjects', () => {
+    const matches = new Function(section.slice(section.indexOf('function detailMatches('),
+        section.indexOf('function closeBulkDetail(')) + 'return detailMatches;')();
+    const row = { messageID: 'm1', sender: 'a', recipient: 'b', subject: 'same' };
+    assert.equal(matches(row, { ...row, createdTimeStamp: 9 }), true);
+    for (const key of Object.keys(row)) assert.equal(matches(row, { ...row, [key]: 'different' }), false);
+    assert.equal(matches({ ...row, messageID: '' }, { ...row, messageID: '' }), false);
 });
