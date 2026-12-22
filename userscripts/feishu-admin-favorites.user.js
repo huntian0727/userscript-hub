@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.20.1
+// @version      0.20.2
 // @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览与全量状态筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
@@ -1330,6 +1330,7 @@
         let pendingDetailRow = null;
         let activeDetailXhr = null;
         let detailNativeIndex = 0;
+        let lastNativeDepsKey = '';
         let internalSearchClick = false;
         let headerRefreshRequest = null;
         let headerRefreshPromise = null;
@@ -2083,6 +2084,17 @@
             startBulkScan(lastSearch);
         }
 
+        function nativeRowDepsKey(row) {
+            const key = row?.getAttribute('data-row-key') || '';
+            const recipient = row?.querySelector('td:nth-child(5)')?.innerText.trim() || '';
+            const sender = row?.querySelector('td:nth-child(4)')?.innerText.trim() || '';
+            const suffix = `-${recipient}-${sender}`;
+            let rest = key.endsWith(suffix) ? key.slice(0, -suffix.length) : key;
+            const dash = rest.indexOf('-');
+            const messageID = dash >= 0 ? rest.slice(dash + 1) : rest;
+            return `${messageID}|${sender}|${recipient}`;
+        }
+
         function openBulkDetail(row) {
             const nativeRows = [...document.querySelectorAll('tbody.ud__table-tbody tr[data-row-key]')];
             if (!nativeRows.length) return;
@@ -2090,9 +2102,18 @@
                 try { activeDetailXhr.abort(); } catch {}
             }
             activeDetailXhr = null;
-            detailNativeIndex = (detailNativeIndex + 1) % nativeRows.length;
-            const target = nativeRows[detailNativeIndex];
+            let target = null;
+            for (let attempt = 0; attempt < nativeRows.length; attempt++) {
+                detailNativeIndex = (detailNativeIndex + 1) % nativeRows.length;
+                const candidate = nativeRows[detailNativeIndex];
+                if (nativeRows.length === 1 || nativeRowDepsKey(candidate) !== lastNativeDepsKey) {
+                    target = candidate;
+                    break;
+                }
+            }
+            if (!target) target = nativeRows[detailNativeIndex];
             pendingDetailRow = row;
+            lastNativeDepsKey = nativeRowDepsKey(target);
             const cell = target.querySelector('td:nth-child(3)') || target;
             cell.click();
         }
@@ -2321,6 +2342,7 @@
             }
             host = null;
             filterRoot = null;
+            lastNativeDepsKey = '';
             panelWindowKey = '';
             panelResetKey = '';
             displayRows = [];
@@ -2370,6 +2392,8 @@
             if (!onEmailLogPage()) return;
             const target = event.target;
             if (!target || typeof target.closest !== 'function') return;
+            const nativeRow = target.closest('tbody.ud__table-tbody tr[data-row-key]');
+            if (nativeRow) lastNativeDepsKey = nativeRowDepsKey(nativeRow);
             if (!target.closest(`[${rowAttr}]`)) closeMenu();
             const button = target.closest('button');
             if (!button || !filterRoot?.contains(button)) return;

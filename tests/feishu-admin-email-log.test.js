@@ -67,5 +67,7 @@ test('Email log status filter scans all pages and renders a virtual full-result 
     assert.ok(statusSection.includes('pendingDetailRow'));
     assert.ok(statusSection.includes('activeDetailXhr'));
     assert.ok(statusSection.includes('activeDetailXhr.abort()'));
+    assert.ok(statusSection.includes('nativeRowDepsKey'));
+    assert.ok(statusSection.includes('lastNativeDepsKey'));
     assert.ok(!statusSection.includes('detailClearTimer'));
 });
