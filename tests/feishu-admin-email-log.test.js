@@ -29,3 +29,20 @@ test('Email log preview expands key fields and collapses attachments and recipie
     assert.ok(section.includes('data-feishu-email-attachments-toggle'));
     assert.ok(section.includes('Show') && section.includes('Hide') && section.includes('attachments'));
 });
+
+test('Email log status filter injects a multi-select Status field and filters current page rows', () => {
+    const statusSection = source.slice(
+        source.indexOf('function installEmailLogStatusFilter()'),
+        source.indexOf('function installHitLogDecisionFilter()'),
+    );
+    assert.match(source, /installEmailLogStatusFilter\(\);/);
+    assert.ok(statusSection.includes("'/admin/email/tools/sendAndReceiveLog'"));
+    assert.ok(statusSection.includes('data-feishu-email-status-row'));
+    assert.ok(statusSection.includes('data-feishu-email-status-control'));
+    assert.ok(statusSection.includes('data-feishu-email-status-hidden'));
+    assert.ok(statusSection.includes('feishu-email-status-menu'));
+    assert.ok(statusSection.includes('All statuses') && statusSection.includes('全部状态'));
+    assert.ok(statusSection.includes('Showing') && statusSection.includes('on this page'));
+    assert.ok(statusSection.includes('Reset|重置'));
+    assert.ok(statusSection.includes('Received') && statusSection.includes('Quarantined'));
+});

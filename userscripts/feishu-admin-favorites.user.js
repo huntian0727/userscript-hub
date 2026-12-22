@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.19.3
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
+// @version      0.19.4
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览与状态筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
 // @match        https://open.feishu.cn/app*
@@ -98,6 +98,7 @@
     installUsagePresets();
     installUsageLogDefaults();
     installEmailLogPreview();
+    installEmailLogStatusFilter();
     installHitLogDecisionFilter();
     installDeviceOldDeepLink();
     installDoubaoConsoleTabs();
@@ -1204,6 +1205,395 @@
             schedule();
         }, true);
 
+        new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+        window.addEventListener('popstate', schedule);
+        window.addEventListener('pageshow', event => {
+            if (event.persisted) schedule();
+        });
+        schedule();
+    }
+
+    function installEmailLogStatusFilter() {
+        const pagePath = '/admin/email/tools/sendAndReceiveLog';
+        const onEmailLogPage = () => location.pathname.replace(/\/$/, '') === pagePath;
+        const rowAttr = 'data-feishu-email-status-row';
+        const controlAttr = 'data-feishu-email-status-control';
+        const menuAttr = 'data-feishu-email-status-menu';
+        const optionAttr = 'data-feishu-email-status-option';
+        const hiddenRowAttr = 'data-feishu-email-status-hidden';
+        const emptyAttr = 'data-feishu-email-status-empty';
+        const noteAttr = 'data-feishu-email-status-count';
+        const styleId = 'feishu-email-log-status-filter-style';
+        const statusDefs = [
+            { key: 'Received', en: 'Received', zh: '已接收', aliases: ['Received', '已接收', '接收成功'] },
+            { key: 'Sent', en: 'Sent', zh: '已发送', aliases: ['Sent', '已发送', '发送成功'] },
+            { key: 'Failed', en: 'Failed', zh: '失败', aliases: ['Failed', '失败', '发送失败', '接收失败'] },
+            { key: 'Quarantined', en: 'Quarantined', zh: '已隔离', aliases: ['Quarantined', '已隔离', '隔离'] },
+            { key: 'Processing', en: 'Processing', zh: '处理中', aliases: ['Processing', '处理中'] },
+            { key: 'Spam', en: 'Spam', zh: '垃圾邮件', aliases: ['Spam', '垃圾邮件', '疑似垃圾邮件'] },
+            { key: 'Resending', en: 'Resending', zh: '重发中', aliases: ['Resending', 'Retry', '重发中', '重试'] },
+            { key: 'Redirected', en: 'Redirected', zh: '已重定向', aliases: ['Redirected', '已重定向', '重定向'] },
+            { key: 'WaitForApprove', en: 'Under approval', zh: '待审批', aliases: ['Under approval', 'WaitForApprove', '待审批', '审批中'] },
+        ];
+        const checkIcon = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="m5 12.5 4.2 4.2L19 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        const arrowIcon = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.293 7.707a1 1 0 0 1 1.414 0L12 16l8.293-8.293a1 1 0 1 1 1.414 1.414l-8.293 8.293a2 2 0 0 1-2.828 0L2.293 9.121a1 1 0 0 1 0-1.414Z" fill="currentColor"/></svg>';
+        const style = document.createElement('style');
+        style.id = styleId;
+        style.textContent = `
+            .feishu-email-status-wrap { position: relative; width: 240px; max-width: 100%; }
+            .feishu-email-status-control {
+                display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                height: 32px; padding: 0 10px; border: 1px solid #d0d5dd; border-radius: 6px;
+                background: #fff; color: #1f2329; font-size: 14px; line-height: 30px;
+                cursor: pointer; user-select: none; white-space: nowrap;
+            }
+            .feishu-email-status-control:hover { border-color: #3370ff; }
+            .feishu-email-status-control:focus-visible { outline: 2px solid #3370ff; outline-offset: 1px; }
+            .feishu-email-status-value { overflow: hidden; text-overflow: ellipsis; }
+            .feishu-email-status-arrow { display: inline-flex; flex: none; color: #8a929e; }
+            .feishu-email-status-arrow svg { width: 12px; height: 12px; }
+            .feishu-email-status-control[aria-expanded="true"] .feishu-email-status-arrow { transform: rotate(180deg); }
+            .feishu-email-status-menu {
+                position: absolute; top: calc(100% + 4px); left: 0; z-index: 1200;
+                width: 240px; max-height: 280px; overflow-y: auto; padding: 4px 0;
+                background: #fff; border: 1px solid #e4e7ed; border-radius: 8px;
+                box-shadow: 0 6px 20px rgba(31, 35, 41, .12);
+            }
+            .feishu-email-status-option {
+                display: flex; align-items: center; gap: 8px; width: 100%;
+                padding: 7px 12px; border: 0; background: transparent; color: #1f2329;
+                font: inherit; font-size: 13px; line-height: 20px; text-align: left;
+                white-space: nowrap; cursor: pointer;
+            }
+            .feishu-email-status-option:hover { background: #f5f6f8; }
+            .feishu-email-status-option.is-selected { color: #3370ff; background: #f0f5ff; }
+            .feishu-email-status-option.is-all { border-bottom: 1px solid #eef0f4; margin-bottom: 2px; border-radius: 4px 4px 0 0; }
+            .feishu-email-status-check { display: inline-flex; width: 14px; height: 14px; flex: none; color: #3370ff; }
+            .feishu-email-status-check svg { width: 14px; height: 14px; }
+            .feishu-email-status-count { margin-left: 10px; color: #3370ff; font-size: 12px; }
+            tr[${hiddenRowAttr}] { display: none !important; }
+            .feishu-email-status-empty-cell {
+                height: auto; padding: 28px 12px; text-align: center; color: #8f959e;
+                font-size: 13px; white-space: normal; line-height: 1.6;
+            }
+        `;
+        let frame = 0;
+        let host = null;
+        let filterRoot = null;
+        let language = 'en';
+        const selected = new Set();
+        const dynamic = new Set();
+
+        function normalize(value) {
+            return String(value || '').trim().toLowerCase();
+        }
+
+        function isChinese() {
+            return language === 'zh';
+        }
+
+        function allOptions() {
+            const options = statusDefs.map(def => ({
+                id: def.key,
+                label: isChinese() ? def.zh : def.en,
+                aliases: def.aliases,
+            }));
+            for (const text of dynamic) {
+                if (statusDefs.some(def => def.aliases.some(alias => normalize(alias) === normalize(text)))) continue;
+                options.push({ id: `text:${text}`, label: text, aliases: [text] });
+            }
+            return options;
+        }
+
+        function rowStatus(row) {
+            const cell = row.querySelector('td:nth-child(6)');
+            const text = cell?.querySelector('.ud__badge__text')?.textContent?.trim() || cell?.textContent?.trim() || '';
+            return text.replace(/\s+/g, ' ');
+        }
+
+        function formItemLabel(item) {
+            const label = item?.querySelector('.ud__form__item__label label');
+            const raw = label?.getAttribute('title') || label?.textContent || item?.querySelector('.ud__form__item__label')?.textContent || '';
+            return raw.replace(/\s*\*\s*$/, '').replace(/[:：]\s*$/, '').trim();
+        }
+
+        function findFormHost() {
+            const item = [...document.querySelectorAll('.ud__form__item')].find(element =>
+                /^(?:Message ID|邮件\s*ID|消息\s*ID)$/i.test(formItemLabel(element)));
+            const candidate = item?.parentElement;
+            if (!candidate || !candidate.querySelector('.ud__picker-input-start')) return null;
+            return candidate;
+        }
+
+        function closeMenu() {
+            const row = host?.querySelector(`[${rowAttr}]`);
+            const button = row?.querySelector(`[${controlAttr}]`);
+            const menu = row?.querySelector(`[${menuAttr}]`);
+            if (button) button.setAttribute('aria-expanded', 'false');
+            if (menu) menu.hidden = true;
+        }
+
+        function renderMenu(row) {
+            const menu = row?.querySelector(`[${menuAttr}]`);
+            if (!menu) return;
+            const fragment = document.createDocumentFragment();
+            const makeOption = (id, label, checked, extraClass = '') => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'feishu-email-status-option' + (checked ? ' is-selected' : '') + (extraClass ? ` ${extraClass}` : '');
+                button.setAttribute(optionAttr, id);
+                button.setAttribute('role', 'option');
+                button.setAttribute('aria-selected', String(checked));
+                const check = document.createElement('span');
+                check.className = 'feishu-email-status-check';
+                check.innerHTML = checked ? checkIcon : '';
+                const text = document.createElement('span');
+                text.textContent = label;
+                button.append(check, text);
+                return button;
+            };
+            fragment.append(makeOption('__all__', isChinese() ? '全部状态' : 'All statuses', selected.size === 0, 'is-all'));
+            for (const option of allOptions()) {
+                fragment.append(makeOption(option.id, option.label, selected.has(option.id)));
+            }
+            menu.replaceChildren(fragment);
+        }
+
+        function syncControl(row) {
+            if (!row) return;
+            const value = row.querySelector('.feishu-email-status-value');
+            if (!value) return;
+            const selectedOptions = allOptions().filter(option => selected.has(option.id));
+            let text;
+            if (!selectedOptions.length) text = isChinese() ? '全部状态' : 'All statuses';
+            else if (selectedOptions.length === 1) text = selectedOptions[0].label;
+            else text = isChinese() ? `已选 ${selectedOptions.length} 项` : `${selectedOptions.length} statuses selected`;
+            if (value.textContent !== text) value.textContent = text;
+            value.title = text;
+            const menu = row.querySelector(`[${menuAttr}]`);
+            const button = row.querySelector(`[${controlAttr}]`);
+            if (menu && button) menu.hidden = button.getAttribute('aria-expanded') !== 'true';
+        }
+
+        function openMenu(row) {
+            const button = row.querySelector(`[${controlAttr}]`);
+            const menu = row.querySelector(`[${menuAttr}]`);
+            if (!button || !menu) return;
+            button.setAttribute('aria-expanded', 'true');
+            menu.hidden = false;
+            renderMenu(row);
+        }
+
+        function createRow(template, parent) {
+            const row = template.cloneNode(true);
+            row.setAttribute(rowAttr, '');
+            for (const element of row.querySelectorAll('[id]')) element.removeAttribute('id');
+            const labelWrap = row.querySelector('.ud__form__item__label');
+            const labelText = isChinese() ? '状态' : 'Status';
+            if (labelWrap) {
+                labelWrap.replaceChildren();
+                const label = document.createElement('label');
+                label.textContent = labelText;
+                label.title = labelText;
+                labelWrap.append(label);
+            }
+            const control = row.querySelector('.ud__form__item__control');
+            if (control) {
+                control.replaceChildren();
+                const wrap = document.createElement('div');
+                wrap.className = 'feishu-email-status-wrap';
+                const button = document.createElement('div');
+                button.className = 'feishu-email-status-control';
+                button.setAttribute(controlAttr, '');
+                button.setAttribute('role', 'button');
+                button.setAttribute('tabindex', '0');
+                button.setAttribute('aria-haspopup', 'listbox');
+                button.setAttribute('aria-expanded', 'false');
+                const value = document.createElement('span');
+                value.className = 'feishu-email-status-value';
+                const arrow = document.createElement('span');
+                arrow.className = 'feishu-email-status-arrow';
+                arrow.innerHTML = arrowIcon;
+                button.append(value, arrow);
+                const menu = document.createElement('div');
+                menu.className = 'feishu-email-status-menu';
+                menu.setAttribute(menuAttr, '');
+                menu.setAttribute('role', 'listbox');
+                menu.setAttribute('aria-multiselectable', 'true');
+                menu.hidden = true;
+                wrap.append(button, menu);
+                control.append(wrap);
+                button.addEventListener('click', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (button.getAttribute('aria-expanded') === 'true') closeMenu();
+                    else openMenu(row);
+                });
+                button.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        if (button.getAttribute('aria-expanded') === 'true') closeMenu();
+                        else openMenu(row);
+                    } else if (event.key === 'Escape') {
+                        closeMenu();
+                    }
+                });
+                menu.addEventListener('click', event => {
+                    const option = event.target.closest(`button[${optionAttr}]`);
+                    if (!option) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const id = option.getAttribute(optionAttr);
+                    if (id === '__all__') {
+                        selected.clear();
+                        closeMenu();
+                    } else {
+                        if (selected.has(id)) selected.delete(id);
+                        else selected.add(id);
+                        renderMenu(row);
+                    }
+                    syncControl(row);
+                    applyFilter();
+                });
+            }
+            parent.append(row);
+            return row;
+        }
+
+        function ensureEmptyRow(tbody, show) {
+            if (!tbody) return;
+            let empty = tbody.querySelector(`[${emptyAttr}]`);
+            if (!show) {
+                empty?.remove();
+                return;
+            }
+            if (!empty) {
+                empty = document.createElement('tr');
+                empty.setAttribute(emptyAttr, '');
+                const cell = document.createElement('td');
+                cell.colSpan = 6;
+                cell.className = 'feishu-email-status-empty-cell';
+                empty.append(cell);
+                tbody.append(empty);
+            }
+            const cell = empty.querySelector('td');
+            const text = isChinese()
+                ? '当前页没有符合状态筛选的记录，可翻页查看其他页。'
+                : 'No records on this page match the selected status. Try another page.';
+            if (cell && cell.textContent !== text) cell.textContent = text;
+        }
+
+        function findResultCount() {
+            return [...document.querySelectorAll('div,span')].find(element =>
+                element.children.length === 0 &&
+                /\d/.test(element.textContent || '') &&
+                /(?:results?\s*found|找到\s*\d+\s*条|\d+\s*条(?:结果|记录|数据))/i.test((element.textContent || '').trim()));
+        }
+
+        function updateCountNote(active, visible, total) {
+            const count = findResultCount();
+            const bar = count?.parentElement;
+            if (!bar) return;
+            let note = bar.querySelector(`[${noteAttr}]`);
+            if (!note) {
+                note = document.createElement('span');
+                note.setAttribute(noteAttr, '');
+                note.className = 'feishu-email-status-count';
+                count.after(note);
+            }
+            note.hidden = !active;
+            const text = isChinese()
+                ? `· 当前页显示 ${visible} / ${total} 条`
+                : `· Showing ${visible} of ${total} on this page`;
+            if (active && note.textContent !== text) note.textContent = text;
+        }
+
+        function applyFilter() {
+            const rows = [...document.querySelectorAll('tbody.ud__table-tbody tr[data-row-key]')];
+            if (!rows.length) {
+                ensureEmptyRow(document.querySelector('tbody.ud__table-tbody'), false);
+                updateCountNote(false, 0, 0);
+                return;
+            }
+            const options = allOptions();
+            const selectedOptions = options.filter(option => selected.has(option.id));
+            const active = selectedOptions.length > 0;
+            const aliases = active
+                ? new Set(selectedOptions.flatMap(option => option.aliases.map(normalize)))
+                : null;
+            let visible = 0;
+            let discovered = false;
+            for (const row of rows) {
+                const status = rowStatus(row);
+                if (status && !dynamic.has(status)) {
+                    dynamic.add(status);
+                    discovered = true;
+                }
+                const show = !active || aliases.has(normalize(status));
+                row.toggleAttribute(hiddenRowAttr, !show);
+                if (show) visible++;
+            }
+            if (discovered) {
+                const row = host?.querySelector(`[${rowAttr}]`);
+                const button = row?.querySelector(`[${controlAttr}]`);
+                if (row && button?.getAttribute('aria-expanded') === 'true') renderMenu(row);
+                if (row) syncControl(row);
+            }
+            ensureEmptyRow(rows[0].parentElement, active && visible === 0);
+            updateCountNote(active, visible, rows.length);
+        }
+
+        function refresh() {
+            frame = 0;
+            if (!onEmailLogPage()) {
+                selected.clear();
+                dynamic.clear();
+                host = null;
+                filterRoot = null;
+                if (style.isConnected) style.remove();
+                return;
+            }
+            if (!style.isConnected) document.head.append(style);
+            const currentHost = findFormHost();
+            if (!currentHost) return;
+            host = currentHost;
+            filterRoot = host.parentElement;
+            language = /[\u4e00-\u9fff]/.test(
+                [...host.querySelectorAll('.ud__form__item__label')].map(element => element.textContent).join(' '),
+            ) ? 'zh' : 'en';
+            let row = host.querySelector(`[${rowAttr}]`);
+            if (!row) {
+                const template = [...host.querySelectorAll('.ud__form__item')].find(item =>
+                    /^(?:Message ID|邮件\s*ID|消息\s*ID)/i.test(formItemLabel(item))) ||
+                    host.querySelector('.ud__form__item');
+                if (!template) return;
+                row = createRow(template, host);
+            }
+            syncControl(row);
+            applyFilter();
+        }
+
+        function schedule() {
+            if (!frame) frame = requestAnimationFrame(refresh);
+        }
+
+        document.addEventListener('click', event => {
+            if (!onEmailLogPage()) return;
+            const target = event.target;
+            if (target && typeof target.closest === 'function' && !target.closest(`[${rowAttr}]`)) closeMenu();
+            const button = target && typeof target.closest === 'function' ? target.closest('button') : null;
+            if (button && filterRoot?.contains(button) && /^(?:Reset|重置)$/i.test(button.textContent.trim())) {
+                selected.clear();
+                closeMenu();
+                const row = host?.querySelector(`[${rowAttr}]`);
+                if (row) syncControl(row);
+                applyFilter();
+                schedule();
+            }
+        }, true);
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') closeMenu();
+        });
         new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
         window.addEventListener('popstate', schedule);
         window.addEventListener('pageshow', event => {
