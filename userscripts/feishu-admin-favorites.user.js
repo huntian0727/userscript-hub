@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.19.2
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
+// @version      0.19.3
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
 // @match        https://open.feishu.cn/app*
@@ -97,6 +97,7 @@
     installQuotaLookup();
     installUsagePresets();
     installUsageLogDefaults();
+    installEmailLogPreview();
     installHitLogDecisionFilter();
     installDeviceOldDeepLink();
     installDoubaoConsoleTabs();
@@ -970,6 +971,243 @@
                 visit = null;
                 schedule();
             }
+        });
+        schedule();
+    }
+
+    function installEmailLogPreview() {
+        const pagePath = '/admin/email/tools/sendAndReceiveLog';
+        const onEmailLogPage = () => location.pathname.replace(/\/$/, '') === pagePath;
+        const previewAttr = 'data-feishu-email-preview';
+        const attachmentsRowAttr = 'data-feishu-email-attachments-row';
+        const attachmentsOpenAttr = 'data-feishu-email-attachments-open';
+        const nativeToggleAttr = 'data-feishu-email-native-toggle';
+        const customAttr = 'data-feishu-email-custom';
+        const attachmentsWrapAttr = 'data-feishu-email-attachments-wrap';
+        const attachmentsToggleAttr = 'data-feishu-email-attachments-toggle';
+        const selectedRowAttr = 'data-feishu-email-selected';
+        const styleId = 'feishu-email-log-preview-style';
+        const style = document.createElement('style');
+        style.id = styleId;
+        style.textContent = `
+            .ud__drawer__root[${previewAttr}] .ud__drawer__content__wrapper {
+                left: 0 !important;
+                right: auto !important;
+                transform: translateX(0) !important;
+                width: min(680px, 56.7%) !important;
+                max-width: 100% !important;
+                border-radius: 10px 0 0 10px;
+                box-shadow: 10px 0 26px rgba(38, 53, 83, .10);
+            }
+            .ud__drawer__root[${previewAttr}] [${attachmentsRowAttr}]:not([${attachmentsOpenAttr}]) {
+                display: none !important;
+            }
+            .ud__drawer__root[${previewAttr}] [${nativeToggleAttr}] { display: none !important; }
+            .ud__drawer__root[${previewAttr}] [${attachmentsWrapAttr}] {
+                display: flex; justify-content: center; margin: 6px 0 2px;
+            }
+            .ud__drawer__root[${previewAttr}] [${attachmentsToggleAttr}] {
+                display: inline-flex; align-items: center; gap: 4px;
+            }
+            tr[${selectedRowAttr}] > td:nth-child(5),
+            tr[${selectedRowAttr}] > td:nth-child(6) {
+                background: #eef4ff !important;
+            }
+        `;
+        let frame = 0;
+        let selectedRow = null;
+        let activeRecord = null;
+
+        function rowLabel(row) {
+            return row?.children?.[0]?.textContent?.trim() ?? '';
+        }
+
+        function findDrawer() {
+            const roots = [...document.querySelectorAll('.ud__drawer__root')];
+            const titled = roots.find(root => {
+                if (!root.classList.contains('ud__drawer-open')) return false;
+                const title = root.querySelector('.ud__drawer__header__title')?.textContent?.trim() ?? '';
+                return /email record details|邮件记录详情|郵件記錄詳情/i.test(title);
+            });
+            if (titled) return titled;
+            return roots.find(root => root.classList.contains('ud__drawer-open') &&
+                root.querySelector('.ud__drawer__content .ud__row')) ?? null;
+        }
+
+        function findNativeToggle(content) {
+            const buttons = [...content.querySelectorAll('button')].filter(button =>
+                !button.closest(`[${customAttr}]`) &&
+                !button.closest('.ud__collapse') &&
+                button.textContent.trim());
+            return buttons.find(button =>
+                /show more|fold|expand|collapse|展开|更多|收起|折叠/i.test(button.textContent.trim())) ?? buttons[0] ?? null;
+        }
+
+        function updateAttachmentToggle(button, row) {
+            const open = Boolean(activeRecord?.attachmentsOpen);
+            const count = row?.children?.[1]?.textContent?.trim() || '0';
+            const label = button.querySelector('[data-feishu-email-attachments-label]');
+            if (label) {
+                label.textContent = activeRecord?.chinese
+                    ? `${open ? '收起' : '展开'}附件（${count}）`
+                    : `${open ? 'Hide' : 'Show'} attachments (${count})`;
+            }
+            const icon = button.querySelector('[data-feishu-email-attachments-icon]');
+            if (icon) icon.style.transform = open ? 'rotate(180deg)' : '';
+        }
+
+        function ensureAttachmentsToggle(content, attachmentsRow) {
+            const fields = attachmentsRow.parentElement;
+            if (!fields) return;
+            let wrap = content.querySelector(`[${attachmentsWrapAttr}]`);
+            if (wrap && wrap.parentElement !== fields) {
+                wrap.remove();
+                wrap = null;
+            }
+            if (!wrap) {
+                wrap = document.createElement('div');
+                wrap.setAttribute(attachmentsWrapAttr, '');
+                wrap.setAttribute(customAttr, 'attachments');
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'ud__button ud__button--text ud__button--text-default ud__button--size-md';
+                button.setAttribute(attachmentsToggleAttr, '');
+                button.setAttribute('aria-expanded', 'false');
+                const label = document.createElement('span');
+                label.setAttribute('data-feishu-email-attachments-label', '');
+                const icon = document.createElement('span');
+                icon.setAttribute('data-feishu-email-attachments-icon', '');
+                icon.style.display = 'inline-flex';
+                icon.style.marginLeft = '4px';
+                icon.style.transition = 'transform .12s ease';
+                icon.innerHTML = '<svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" data-icon="DownOutlined"><path d="M2.293 7.707a1 1 0 0 1 1.414 0L12 16l8.293-8.293a1 1 0 1 1 1.414 1.414l-8.293 8.293a2 2 0 0 1-2.828 0L2.293 9.121a1 1 0 0 1 0-1.414Z" fill="currentColor"/></svg>';
+                button.append(label, icon);
+                button.addEventListener('click', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const currentContent = button.closest('.ud__drawer__content');
+                    const row = currentContent?.querySelector(`[${attachmentsRowAttr}]`);
+                    if (!row || !activeRecord) return;
+                    activeRecord.attachmentsOpen = !activeRecord.attachmentsOpen;
+                    row.toggleAttribute(attachmentsOpenAttr, activeRecord.attachmentsOpen);
+                    updateAttachmentToggle(button, row);
+                });
+                wrap.append(button);
+                for (const stale of content.querySelectorAll(`[${attachmentsWrapAttr}]`)) {
+                    if (stale !== wrap) stale.remove();
+                }
+                fields.append(wrap);
+            }
+            const button = wrap.querySelector(`[${attachmentsToggleAttr}]`);
+            if (button) {
+                button.setAttribute('aria-expanded', String(Boolean(activeRecord?.attachmentsOpen)));
+                updateAttachmentToggle(button, attachmentsRow);
+            }
+        }
+
+        function clearSelectedRow() {
+            if (selectedRow?.isConnected) selectedRow.removeAttribute(selectedRowAttr);
+            for (const row of document.querySelectorAll(`[${selectedRowAttr}]`)) {
+                row.removeAttribute(selectedRowAttr);
+            }
+            selectedRow = null;
+        }
+
+        function markSelectedRow(row) {
+            if (selectedRow === row && row.hasAttribute(selectedRowAttr)) return;
+            clearSelectedRow();
+            selectedRow = row;
+            row.setAttribute(selectedRowAttr, '');
+        }
+
+        function apply() {
+            frame = 0;
+            if (!onEmailLogPage()) {
+                clearSelectedRow();
+                activeRecord = null;
+                if (style.isConnected) style.remove();
+                return;
+            }
+            if (!style.isConnected) document.head.append(style);
+            const root = findDrawer();
+            if (!root) {
+                clearSelectedRow();
+                activeRecord = null;
+                return;
+            }
+            root.setAttribute(previewAttr, '');
+            const content = root.querySelector('.ud__drawer__content');
+            if (!content) return;
+            const rows = [...content.querySelectorAll('.ud__row')];
+            if (!rows.length) return;
+
+            const basic = rows.slice(0, 6);
+            const signature = basic
+                .map(row => `${rowLabel(row)}|${row.children?.[1]?.textContent?.trim() ?? ''}`)
+                .join('\n');
+            if (!activeRecord || activeRecord.signature !== signature) {
+                activeRecord = {
+                    signature,
+                    autoClicked: false,
+                    recipientHandled: false,
+                    attachmentsOpen: false,
+                    chinese: /[\u4e00-\u9fff]/.test(basic.map(rowLabel).join('')),
+                };
+            }
+
+            const expanded = rows.length >= 9 ||
+                rows.some(row => /^(?:Message ID|Email size|Attachments|邮件\s*ID|邮件大小|附件)$/i.test(rowLabel(row)));
+            if (!expanded) {
+                if (activeRecord.autoClicked) return;
+                const toggle = findNativeToggle(content);
+                if (!toggle) return;
+                activeRecord.autoClicked = true;
+                toggle.click();
+                window.setTimeout(schedule, 80);
+                return;
+            }
+
+            const nativeToggle = findNativeToggle(content);
+            if (nativeToggle) {
+                const wrapper = nativeToggle.parentElement;
+                const target = wrapper && !wrapper.querySelector('.ud__row') ? wrapper : nativeToggle;
+                if (!target.hasAttribute(nativeToggleAttr)) target.setAttribute(nativeToggleAttr, '');
+            }
+
+            const attachmentsRow = rows[rows.length - 1];
+            attachmentsRow.setAttribute(attachmentsRowAttr, '');
+            attachmentsRow.toggleAttribute(attachmentsOpenAttr, Boolean(activeRecord.attachmentsOpen));
+            ensureAttachmentsToggle(content, attachmentsRow);
+
+            if (!activeRecord.recipientHandled) {
+                const headers = [...content.querySelectorAll('.ud__collapse-header')];
+                if (headers.length) {
+                    activeRecord.recipientHandled = true;
+                    for (const header of headers) {
+                        if (header.getAttribute('aria-expanded') === 'true') header.click();
+                    }
+                }
+            }
+        }
+
+        function schedule() {
+            if (!frame) frame = requestAnimationFrame(apply);
+        }
+
+        document.addEventListener('click', event => {
+            if (!onEmailLogPage()) return;
+            const target = event.target;
+            if (!target || typeof target.closest !== 'function') return;
+            const row = target.closest('tbody.ud__table-tbody tr[data-row-key]');
+            if (!row || target.closest('input, button, a, label')) return;
+            markSelectedRow(row);
+            schedule();
+        }, true);
+
+        new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+        window.addEventListener('popstate', schedule);
+        window.addEventListener('pageshow', event => {
+            if (event.persisted) schedule();
         });
         schedule();
     }
