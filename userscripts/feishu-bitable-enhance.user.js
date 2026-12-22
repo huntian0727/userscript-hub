@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.31.7
-// @description  飞书多维表格增强脚本（v0.31.7，共 20 项功能）：「高级权限 · 自定义角色」角色「⋯」菜单修复为正常可见并贴着按钮弹出（不再被弹窗遮挡），重命名输入框就地显示不再跳到列表底部；目录为淡蓝色卡片，可拖拽排序、编辑模式改名/删除；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.32.0
+// @description  按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,9 +30,10 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.31.7';
+        : '0.32.0';
 
-    const SETTINGS_KEY = 'fbe_settings_v1';
+    const SETTINGS_KEY = 'fbe_settings_v1'; // Keep the legacy backup field and leave the old installation untouched.
+    const BASE_PREFERENCES_KEY = 'fbe_base_preferences_v2';
     const POSITION_KEY = 'fbe_launcher_position_v2';
     const PLUGIN_FAVORITES_KEY = 'fbe_plugin_favorites_v1';
     const FILTER_SNAPSHOTS_KEY = 'fbe_filter_snapshots_v1';
@@ -421,6 +422,31 @@
             }
         }
         return result;
+    }
+
+    // Legacy flat feature flags become the template. Each Base takes a copy once.
+    function normalizeBaseProfile(raw) {
+        const flags = resolveInitialSettings(raw?.flags);
+        for (const item of FEATURE_LIST) if (item.alwaysOn) flags[item.key] = true;
+        return { enabled: raw?.enabled !== false, flags };
+    }
+
+    function normalizeBasePreferences(raw) {
+        const defaults = normalizeBaseProfile(raw?.defaults || { flags: raw });
+        const bases = Object.create(null);
+        if (isPlainObject(raw?.bases)) {
+            for (const [key, profile] of Object.entries(raw.bases)) {
+                if (/^base:[a-zA-Z0-9_-]+$/.test(key) && isPlainObject(profile)) {
+                    bases[key] = normalizeBaseProfile(profile);
+                }
+            }
+        }
+        return { defaults, bases };
+    }
+
+    function effectiveBaseFlags(profile) {
+        if (profile.enabled) return { ...profile.flags };
+        return Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map(key => [key, false]));
     }
 
     function cleanText(text) {
@@ -2603,6 +2629,15 @@
         switch (key) {
             case SETTINGS_KEY:
                 if (!isPlainObject(val)) return { ok: false, error: '功能开关设置必须是对象' };
+                if ('bases' in val || 'defaults' in val) {
+                    const validProfile = p => isPlainObject(p) && typeof p.enabled === 'boolean' && isPlainObject(p.flags)
+                        && Object.values(p.flags).every(flag => typeof flag === 'boolean');
+                    if (!validProfile(val.defaults) || !isPlainObject(val.bases)
+                        || Object.entries(val.bases).some(([key, p]) => !/^base:[a-zA-Z0-9_-]+$/.test(key) || !validProfile(p))) {
+                        return { ok: false, error: '多维表独立开关配置无效' };
+                    }
+                    return { ok: true, value: normalizeBasePreferences(val) };
+                }
                 return { ok: true, value: normalizeSettings(val) };
             case POSITION_KEY:
                 if (!isPlainObject(val) || !Number.isFinite(Number(val.x)) || !Number.isFinite(Number(val.y))) {
@@ -2808,6 +2843,11 @@
         if (incomingVal === undefined || incomingVal === null) return currentVal;
         if (currentVal === undefined || currentVal === null) return incomingVal;
         if (key === SETTINGS_KEY && typeof currentVal === 'object' && typeof incomingVal === 'object') {
+            if (currentVal.bases || incomingVal.bases) {
+                const current = normalizeBasePreferences(currentVal);
+                const incoming = normalizeBasePreferences(incomingVal);
+                return { defaults: incoming.defaults, bases: { ...current.bases, ...incoming.bases } };
+            }
             return normalizeSettings({ ...currentVal, ...incomingVal });
         }
         // Flat arrays (plugin favorites, formula favorites)
@@ -3411,7 +3451,7 @@
             buildPresetSettings,
             detectActivePreset,
             diffPresetSettings,
-            resolveInitialSettings,
+            resolveInitialSettings, normalizeBasePreferences, effectiveBaseFlags,
         };
         return;
     }
@@ -3424,6 +3464,15 @@
     let lastStorageWriteError = '';
 
     function readStorage(key, fallback) {
+        if (key === SETTINGS_KEY) {
+            // A failed GM write can leave an older GM copy. Successful writes remove this fallback.
+            try {
+                const local = localStorage.getItem(BASE_PREFERENCES_KEY);
+                if (local !== null && local !== undefined) return JSON.parse(local);
+            } catch { /* continue with GM storage */ }
+            const scoped = readStorage(BASE_PREFERENCES_KEY, STORAGE_MISS);
+            if (scoped !== STORAGE_MISS) return scoped;
+        }
         try {
             if (typeof GM_getValue === 'function') {
                 const gmVal = GM_getValue(key, STORAGE_MISS);
@@ -3440,6 +3489,7 @@
     }
 
     function writeStorage(key, value) {
+        if (key === SETTINGS_KEY) key = BASE_PREFERENCES_KEY;
         let gmErr = null;
         if (typeof GM_setValue === 'function') {
             try {
@@ -3471,18 +3521,56 @@
         return { ok: false, backend: 'memory', error: msg };
     }
 
-    let settings = resolveInitialSettings(readStorage(SETTINGS_KEY, null));
-    // 「字段配置只看显示」「筛选字段只看显示」已改为常开，不再提供开关（仅隐藏开关、功能保留）。
-    settings.fieldConfigOnlyVisible = true;
-    settings.filterOnlyVisibleFields = true;
+    let baseKey = '';
+    let basePreferences, currentProfile, settings;
+    let syncRoleOrganizer = null;
     let launcherPosition = readStorage(POSITION_KEY, null);
+    let lastBasePath = '';
+    let sessionOnly = false;
+
+    function persistPreferences() {
+        const result = writeStorage(SETTINGS_KEY, basePreferences);
+        sessionOnly = !result.ok;
+        if (sessionOnly && document.getElementById(UI_ROOT_ID)) showFbeToast('开关仅在本次页面生效，本地存储写入失败');
+        return result;
+    }
+
+    function loadBasePreferences(raw = readStorage(SETTINGS_KEY, null)) {
+        basePreferences = normalizeBasePreferences(raw);
+        lastBasePath = location.pathname;
+        const token = deriveBitableBaseKey(location.href);
+        baseKey = /^[a-zA-Z0-9_-]+$/.test(token) ? 'base:' + token : '';
+        if (baseKey && !basePreferences.bases[baseKey]) {
+            basePreferences.bases[baseKey] = normalizeBaseProfile(basePreferences.defaults);
+            persistPreferences();
+        }
+        currentProfile = basePreferences.bases[baseKey] || normalizeBaseProfile({ enabled: false });
+        settings = effectiveBaseFlags(currentProfile);
+    }
+    loadBasePreferences();
+
+    function changeProfile(useDefaults, patch) {
+        if (!baseKey || location.pathname !== lastBasePath) return;
+        // Read the latest map before editing so another tab's Base stays intact.
+        if (!sessionOnly) basePreferences = normalizeBasePreferences(readStorage(SETTINGS_KEY, basePreferences));
+        const profile = useDefaults ? basePreferences.defaults : basePreferences.bases[baseKey] || currentProfile;
+        const next = normalizeBaseProfile({
+            enabled: patch.enabled ?? profile.enabled,
+            flags: { ...profile.flags, ...patch.flags },
+        });
+        if (useDefaults) basePreferences.defaults = next;
+        else basePreferences.bases[baseKey] = currentProfile = next;
+        const res = persistPreferences();
+        if (useDefaults) uiHandles?.renderMenu();
+        else {
+            settings = effectiveBaseFlags(currentProfile);
+            onSettingsChanged();
+        }
+        return res;
+    }
 
     function updateSettings(patch) {
-        settings = normalizeSettings({ ...settings, ...patch });
-        const res = writeStorage(SETTINGS_KEY, settings);
-        onSettingsChanged();
-        if (!res.ok) showFbeToast('开关仅在本次页面生效，本地存储写入失败（可导出备份恢复）');
-        return res;
+        return changeProfile(false, { flags: patch });
     }
 
     // =========================================================================
@@ -5970,7 +6058,7 @@
     let lastSyncedGlobalSavedState = null;
 
     function applyPersonalFilterCollapse() {
-        if (Date.now() < suppressFilterCacheSyncUntil) return;
+        if (settings.workStateSnapshots && Date.now() < suppressFilterCacheSyncUntil) return;
         removePersonalFilterChip();
         if (settings.workStateSnapshots !== true) {
             restoreCollapsedFilterBars();
@@ -6644,7 +6732,7 @@
             #${UI_ROOT_ID} .fbe-menu {
                 position: absolute;
                 box-sizing: border-box;
-                width: min(352px, calc(100vw - 16px));
+                width: min(392px, calc(100vw - 16px));
                 max-height: calc(100vh - 16px);
                 overflow: auto;
                 padding: 0;
@@ -6725,6 +6813,38 @@
                 color: var(--hig-label-2);
                 font: 500 10.5px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
             }
+            #${UI_ROOT_ID} .fbe-menu-body[hidden],
+            #${UI_ROOT_ID} .fbe-paused[hidden],
+            #${UI_ROOT_ID} .is-defaults .fbe-panel-cards,
+            #${UI_ROOT_ID} .is-defaults [data-group-key="tools-backup"] { display: none !important; }
+            #${UI_ROOT_ID} .fbe-menu-title-row { flex-wrap: wrap; }
+            #${UI_ROOT_ID} .fbe-default-control {
+                display: flex; align-items: center; gap: 6px; margin-left: auto;
+                font-size: 12px; white-space: nowrap; color: var(--hig-label-2);
+            }
+            #${UI_ROOT_ID} .fbe-scope {
+                margin: 10px 12px 0; padding: 11px 12px; border-radius: 12px;
+                background: var(--hig-bg-cell); display: flex; align-items: center; gap: 10px;
+            }
+            #${UI_ROOT_ID} .fbe-scope.is-enabled { background: color-mix(in srgb, var(--hig-accent-fill) 10%, var(--hig-bg-cell)); }
+            #${UI_ROOT_ID} .fbe-scope-info { flex: 1; min-width: 0; }
+            #${UI_ROOT_ID} .fbe-scope-info b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+            #${UI_ROOT_ID} .fbe-scope-info small { display: block; margin-top: 3px; font-size: 11px; color: var(--hig-label-2); }
+            #${UI_ROOT_ID} .fbe-default-control .fbe-feature-pill { zoom: .84; }
+            #${UI_ROOT_ID} .fbe-menu .fbe-feature-pill[aria-checked="true"] { background: var(--hig-accent-fill); }
+            #${UI_ROOT_ID} .fbe-menu .fbe-feature-pill[aria-checked="true"]::after { transform: translateX(16px); }
+            #${UI_ROOT_ID} .fbe-default-edit {
+                display: inline-flex; background: transparent; color: var(--hig-accent-fill);
+                font-size: 12px; align-items: center; padding: 4px; border: none; cursor: pointer;
+            }
+            #${UI_ROOT_ID} .fbe-paused { text-align: center; padding: 48px 12px; font-size: 13px; line-height: 2; }
+            #${UI_ROOT_ID} .fbe-paused p { margin: 4px 0 12px; font-size: 12px; color: var(--hig-label-2); }
+            #${UI_ROOT_ID} .fbe-paused button { border: none; border-radius: 9px; padding: 8px 18px; background: var(--hig-accent-fill); color: white; cursor: pointer; }
+            #${UI_ROOT_ID} .fbe-launcher-btn.is-paused { filter: grayscale(1); opacity: .78; }
+            @media(max-width: 382px) {
+                #${UI_ROOT_ID} .fbe-menu-app-icon { display: none; }
+                #${UI_ROOT_ID} .fbe-menu-header { gap: 5px; padding: 10px; }
+            }
             #${UI_ROOT_ID} .fbe-menu-body {
                 display: flex;
                 flex-direction: column;
@@ -6765,7 +6885,7 @@
                 display: flex;
                 flex-direction: column;
                 gap: 10px;
-                max-height: min(calc(100vh - 264px), 420px);
+                height: clamp(140px, calc(100vh - 295px), 420px);
                 overflow-y: auto;
                 overscroll-behavior: contain;
                 scrollbar-width: thin;
@@ -6973,7 +7093,7 @@
                 outline-offset: 2px;
             }
             #${UI_ROOT_ID} .fbe-feature-btn.is-on .fbe-feature-pill {
-                background: var(--hig-green);
+                background: var(--hig-accent-fill);
             }
             #${UI_ROOT_ID} .fbe-feature-btn.is-on .fbe-feature-pill::after {
                 transform: translateX(16px);
@@ -9648,6 +9768,15 @@
 
     let lastSeenViewKey = getCurrentViewKey(location.href);
     function checkViewChanged() {
+        if (lastBasePath !== location.pathname) {
+            cachedInternalFaster = null;
+            loadBasePreferences(sessionOnly ? basePreferences : readStorage(SETTINGS_KEY, null));
+            uiHandles?.closeShortcutPanel();
+            uiHandles?.closeWorkStatePanel();
+            closeGlobalCommandSearch();
+            closeSchemaDiffModal();
+            onSettingsChanged();
+        }
         const nextKey = getCurrentViewKey(location.href);
         if (nextKey !== lastSeenViewKey) {
             lastSeenViewKey = nextKey;
@@ -12503,11 +12632,12 @@
     let lastKnownGoodBackupSnapshot = null;
 
     function readLiveConfigValueForBackup(key) {
+        if (key === SETTINGS_KEY && sessionOnly) return basePreferences;
         const stored = readStorage(key, STORAGE_MISS);
         if (stored !== STORAGE_MISS && stored !== undefined) return stored;
         // Fallback to live in-memory session state so users can still export when storage writes failed
         switch (key) {
-            case SETTINGS_KEY: return settings;
+            case SETTINGS_KEY: return basePreferences;
             case POSITION_KEY: return launcherPosition ?? undefined;
             case PLUGIN_FAVORITES_KEY: return pluginFavorites;
             case FILTER_SNAPSHOTS_KEY: return filterSnapshots;
@@ -12578,7 +12708,7 @@
     let groupCollapseMap = normalizeGroupCollapseMap(readStorage(GROUP_COLLAPSE_KEY, {}));
 
     function reloadAllRuntimeCachesFromStorage() {
-        settings = normalizeSettings(readStorage(SETTINGS_KEY, null));
+        loadBasePreferences();
         launcherPosition = readStorage(POSITION_KEY, null);
         pluginFavorites = normalizePluginFavorites(readStorage(PLUGIN_FAVORITES_KEY, []));
         peopleUsage = normalizePeopleUsage(readStorage(PEOPLE_USAGE_KEY, {}));
@@ -12698,7 +12828,7 @@
     }
 
     function maybeSendTelemetryHeartbeat() {
-        if (!TELEMETRY_WEBHOOK_URL || typeof fetch !== 'function') return;
+        if (!currentProfile.enabled || !TELEMETRY_WEBHOOK_URL || typeof fetch !== 'function') return;
         if (typeof window !== 'undefined' && window.top !== window.self) return;
         const todayKey = getLocalDateKey(new Date());
         const raw = readStorage(TELEMETRY_STATE_KEY, null);
@@ -13694,7 +13824,57 @@
         versionTag.className = 'fbe-version-tag';
         versionTag.textContent = `v${LOCAL_VERSION}`;
 
-        titleRow.append(title, versionTag);
+        let editingDefaults = false;
+        function makeSwitch(label, action) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'fbe-feature-pill fbe-scope-switch';
+            btn.setAttribute('role', 'switch');
+            btn.setAttribute('aria-label', label);
+            btn.addEventListener('click', action);
+            return btn;
+        }
+        const defaultControl = document.createElement('span');
+        defaultControl.className = 'fbe-default-control';
+        const defaultSwitch = makeSwitch('新表默认开启', () =>
+            changeProfile(true, { enabled: !basePreferences.defaults.enabled }));
+        defaultSwitch.title = '仅影响今后首次打开的多维表';
+        const editDefaults = document.createElement('button');
+        editDefaults.type = 'button';
+        editDefaults.className = 'fbe-default-edit';
+        const sliders = '<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6h16M2 14h16M7 3v6m6 2v6"/></svg>';
+        editDefaults.addEventListener('click', () => {
+            editingDefaults = !editingDefaults;
+            renderMenu();
+        });
+        defaultControl.append('新表默认开启', defaultSwitch, editDefaults);
+        titleRow.append(title, defaultControl);
+
+        const scope = document.createElement('div');
+        scope.className = 'fbe-scope';
+        const info = document.createElement('div');
+        info.className = 'fbe-scope-info';
+        const scopeName = document.createElement('b');
+        const scopeHint = document.createElement('small');
+        info.append(scopeName, scopeHint);
+        const master = makeSwitch('在整份多维表启用助手', () =>
+            changeProfile(false, { enabled: !currentProfile.enabled }));
+        scope.append(info, master);
+        const paused = document.createElement('div');
+        paused.className = 'fbe-paused';
+        const pausedHeading = document.createElement('b');
+        pausedHeading.textContent = '整份多维表已暂停增强';
+        const pausedHint = document.createElement('p');
+        const resume = document.createElement('button');
+        resume.type = 'button';
+        resume.textContent = '重新开启';
+        resume.addEventListener('click', () => changeProfile(false, { enabled: true }));
+        paused.append(pausedHeading, pausedHint, resume);
+        function updateBaseTitle() {
+            const name = editingDefaults ? '新表默认功能' :
+                cleanText(document.title).replace(/\s*[-–—|]\s*飞书.*$/, '') || '当前多维表';
+            if (scopeName.textContent !== name) scopeName.textContent = scopeName.title = name;
+        }
 
         const subtitle = document.createElement('div');
         subtitle.className = 'fbe-menu-subtitle';
@@ -13792,7 +13972,8 @@
             mainBtn.addEventListener('click', (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
-                openFeatureFromLabel(item, row);
+                if (editingDefaults) pill.click();
+                else openFeatureFromLabel(item, row);
             });
 
             const pill = document.createElement('button');
@@ -13804,7 +13985,8 @@
             pill.addEventListener('click', (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
-                updateSettings({ [item.key]: !settings[item.key] });
+                if (editingDefaults) changeProfile(true, { flags: { [item.key]: !basePreferences.defaults.flags[item.key] } });
+                else updateSettings({ [item.key]: !settings[item.key] });
             });
 
             row.append(iconEl, mainBtn, pill);
@@ -14356,7 +14538,7 @@
         helpLink.title = '打开使用说明（公司内部飞书文档）';
 
         footerLinks.append(helpLink, feedbackBtn);
-        footer.append(updateGroup, footerLinks);
+        footer.append(updateGroup, footerLinks, versionTag);
 
         const statusEl = document.createElement('div');
         statusEl.className = 'fbe-status';
@@ -14364,7 +14546,7 @@
         statusEl.hidden = true;
 
         menuBody.append(tabBar, ...tabPanels.values());
-        menu.append(header, menuBody, footer, statusEl);
+        menu.append(header, scope, menuBody, paused, footer, statusEl);
         root.append(launcher, menu);
         document.body.append(root);
         shortcutHandles = createShortcutCheatSheet(root, () => {
@@ -14541,6 +14723,11 @@
         }
 
         function setMenuOpen(open) {
+            if (!open && editingDefaults) {
+                editingDefaults = false;
+                renderMenu();
+            }
+            if (open) updateBaseTitle();
             menu.hidden = !open;
             launcher.setAttribute('aria-expanded', String(open));
             if (open) {
@@ -14632,6 +14819,23 @@
         }
 
         function renderMenu() {
+            const profile = editingDefaults ? basePreferences.defaults : currentProfile;
+            const stopped = !currentProfile.enabled;
+            defaultSwitch.setAttribute('aria-checked', String(basePreferences.defaults.enabled));
+            editDefaults.innerHTML = editingDefaults ? '完成' : sliders;
+            editDefaults.title = editingDefaults ? '返回当前多维表' : '设置新表默认功能';
+            editDefaults.setAttribute('aria-label', editDefaults.title);
+            menu.classList.toggle('is-defaults', editingDefaults);
+            subtitle.textContent = editingDefaults ? '正在编辑新表默认设置 · 修改自动保存' : '点击功能名直接使用 · 右侧开关控制启用';
+            updateBaseTitle();
+            scopeHint.textContent = editingDefaults ? '仅用于今后首次打开的多维表，已有设置不变' :
+                (stopped ? '本表已停用' : '本表已启用') + ' · 仅对我生效 · 所有子表和视图共用';
+            scope.classList.toggle('is-enabled', profile.enabled);
+            master.style.display = editingDefaults ? 'none' : '';
+            master.setAttribute('aria-checked', String(currentProfile.enabled));
+            menuBody.hidden = !editingDefaults && stopped;
+            paused.hidden = !menuBody.hidden;
+            launcher.classList.toggle('is-paused', stopped);
             let enabledCount = 0;
             let toggleableTotal = 0;
             const catTotals = new Map();
@@ -14640,7 +14844,7 @@
             const grpEnabled = new Map();
             for (const item of FEATURE_LIST) {
                 const isAlwaysOn = Boolean(item.alwaysOn);
-                const active = isAlwaysOn ? true : settings[item.key] === true;
+                const active = isAlwaysOn || profile.flags[item.key] === true;
                 if (!isAlwaysOn) {
                     toggleableTotal += 1;
                     if (active) enabledCount += 1;
@@ -14674,12 +14878,14 @@
             pluginUIHandles?.render?.();
             shortcutHandles?.render?.();
             workStateQuickHandles?.render?.();
-            launcher.classList.toggle('is-active', enabledCount > 0);
-            launcher.title = `飞书多维表格增强助手（已开启 ${enabledCount}/${toggleableTotal} 项，可拖动）`;
+            pausedHint.textContent = '已保留 ' + enabledCount + ' 项设置，重新开启即可恢复。';
+            launcher.classList.toggle('is-active', !stopped);
+            launcher.title = stopped ? '本表已停用，点击重新设置' : `飞书多维表格增强助手（已开启 ${FEATURE_LIST.filter(f => !f.alwaysOn && settings[f.key]).length}/${toggleableTotal} 项，可拖动）`;
         }
 
         uiHandles = {
             renderMenu,
+            refreshTitle: () => { if (!menu.hidden) updateBaseTitle(); },
             restorePosition,
             openTab: (tabKey) => {
                 setMenuOpen(true);
@@ -14695,6 +14901,7 @@
         renderMenu();
         restorePosition();
         runStartupUpdateCheck({ force: true });
+        if (sessionOnly) showFbeToast('本地存储写入失败，设置只在本次页面生效');
     }
 
     // =========================================================================
@@ -14703,6 +14910,9 @@
 
     function onSettingsChanged() {
         uiHandles?.renderMenu();
+        syncRoleOrganizer?.();
+        if (!settings.cellColorMarks) document.querySelectorAll('.fbe-grid-color-menu').forEach(el => el.remove());
+        if (!settings.recordMarks) document.querySelectorAll('.fbe-grid-mark-menu').forEach(el => el.remove());
         if (!settings.disableMentionNotify) {
             removeAllMentionBadges();
         } else if (document.body) {
@@ -14796,6 +15006,8 @@
         mountLauncherUI();
 
         const bodyObserver = new MutationObserver((mutations) => {
+            if (lastBasePath !== location.pathname) checkViewChanged();
+            if (!currentProfile.enabled) return;
             let needFieldScan = false;
             for (const mutation of mutations) {
                 if (mutation.type !== 'childList' || mutation.target.closest?.('[data-fbe-ui="1"]')) continue;
@@ -15025,6 +15237,8 @@
             if (document.hidden) return;
             syncFeishuPageTheme();
             checkViewChanged();
+            uiHandles?.refreshTitle();
+            if (!currentProfile.enabled) return;
             runFilterCacheTick();
             if (settings.workStateSnapshots) applyPersonalFilterCollapse();
             autoRecordSchemaSnapshotTick();
@@ -15043,10 +15257,12 @@
         }, 160);
 
         if (typeof GM_addValueChangeListener === 'function') {
-            GM_addValueChangeListener(SETTINGS_KEY, (_key, _oldVal, newVal, remote) => {
+            GM_addValueChangeListener(BASE_PREFERENCES_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;
-                settings = normalizeSettings(newVal);
-                onSettingsChanged();
+                const before = JSON.stringify(currentProfile);
+                loadBasePreferences(newVal);
+                if (before !== JSON.stringify(currentProfile)) onSettingsChanged();
+                else uiHandles?.renderMenu();
             });
             GM_addValueChangeListener(POSITION_KEY, (_key, _oldVal, newVal, remote) => {
                 if (!remote) return;
@@ -15465,7 +15681,7 @@
                 if (nativeRow.isConnected) {
                     if (prevStyle == null) nativeRow.removeAttribute('style');
                     else nativeRow.setAttribute('style', prevStyle);
-                    nativeRow.setAttribute(roleHiddenAttribute, '');
+                    if (currentProfile.enabled) nativeRow.setAttribute(roleHiddenAttribute, '');
                 }
                 if (customItem && customItem.isConnected) customItem.style.visibility = '';
                 lastSignature = '';
@@ -15543,6 +15759,7 @@
         };
 
         const render = (force = false) => {
+            if (!currentProfile.enabled) return false;
             if (renamingRoleKey) return true;
             const section = findSection();
             if (!section) return false;
@@ -15879,7 +16096,7 @@
 
         let scanTimer = 0;
         const schedule = () => {
-            if (scanTimer) return;
+            if (!currentProfile.enabled || scanTimer) return;
             scanTimer = window.setTimeout(() => {
                 scanTimer = 0;
                 try {
@@ -15895,6 +16112,14 @@
             }, 300);
         };
 
+        syncRoleOrganizer = () => {
+            if (currentProfile.enabled) return schedule();
+            clearTimeout(scanTimer);
+            scanTimer = 0;
+            document.querySelectorAll(`[${roleHiddenAttribute}]`).forEach(row => row.removeAttribute(roleHiddenAttribute));
+            document.getElementById(roleOrgHostId)?.remove();
+            lastSignature = '';
+        };
         ensureStyles();
         schedule();
         new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });

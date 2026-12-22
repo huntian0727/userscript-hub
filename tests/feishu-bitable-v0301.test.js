@@ -16,7 +16,9 @@ test('v0.30.1 hides the two 只看显示 switches but keeps them always-on', () 
     }
 
     // Runtime forces these two on regardless of stored/preset settings.
-    assert.match(source, /settings\.fieldConfigOnlyVisible = true;\s*settings\.filterOnlyVisibleFields = true;/);
+    const prefs = helpers.normalizeBasePreferences({ fieldConfigOnlyVisible: false, filterOnlyVisibleFields: false });
+    assert.equal(prefs.defaults.flags.fieldConfigOnlyVisible, true);
+    assert.equal(prefs.defaults.flags.filterOnlyVisibleFields, true);
 
     // Menu row builder skips always-on entries (no switch rendered).
     assert.match(source, /if \(!item\.alwaysOn\) \{\s*list\.append\(createFeatureButton\(item\)\);\s*\}/);

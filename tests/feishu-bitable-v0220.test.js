@@ -232,14 +232,15 @@ test('v0.23.4 runtime: launcher omits mode preset row while feature switches kee
     assert.equal(helpers.NEW_USER_DEFAULT_PRESET, 'standard');
 
     // Feature slider switches still mount and work; always-on features (configBackup + 2 只看显示) render no switch.
-    const pills = buttons.filter(b => String(b.className || '').includes('fbe-feature-pill'));
+    assert.equal(buttons.filter(b => b.classList.contains('fbe-scope-switch')).length, 2);
+    const pills = buttons.filter(b => b.className === 'fbe-feature-pill');
     assert.equal(pills.length, helpers.FEATURE_LIST.length - 3);
     const toggledKey = pills[0].parentElement.dataset.featureKey;
     assert.ok(toggledKey, 'feature pill should belong to a feature row');
     const before = env.api.getSettings()[toggledKey];
     pills[0].click();
     assert.equal(env.api.getSettings()[toggledKey], !before);
-    assert.equal(store.fbe_settings_v1[toggledKey], !before);
+    assert.equal(store.fbe_base_preferences_v2.bases['base:b'].flags[toggledKey], !before);
     assert.equal(store.fbe_record_marks_v1['b|t'].length, 1);
     assert.equal(store.fbe_filter_snapshots_v1.length, 1);
     assert.equal(store.fbe_work_state_snapshots_v1['b|t'].length, 1);

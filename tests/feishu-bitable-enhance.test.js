@@ -155,11 +155,11 @@ test('filter rows preserve long conditions and literal separators without the du
     assert.doesNotMatch(source, /fbe-filter-snapshot-status/);
 });
 
-test('metadata defines v0.31.7 release and preserves hub update URLs', () => {
+test('metadata defines v0.32.0 release and preserves hub update URLs', () => {
     const meta = readMetadata(source);
     assert.equal(meta.name, '飞书多维表格增强助手');
     assert.equal(meta.namespace, 'feishu-bitable-enhance.local');
-    assert.equal(meta.version, '0.31.7');
+    assert.equal(meta.version, '0.32.0');
     const served = withUpdateUrls(source, 'feishu-bitable-enhance', 'https://huntian0727.github.io/userscript-hub');
     assert.equal(served.updateUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.meta.js');
     assert.equal(served.downloadUrl, 'https://huntian0727.github.io/userscript-hub/userscripts/feishu-bitable-enhance.user.js');
@@ -978,4 +978,20 @@ test('view guard only exists on Save click and has no non-save popup triggers', 
     assert.equal(helpers.findViewChangeSummaryInNode, undefined);
     assert.equal(helpers.matchFieldConfigToolbarClick(fieldCfgBtn), true);
     assert.doesNotMatch(source, /showViewGuardModal|matchViewConfigTrigger|findViewChangeSummaryInNode/);
+});
+
+test('Base settings preserve legacy choices and pause without clearing saved switches', () => {
+    const prefs = helpers.normalizeBasePreferences({ filterSnapshots: false });
+    assert.equal(prefs.defaults.enabled, true);
+    assert.equal(prefs.defaults.flags.filterSnapshots, false);
+    const saved = helpers.normalizeBasePreferences({
+        defaults: prefs.defaults,
+        bases: { 'base:A': prefs.defaults, 'base:B': { enabled: false, flags: { filterSnapshots: true } } }
+    });
+    saved.defaults.flags.filterSnapshots = true;
+    assert.equal(saved.bases['base:A'].flags.filterSnapshots, false);
+    const b = saved.bases['base:B'];
+    assert.ok(Object.values(helpers.effectiveBaseFlags(b)).every(value => value === false));
+    b.enabled = true;
+    assert.equal(helpers.effectiveBaseFlags(b).filterSnapshots, true);
 });
