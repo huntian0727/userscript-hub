@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.31.5
-// @description  飞书多维表格增强脚本（v0.31.5，共 20 项功能）：「高级权限 · 自定义角色」目录改为淡蓝色卡片以凸显；角色「⋯」菜单改为贴着按钮弹出（不再跑到页面底部）；目录可拖拽排序、编辑模式改名/删除；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
+// @version      0.31.7
+// @description  飞书多维表格增强脚本（v0.31.7，共 20 项功能）：「高级权限 · 自定义角色」角色「⋯」菜单修复为正常可见并贴着按钮弹出（不再被弹窗遮挡），重命名输入框就地显示不再跳到列表底部；目录为淡蓝色卡片，可拖拽排序、编辑模式改名/删除；我的筛选、长文本预览、记录标记与填色等增强继续可用；更新与安装继续走公司内网中转 http://10.11.0.40:8123。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -30,7 +30,7 @@
     const TELEMETRY_STATE_KEY = 'fbe_telemetry_state_v1';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.31.5';
+        : '0.31.7';
 
     const SETTINGS_KEY = 'fbe_settings_v1';
     const POSITION_KEY = 'fbe_launcher_position_v2';
@@ -15350,6 +15350,7 @@
         let drag = null;
         let lastSignature = '';
         let editing = false;
+        let renamingRoleKey = '';
         const drafts = new Map();
 
         const clearDropMarks = host => {
@@ -15364,7 +15365,18 @@
         });
 
         // 原生菜单锚定在已隐藏的原生行上，会跑到屏幕外；这里把它挪到我们自己的「⋯」按钮旁边。
+        // 同时必须把菜单的外层浮层设为可见并抬高层级：飞书在隐藏触发元素上打开菜单时，
+        // 浮层会停在 opacity:0 的入场前状态，且 z-index 低于「高级权限」弹窗，看起来就像点击没反应。
         const positionMenuAt = (menu, trigger) => {
+            const wrapper = menu.closest?.('.ud__dropdown') || menu.parentElement;
+            if (wrapper) {
+                wrapper.style.setProperty('opacity', '1', 'important');
+                wrapper.style.setProperty('animation', 'none', 'important');
+                wrapper.style.setProperty('visibility', 'visible', 'important');
+                wrapper.style.setProperty('pointer-events', 'auto', 'important');
+                wrapper.style.setProperty('transform', 'none', 'important');
+                wrapper.style.setProperty('z-index', '2147483000', 'important');
+            }
             menu.style.position = 'fixed';
             menu.style.left = '0px';
             menu.style.top = '0px';
@@ -15372,6 +15384,9 @@
             menu.style.bottom = 'auto';
             menu.style.margin = '0';
             menu.style.zIndex = '2147483000';
+            menu.style.visibility = 'visible';
+            menu.style.opacity = '1';
+            menu.style.pointerEvents = 'auto';
             const rect = trigger.getBoundingClientRect();
             const size = menu.getBoundingClientRect();
             let left = rect.right - size.width;
@@ -15388,13 +15403,131 @@
             }
         };
 
-        const openNativeMenuAt = (trigger, moreBtn) => {
+        // 原生「重命名」会在被隐藏的原生行里生成内联输入框，用户看不到；
+        // 选中重命名时临时露出该原生行，结束后再收起并重建自定义列表。
+        const beginNativeRename = (nativeRow, key, input) => {
+            if (!nativeRow || !input) return;
+            renamingRoleKey = key;
+            const customItem = document.querySelector(`#${roleOrgHostId} .fbe-role-item[data-role-id="${key}"]`);
+            const itemRect = customItem?.getBoundingClientRect();
+            const prevStyle = nativeRow.getAttribute('style');
+            nativeRow.removeAttribute(roleHiddenAttribute);
+            if (customItem) customItem.style.visibility = 'hidden';
+            // 把原生重命名行固定定位到自定义角色项的位置上，避免输入框跑到列表最底部。
+            if (itemRect) {
+                let originLeft = 0;
+                let originTop = 0;
+                let cb = nativeRow.parentElement;
+                while (cb && cb !== document.documentElement) {
+                    const cs = getComputedStyle(cb);
+                    if (cs.transform !== 'none' || cs.perspective !== 'none' || cs.filter !== 'none'
+                        || (cs.willChange || '').includes('transform')) {
+                        const r = cb.getBoundingClientRect();
+                        originLeft = r.left;
+                        originTop = r.top;
+                        break;
+                    }
+                    cb = cb.parentElement;
+                }
+                nativeRow.style.position = 'fixed';
+                nativeRow.style.left = `${Math.round(itemRect.left - originLeft)}px`;
+                nativeRow.style.top = `${Math.round(itemRect.top - originTop)}px`;
+                nativeRow.style.width = `${Math.round(itemRect.width)}px`;
+                nativeRow.style.height = `${Math.round(itemRect.height)}px`;
+                nativeRow.style.margin = '0';
+                nativeRow.style.padding = '0 10px';
+                nativeRow.style.boxSizing = 'border-box';
+                nativeRow.style.zIndex = '2147483000';
+                nativeRow.style.background = customItem.classList.contains('is-selected') ? 'rgba(0, 122, 255, 0.14)' : '#ffffff';
+                nativeRow.style.borderRadius = '9px';
+                nativeRow.style.display = 'flex';
+                nativeRow.style.alignItems = 'center';
+                nativeRow.style.gap = '7px';
+                const textWrap = nativeRow.querySelector('.bitable-perm-v2-role-menu-text');
+                if (textWrap) {
+                    textWrap.style.flex = '1';
+                    textWrap.style.minWidth = '0';
+                }
+                const inputWrap = nativeRow.querySelector('.bitable-perm-v2-role-menu-input');
+                if (inputWrap) {
+                    inputWrap.style.flex = '1';
+                    inputWrap.style.minWidth = '0';
+                    inputWrap.style.width = 'auto';
+                }
+                input.style.width = '100%';
+                input.style.boxSizing = 'border-box';
+            }
+            try { input.focus(); input.select?.(); } catch { /* ignore */ }
+            let elapsed = 0;
+            const finish = () => {
+                if (!renamingRoleKey) return;
+                renamingRoleKey = '';
+                if (nativeRow.isConnected) {
+                    if (prevStyle == null) nativeRow.removeAttribute('style');
+                    else nativeRow.setAttribute('style', prevStyle);
+                    nativeRow.setAttribute(roleHiddenAttribute, '');
+                }
+                if (customItem && customItem.isConnected) customItem.style.visibility = '';
+                lastSignature = '';
+                render(true);
+            };
+            input.addEventListener('keydown', event => {
+                if (event.key === 'Escape') {
+                    window.setTimeout(finish, 80);
+                }
+            });
+            input.addEventListener('focusout', () => {
+                window.setTimeout(() => {
+                    if (renamingRoleKey && document.activeElement !== input) finish();
+                }, 260);
+            });
+            const watch = () => {
+                if (!renamingRoleKey) return;
+                if (!nativeRow.isConnected || !nativeRow.querySelector('.bitable-perm-v2-role-menu-input')) {
+                    finish();
+                    return;
+                }
+                elapsed += 150;
+                if (elapsed >= 30000) {
+                    finish();
+                    return;
+                }
+                window.setTimeout(watch, 150);
+            };
+            window.setTimeout(watch, 150);
+        };
+
+        const waitForNativeRename = (nativeRow, key) => {
+            let tries = 0;
+            const probe = () => {
+                const input = nativeRow?.querySelector?.('.bitable-perm-v2-role-menu-input input');
+                if (input) {
+                    beginNativeRename(nativeRow, key, input);
+                    return;
+                }
+                if (tries < 20) {
+                    tries += 1;
+                    window.setTimeout(probe, 50);
+                }
+            };
+            window.setTimeout(probe, 30);
+        };
+
+        const openNativeMenuAt = (trigger, moreBtn, nativeRow, key) => {
             moreBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             let tries = 0;
             const tick = () => {
                 const menu = findOpenMenu();
                 if (menu) {
                     positionMenuAt(menu, trigger);
+                    if (!menu.dataset.fbeRenameHooked) {
+                        menu.dataset.fbeRenameHooked = '1';
+                        menu.addEventListener('click', event => {
+                            const item = event.target?.closest?.('.ud__menu-normal-item, [role="menuitem"]');
+                            const label = (item?.innerText || '').replace(/\s+/g, ' ').trim();
+                            if (/^(rename|重命名)/i.test(label)) waitForNativeRename(nativeRow, key);
+                        }, true);
+                    }
                     if (tries < 6) {
                         tries += 1;
                         window.setTimeout(tick, 60);
@@ -15410,6 +15543,7 @@
         };
 
         const render = (force = false) => {
+            if (renamingRoleKey) return true;
             const section = findSection();
             if (!section) return false;
             const { box, rows } = section;
@@ -15530,7 +15664,7 @@
                     more.title = '更多操作';
                     more.addEventListener('click', event => {
                         event.stopPropagation();
-                        openNativeMenuAt(more, moreBtn);
+                        openNativeMenuAt(more, moreBtn, native, key);
                     });
                     item.append(more);
                 }

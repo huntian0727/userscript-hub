@@ -104,10 +104,17 @@ test('v0.31.5 folders are tinted blue, drag to reorder, edit mode, no reset butt
     assert.match(source, /active\.tagName === 'INPUT'\) return true;/);
 });
 
-test('v0.31.5 anchors the native role menu next to the ⋯ button', () => {
+test('v0.31.7 anchors the native role menu next to the ⋯ button and keeps it visible', () => {
     // 不再临时显示原生行，改为把菜单挪到按钮旁边。
     assert.doesNotMatch(source, /revealForMenu/);
-    assert.match(source, /const openNativeMenuAt = \(trigger, moreBtn\) => \{/);
+    assert.match(source, /const openNativeMenuAt = \(trigger, moreBtn, nativeRow, key\) => \{/);
     assert.match(source, /menu\.style\.position = 'fixed';/);
-    assert.match(source, /openNativeMenuAt\(more, moreBtn\);/);
+    assert.match(source, /openNativeMenuAt\(more, moreBtn, native, key\);/);
+    // 原生浮层停在 opacity:0 且层级低于高级权限弹窗，需强制可见并抬高层级。
+    assert.match(source, /wrapper\.style\.setProperty\('opacity', '1', 'important'\);/);
+    assert.match(source, /wrapper\.style\.setProperty\('z-index', '2147483000', 'important'\);/);
+    // 重命名输入框就地覆盖到自定义角色项位置，避免跳到列表底部。
+    assert.match(source, /nativeRow\.style\.position = 'fixed';/);
+    assert.match(source, /customItem\.style\.visibility = 'hidden';/);
+    assert.match(source, /if \(renamingRoleKey\) return true;/);
 });
