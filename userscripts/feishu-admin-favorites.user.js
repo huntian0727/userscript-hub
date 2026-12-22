@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.20.0
+// @version      0.20.1
 // @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览与全量状态筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
@@ -1328,8 +1328,8 @@
         let panelResetKey = '';
         let virtualFrame = 0;
         let pendingDetailRow = null;
+        let activeDetailXhr = null;
         let detailNativeIndex = 0;
-        let detailClearTimer = 0;
         let internalSearchClick = false;
         let headerRefreshRequest = null;
         let headerRefreshPromise = null;
@@ -2086,11 +2086,13 @@
         function openBulkDetail(row) {
             const nativeRows = [...document.querySelectorAll('tbody.ud__table-tbody tr[data-row-key]')];
             if (!nativeRows.length) return;
+            if (activeDetailXhr && activeDetailXhr.readyState !== 4) {
+                try { activeDetailXhr.abort(); } catch {}
+            }
+            activeDetailXhr = null;
             detailNativeIndex = (detailNativeIndex + 1) % nativeRows.length;
             const target = nativeRows[detailNativeIndex];
             pendingDetailRow = row;
-            window.clearTimeout(detailClearTimer);
-            detailClearTimer = window.setTimeout(() => { pendingDetailRow = null; }, 1500);
             const cell = target.querySelector('td:nth-child(3)') || target;
             cell.click();
         }
@@ -2126,7 +2128,10 @@
                 if (info?.type === 'detail' && pendingDetailRow) {
                     const target = pendingDetailRow;
                     pendingDetailRow = null;
-                    window.clearTimeout(detailClearTimer);
+                    activeDetailXhr = this;
+                    this.addEventListener('loadend', () => {
+                        if (activeDetailXhr === this) activeDetailXhr = null;
+                    }, { once: true });
                     body = JSON.stringify({
                         messageID: String(target.messageID || '').trim(),
                         sender: String(target.sender || '').trim(),
@@ -2279,6 +2284,11 @@
             observed.clear();
             lastSearch = null;
             bulkCache = null;
+            pendingDetailRow = null;
+            if (activeDetailXhr && activeDetailXhr.readyState !== 4) {
+                try { activeDetailXhr.abort(); } catch {}
+            }
+            activeDetailXhr = null;
             settleHeaderRefresh(false, new Error('cancelled'));
             cancelScan();
             ensureBulkPanel(false);
@@ -2295,6 +2305,11 @@
             observed.clear();
             lastSearch = null;
             bulkCache = null;
+            pendingDetailRow = null;
+            if (activeDetailXhr && activeDetailXhr.readyState !== 4) {
+                try { activeDetailXhr.abort(); } catch {}
+            }
+            activeDetailXhr = null;
             settleHeaderRefresh(false, new Error('cancelled'));
             cancelScan();
             if (panelEl) {
