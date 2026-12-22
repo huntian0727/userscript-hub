@@ -30,7 +30,7 @@ test('Email log preview expands key fields and collapses attachments and recipie
     assert.ok(section.includes('Show') && section.includes('Hide') && section.includes('attachments'));
 });
 
-test('Email log status filter injects a multi-select Status field and filters current page rows', () => {
+test('Email log status filter dynamically observes real row statuses', () => {
     const statusSection = source.slice(
         source.indexOf('function installEmailLogStatusFilter()'),
         source.indexOf('function installHitLogDecisionFilter()'),
@@ -39,13 +39,30 @@ test('Email log status filter injects a multi-select Status field and filters cu
     assert.ok(statusSection.includes("'/admin/email/tools/sendAndReceiveLog'"));
     assert.ok(statusSection.includes('data-feishu-email-status-row'));
     assert.ok(statusSection.includes('data-feishu-email-status-control'));
-    assert.ok(statusSection.includes('data-feishu-email-status-hidden'));
     assert.ok(statusSection.includes('feishu-email-status-menu'));
     assert.ok(statusSection.includes('All statuses') && statusSection.includes('全部状态'));
-    assert.ok(statusSection.includes('Showing') && statusSection.includes('on this page'));
-    assert.ok(statusSection.includes('Reset|重置'));
     assert.ok(statusSection.includes('const observed = new Set()'));
     assert.ok(statusSection.includes('return [...observed].map(text => ({ id: text, label: text }));'));
     assert.ok(!statusSection.includes('statusDefs'));
-    assert.ok(statusSection.includes('wanted.has(normalize(status))'));
+});
+
+test('Email log status filter scans all pages and renders a virtual full-result list', () => {
+    const statusSection = source.slice(
+        source.indexOf('function installEmailLogStatusFilter()'),
+        source.indexOf('function installHitLogDecisionFilter()'),
+    );
+    assert.ok(statusSection.includes('SCAN_PAGE_SIZE = 100'));
+    assert.ok(statusSection.includes('SCAN_CONCURRENCY = 10'));
+    assert.ok(statusSection.includes('SCAN_MAX_TOTAL = 10000'));
+    assert.ok(statusSection.includes('/email/mail_log/search'));
+    assert.ok(statusSection.includes('/email/mail_log/get_detail'));
+    assert.ok(statusSection.includes('data-feishu-email-bulk-panel'));
+    assert.ok(statusSection.includes('data-feishu-email-bulk-native-hidden'));
+    assert.ok(statusSection.includes('data-feishu-bulk-body'));
+    assert.ok(statusSection.includes('renderBulkWindow'));
+    assert.ok(statusSection.includes('bulkCache'));
+    assert.ok(statusSection.includes('Math.min(SCAN_PAGE_SIZE, current.total - offset)'));
+    assert.ok(statusSection.includes('resetBulk'));
+    assert.ok(statusSection.includes('Reset|重置'));
+    assert.ok(statusSection.includes('pendingDetailRow'));
 });

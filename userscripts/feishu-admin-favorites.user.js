@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.19.5
-// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览与状态筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
+// @version      0.20.0
+// @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览与全量状态筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
 // @match        https://open.feishu.cn/app*
@@ -1216,14 +1216,19 @@
     function installEmailLogStatusFilter() {
         const pagePath = '/admin/email/tools/sendAndReceiveLog';
         const onEmailLogPage = () => location.pathname.replace(/\/$/, '') === pagePath;
+        const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         const rowAttr = 'data-feishu-email-status-row';
         const controlAttr = 'data-feishu-email-status-control';
         const menuAttr = 'data-feishu-email-status-menu';
         const optionAttr = 'data-feishu-email-status-option';
-        const hiddenRowAttr = 'data-feishu-email-status-hidden';
-        const emptyAttr = 'data-feishu-email-status-empty';
-        const noteAttr = 'data-feishu-email-status-count';
+        const panelAttr = 'data-feishu-email-bulk-panel';
+        const nativeHiddenAttr = 'data-feishu-email-bulk-native-hidden';
         const styleId = 'feishu-email-log-status-filter-style';
+        const SCAN_PAGE_SIZE = 100;
+        const SCAN_CONCURRENCY = 10;
+        const SCAN_MAX_TOTAL = 10000;
+        const SCAN_TIMEOUT = 20000;
+        const ROW_HEIGHT = 46;
         const checkIcon = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="m5 12.5 4.2 4.2L19 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
         const arrowIcon = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.293 7.707a1 1 0 0 1 1.414 0L12 16l8.293-8.293a1 1 0 1 1 1.414 1.414l-8.293 8.293a2 2 0 0 1-2.828 0L2.293 9.121a1 1 0 0 1 0-1.414Z" fill="currentColor"/></svg>';
         const style = document.createElement('style');
@@ -1248,6 +1253,7 @@
                 background: #fff; border: 1px solid #e4e7ed; border-radius: 8px;
                 box-shadow: 0 6px 20px rgba(31, 35, 41, .12);
             }
+            .feishu-email-status-menu[hidden] { display: none !important; }
             .feishu-email-status-option {
                 display: flex; align-items: center; gap: 8px; width: 100%;
                 padding: 7px 12px; border: 0; background: transparent; color: #1f2329;
@@ -1259,17 +1265,79 @@
             .feishu-email-status-option.is-all { border-bottom: 1px solid #eef0f4; margin-bottom: 2px; border-radius: 4px 4px 0 0; }
             .feishu-email-status-check { display: inline-flex; width: 14px; height: 14px; flex: none; color: #3370ff; }
             .feishu-email-status-check svg { width: 14px; height: 14px; }
-            .feishu-email-status-count { margin-left: 10px; color: #3370ff; font-size: 12px; }
-            tr[${hiddenRowAttr}] { display: none !important; }
-            .feishu-email-status-empty-cell {
-                height: auto; padding: 28px 12px; text-align: center; color: #8f959e;
-                font-size: 13px; white-space: normal; line-height: 1.6;
+            [${nativeHiddenAttr}] { display: none !important; }
+            .feishu-email-bulk-panel { margin: 14px 0 0; padding: 0 0 4px; border-top: 1px solid #eef0f4; color: #1f2329; }
+            .feishu-email-bulk-panel[hidden] { display: none !important; }
+            .feishu-email-bulk-head {
+                display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                flex-wrap: wrap; padding: 10px 0 10px;
             }
+            .feishu-email-bulk-title strong { display: block; font-size: 13px; font-weight: 600; }
+            .feishu-email-bulk-subtitle { display: block; margin-top: 2px; color: #6b7280; font-size: 12px; }
+            .feishu-email-bulk-tools { display: flex; align-items: center; gap: 10px; }
+            .feishu-email-bulk-progress { display: flex; align-items: center; gap: 8px; color: #3370ff; font-size: 12px; white-space: nowrap; }
+            .feishu-email-bulk-progress[hidden] { display: none !important; }
+            .feishu-email-bulk-bar { width: 120px; height: 6px; border-radius: 99px; background: #e8eefc; overflow: hidden; }
+            .feishu-email-bulk-bar span { display: block; height: 100%; width: 0; background: #3370ff; border-radius: 99px; transition: width .2s ease; }
+            .feishu-email-bulk-retry {
+                height: 28px; padding: 0 14px; border: 1px solid #d0d5dd; border-radius: 6px;
+                background: #fff; color: #1f2329; font: inherit; font-size: 12px; cursor: pointer;
+            }
+            .feishu-email-bulk-retry:hover { border-color: #3370ff; color: #3370ff; }
+            .feishu-email-bulk-retry[hidden] { display: none !important; }
+            .feishu-email-bulk-scroll { overflow-x: auto; border-radius: 8px; }
+            .feishu-email-bulk-inner { min-width: 900px; }
+            .feishu-email-bulk-thead, .feishu-email-bulk-row {
+                display: grid; grid-template-columns: 150px minmax(210px, 1.6fr) minmax(180px, 1.1fr) minmax(180px, 1.1fr) 120px;
+                align-items: center; column-gap: 12px; padding: 0 14px; min-width: 0;
+            }
+            .feishu-email-bulk-thead {
+                height: 40px; background: #fafbfc; border-top: 1px solid #eef0f4; border-bottom: 1px solid #eef0f4;
+                color: #4b5563; font-size: 12px; font-weight: 500; white-space: nowrap; box-sizing: border-box;
+            }
+            .feishu-email-bulk-body {
+                position: relative; height: 480px; max-height: 60vh; min-height: 300px;
+                overflow-y: auto; border-bottom: 1px solid #eef0f4; box-sizing: border-box;
+            }
+            .feishu-email-bulk-spacer { position: relative; }
+            .feishu-email-bulk-rows { position: absolute; top: 0; left: 0; right: 0; }
+            .feishu-email-bulk-row {
+                height: ${ROW_HEIGHT}px; border-bottom: 1px solid #f0f2f5; box-sizing: border-box;
+                background: #fff; font-size: 13px; cursor: pointer;
+            }
+            .feishu-email-bulk-row:hover { background: #f7f9fc; }
+            .feishu-email-bulk-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+            .feishu-email-bulk-time { color: #4b5563; font-size: 12px; font-variant-numeric: tabular-nums; }
+            .feishu-email-bulk-status { display: inline-flex; align-items: center; gap: 6px; }
+            .feishu-email-bulk-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #bbbfc4; }
+            .feishu-email-bulk-status.success .feishu-email-bulk-dot { background: #34c724; }
+            .feishu-email-bulk-status.error .feishu-email-bulk-dot { background: #f54a45; }
+            .feishu-email-bulk-status.warning .feishu-email-bulk-dot { background: #ff8800; }
+            .feishu-email-bulk-message {
+                display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+                height: 100%; padding: 20px; color: #6b7280; font-size: 13px; text-align: center; box-sizing: border-box;
+            }
+            .feishu-email-bulk-message[hidden] { display: none !important; }
         `;
         let frame = 0;
         let host = null;
         let filterRoot = null;
         let language = 'en';
+        let panelEl = null;
+        let panelWindowKey = '';
+        let panelResetKey = '';
+        let virtualFrame = 0;
+        let pendingDetailRow = null;
+        let detailNativeIndex = 0;
+        let detailClearTimer = 0;
+        let internalSearchClick = false;
+        let headerRefreshRequest = null;
+        let headerRefreshPromise = null;
+        let displayRows = [];
+        let lastSearch = null;
+        let bulkCache = null;
+        let scan = null;
+        let scanSeq = 0;
         const selected = new Set();
         const observed = new Set();
 
@@ -1281,14 +1349,18 @@
             return language === 'zh';
         }
 
-        function allOptions() {
-            return [...observed].map(text => ({ id: text, label: text }));
+        function recordStatus(row) {
+            return String(row?.status || '').trim().replace(/\s+/g, ' ');
         }
 
-        function rowStatus(row) {
+        function nativeRowStatus(row) {
             const cell = row.querySelector('td:nth-child(6)');
             const text = cell?.querySelector('.ud__badge__text')?.textContent?.trim() || cell?.textContent?.trim() || '';
             return text.replace(/\s+/g, ' ');
+        }
+
+        function allOptions() {
+            return [...observed].map(text => ({ id: text, label: text }));
         }
 
         function formItemLabel(item) {
@@ -1366,6 +1438,765 @@
             renderMenu(row);
         }
 
+        function observeStatuses(statuses) {
+            let discovered = false;
+            for (const status of statuses) {
+                if (status && !observed.has(status)) {
+                    observed.add(status);
+                    discovered = true;
+                }
+            }
+            if (discovered) {
+                const row = host?.querySelector(`[${rowAttr}]`);
+                const button = row?.querySelector(`[${controlAttr}]`);
+                if (row && button?.getAttribute('aria-expanded') === 'true') renderMenu(row);
+                else if (row) syncControl(row);
+            }
+        }
+
+        function observeNativeStatuses() {
+            const statuses = [...document.querySelectorAll('tbody.ud__table-tbody tr[data-row-key]')]
+                .map(nativeRowStatus)
+                .filter(Boolean);
+            observeStatuses(statuses);
+        }
+
+        function formatTimestamp(value) {
+            const date = new Date(Number(value) * 1000);
+            if (Number.isNaN(date.getTime())) return '';
+            const pad = part => String(part).padStart(2, '0');
+            return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+        }
+
+        function statusTone(statusType) {
+            const type = Number(statusType);
+            if ([1, 3, 4].includes(type)) return 'success';
+            if ([2, 5, 12].includes(type)) return 'error';
+            if ([7, 8, 10, 11].includes(type)) return 'warning';
+            return 'missing';
+        }
+
+        function buildBulkRow(row, index) {
+            const element = document.createElement('div');
+            element.className = 'feishu-email-bulk-row';
+            element.setAttribute('data-feishu-bulk-row', String(index));
+            const time = document.createElement('span');
+            time.className = 'feishu-email-bulk-time';
+            time.textContent = formatTimestamp(row.createdTimeStamp);
+            const subject = document.createElement('span');
+            subject.textContent = row.subject || '';
+            subject.title = row.subject || '';
+            const sender = document.createElement('span');
+            sender.textContent = row.sender || '';
+            sender.title = row.sender || '';
+            const recipient = document.createElement('span');
+            recipient.textContent = row.recipient || '';
+            recipient.title = row.recipient || '';
+            const status = document.createElement('span');
+            status.className = `feishu-email-bulk-status ${statusTone(row.statusType)}`;
+            const dot = document.createElement('i');
+            dot.className = 'feishu-email-bulk-dot';
+            const text = document.createElement('span');
+            text.textContent = row.status || '';
+            status.append(dot, text);
+            element.append(time, subject, sender, recipient, status);
+            return element;
+        }
+
+        function findResultCount() {
+            return [...document.querySelectorAll('div,span')].find(element =>
+                element.children.length === 0 &&
+                /\d/.test(element.textContent || '') &&
+                /(?:results?\s*found|找到\s*\d+\s*条|\d+\s*条(?:结果|记录|数据))/i.test((element.textContent || '').trim()));
+        }
+
+        function findContentParts() {
+            const resultBar = findResultCount()?.parentElement ?? null;
+            const tableWrapper = [...document.querySelectorAll('.ud__table-wrapper')].find(wrapper =>
+                wrapper.querySelector('tbody.ud__table-tbody tr[data-row-key]') || wrapper.querySelector('.ud__pagination')) ?? null;
+            const tableArea = tableWrapper?.parentElement ?? null;
+            const filterArea = filterRoot?.parentElement ?? null;
+            const contentRoot = filterArea?.parentElement ?? null;
+            return { resultBar, tableArea, contentRoot };
+        }
+
+        function createBulkPanel() {
+            const panel = document.createElement('section');
+            panel.setAttribute(panelAttr, '');
+            panel.className = 'feishu-email-bulk-panel';
+            panel.hidden = true;
+            panel.innerHTML = `
+                <div class="feishu-email-bulk-head">
+                    <div class="feishu-email-bulk-title">
+                        <strong data-feishu-bulk-title></strong>
+                        <span class="feishu-email-bulk-subtitle" data-feishu-bulk-subtitle></span>
+                    </div>
+                    <div class="feishu-email-bulk-tools">
+                        <div class="feishu-email-bulk-progress" data-feishu-bulk-progress hidden>
+                            <div class="feishu-email-bulk-bar"><span data-feishu-bulk-bar></span></div>
+                            <span data-feishu-bulk-progress-text></span>
+                        </div>
+                        <button type="button" class="feishu-email-bulk-retry" data-feishu-bulk-retry hidden></button>
+                    </div>
+                </div>
+                <div class="feishu-email-bulk-scroll">
+                    <div class="feishu-email-bulk-inner">
+                        <div class="feishu-email-bulk-thead">
+                            <span data-col="time"></span>
+                            <span data-col="subject"></span>
+                            <span data-col="sender"></span>
+                            <span data-col="recipient"></span>
+                            <span data-col="status"></span>
+                        </div>
+                        <div class="feishu-email-bulk-body" data-feishu-bulk-body>
+                            <div class="feishu-email-bulk-spacer" data-feishu-bulk-spacer>
+                                <div class="feishu-email-bulk-rows" data-feishu-bulk-rows></div>
+                            </div>
+                            <div class="feishu-email-bulk-message" data-feishu-bulk-message hidden></div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            panel.addEventListener('click', event => {
+                const target = event.target;
+                if (!(target instanceof Element)) return;
+                if (target.closest('[data-feishu-bulk-retry]')) {
+                    retryBulkScan();
+                    return;
+                }
+                const rowElement = target.closest('[data-feishu-bulk-row]');
+                if (!rowElement) return;
+                const index = Number(rowElement.getAttribute('data-feishu-bulk-row'));
+                const row = displayRows[index];
+                if (row) openBulkDetail(row);
+            });
+            panel.addEventListener('scroll', event => {
+                const target = event.target;
+                if (target instanceof Element && target.matches('[data-feishu-bulk-body]')) scheduleBulkWindow(panel);
+            }, true);
+            return panel;
+        }
+
+        function ensureBulkPanel(show) {
+            const { resultBar, tableArea, contentRoot } = findContentParts();
+            if (resultBar) resultBar.toggleAttribute(nativeHiddenAttr, show);
+            if (tableArea) tableArea.toggleAttribute(nativeHiddenAttr, show);
+            if (!show) {
+                if (panelEl) panelEl.hidden = true;
+                return null;
+            }
+            if (!contentRoot) return null;
+            if (!panelEl) panelEl = createBulkPanel();
+            if (!panelEl.isConnected || panelEl.parentElement !== contentRoot) {
+                if (tableArea && tableArea.parentElement === contentRoot) contentRoot.insertBefore(panelEl, tableArea);
+                else contentRoot.append(panelEl);
+            }
+            panelEl.hidden = false;
+            return panelEl;
+        }
+
+        function scheduleBulkWindow(panel) {
+            if (virtualFrame) return;
+            virtualFrame = requestAnimationFrame(() => {
+                virtualFrame = 0;
+                renderBulkWindow(panel);
+            });
+        }
+
+        function renderBulkWindow(panel) {
+            if (!panel) return;
+            const body = panel.querySelector('[data-feishu-bulk-body]');
+            const spacer = panel.querySelector('[data-feishu-bulk-spacer]');
+            const rowsEl = panel.querySelector('[data-feishu-bulk-rows]');
+            const message = panel.querySelector('[data-feishu-bulk-message]');
+            if (!body || !spacer || !rowsEl || !message) return;
+            const rows = displayRows;
+            if (!rows.length) {
+                rowsEl.replaceChildren();
+                spacer.style.height = '0px';
+                message.hidden = false;
+                let text;
+                if (scan?.error) text = isChinese()
+                    ? `获取全部记录失败：${scan.error}`
+                    : `Failed to fetch all records: ${scan.error}`;
+                else if (!scan || scan.loading || scan.waitingSearch) text = isChinese()
+                    ? '正在获取全部记录，请稍候…'
+                    : 'Fetching all records, please wait…';
+                else text = isChinese()
+                    ? `没有符合所选状态的记录（共扫描 ${scan.total || 0} 条）`
+                    : `No records match the selected status (scanned ${scan.total || 0})`;
+                if (message.textContent !== text) message.textContent = text;
+                panelWindowKey = '';
+                return;
+            }
+            message.hidden = true;
+            spacer.style.height = `${rows.length * ROW_HEIGHT}px`;
+            const viewport = body.clientHeight || 480;
+            const scrollTop = body.scrollTop;
+            const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 3);
+            const end = Math.min(rows.length, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + 3);
+            const key = `${scan?.seq ?? 0}|${scan?.rows?.length ?? 0}|${JSON.stringify([...selected].sort())}|${rows.length}|${start}|${end}`;
+            if (panelWindowKey === key) return;
+            panelWindowKey = key;
+            rowsEl.style.transform = `translateY(${start * ROW_HEIGHT}px)`;
+            const fragment = document.createDocumentFragment();
+            for (let index = start; index < end; index++) {
+                fragment.append(buildBulkRow(rows[index], index));
+            }
+            rowsEl.replaceChildren(fragment);
+        }
+
+        function renderBulkPanel() {
+            if (!selected.size) {
+                ensureBulkPanel(false);
+                return;
+            }
+            const panel = ensureBulkPanel(true);
+            if (!panel) return;
+            const wanted = new Set([...selected].map(normalize));
+            const sourceRows = scan?.rows || [];
+            displayRows = sourceRows.filter(row => wanted.has(normalize(recordStatus(row))));
+            const headers = isChinese() ? ['时间', '主题', '发件人', '收件人', '状态'] : ['Time', 'Subject', 'Sender', 'Recipient', 'Status'];
+            ['time', 'subject', 'sender', 'recipient', 'status'].forEach((key, index) => {
+                const element = panel.querySelector(`[data-col="${key}"]`);
+                if (element && element.textContent !== headers[index]) element.textContent = headers[index];
+            });
+            const body = panel.querySelector('[data-feishu-bulk-body]');
+            const resetKey = `${scan?.queryKey ?? ''}|${JSON.stringify([...selected].sort())}`;
+            if (panelResetKey !== resetKey && body) {
+                panelResetKey = resetKey;
+                body.scrollTop = 0;
+                panelWindowKey = '';
+            }
+            const title = panel.querySelector('[data-feishu-bulk-title]');
+            const subtitle = panel.querySelector('[data-feishu-bulk-subtitle]');
+            const progress = panel.querySelector('[data-feishu-bulk-progress]');
+            const bar = panel.querySelector('[data-feishu-bulk-bar]');
+            const progressText = panel.querySelector('[data-feishu-bulk-progress-text]');
+            const retry = panel.querySelector('[data-feishu-bulk-retry]');
+            const loaded = scan?.rows?.length ?? 0;
+            const total = scan?.total || 0;
+            const percent = total > 0 ? Math.min(100, Math.round(loaded / total * 100)) : 0;
+            let titleText;
+            let subtitleText = '';
+            if (!scan || scan.waitingSearch) {
+                titleText = isChinese() ? '正在获取全部记录…' : 'Fetching all records…';
+                subtitleText = isChinese() ? '正在等待搜索完成' : 'Waiting for search to finish';
+            } else if (scan.error) {
+                titleText = isChinese()
+                    ? `获取全部记录失败（已加载 ${loaded} / ${total} 条）`
+                    : `Failed to fetch all records (${loaded} of ${total} loaded)`;
+                subtitleText = scan.error;
+            } else if (scan.loading) {
+                titleText = isChinese()
+                    ? `正在获取全部记录… 已匹配 ${displayRows.length} 条`
+                    : `Fetching all records… ${displayRows.length} matched`;
+                subtitleText = isChinese()
+                    ? `已加载 ${loaded} / ${total} 条`
+                    : `Loaded ${loaded} of ${total} records`;
+            } else {
+                titleText = isChinese()
+                    ? `全量筛选结果：共 ${displayRows.length} 条匹配`
+                    : `All results: ${displayRows.length} matched`;
+                subtitleText = isChinese()
+                    ? `已扫描 ${total} 条记录；点击任意行查看详情`
+                    : `Scanned ${total} records; click a row to view details`;
+            }
+            if (title && title.textContent !== titleText) title.textContent = titleText;
+            if (subtitle && subtitle.textContent !== subtitleText) subtitle.textContent = subtitleText;
+            if (progress) {
+                const showProgress = Boolean(scan && !scan.error && (scan.loading || scan.waitingSearch));
+                progress.hidden = !showProgress;
+                if (showProgress) {
+                    if (bar) bar.style.width = `${total > 0 ? percent : 8}%`;
+                    const text = total > 0
+                        ? `${percent}% · ${loaded}/${total}`
+                        : (isChinese() ? '搜索中…' : 'Searching…');
+                    if (progressText && progressText.textContent !== text) progressText.textContent = text;
+                }
+            }
+            if (retry) {
+                retry.hidden = !scan?.error;
+                if (!retry.hidden) {
+                    const label = isChinese() ? '重试' : 'Retry';
+                    if (retry.textContent !== label) retry.textContent = label;
+                }
+            }
+            renderBulkWindow(panel);
+        }
+
+        function queryKey(payload) {
+            const keys = ['startTimestamp', 'endTimeStamp', 'messageID', 'sender', 'recipient', 'subject'];
+            return JSON.stringify(keys.map(key => payload?.[key] ?? ''));
+        }
+
+        function extractSearchResult(status, raw) {
+            if (status !== 200 || !raw) return null;
+            if (raw.code !== undefined && raw.code !== 0) return null;
+            const root = raw.data && typeof raw.data === 'object' ? raw.data : raw;
+            if (!root || (root.code !== undefined && root.code !== 0)) return null;
+            const list = root.mailLogSearchResultList;
+            if (!Array.isArray(list)) return null;
+            return {
+                rows: list,
+                total: Math.min(Number(root.total) || list.length, SCAN_MAX_TOTAL),
+            };
+        }
+
+        function applyCapturedHeaders(xhr, headers) {
+            for (const [name, value] of Object.entries(headers || {})) {
+                if (/^(?:content-length|host|origin|referer)$/i.test(name)) continue;
+                try {
+                    xhr.setRequestHeader(name, value);
+                } catch {}
+            }
+        }
+
+        function wait(ms) {
+            return new Promise(resolve => window.setTimeout(resolve, ms));
+        }
+
+        function requestScanPageOnce(record, offset, size, seq) {
+            return new Promise((resolve, reject) => {
+                const xhr = new pageWindow.XMLHttpRequest();
+                xhr.__feishuEmailInternal = true;
+                const cleanup = () => {
+                    if (scan?.seq === seq) scan.reqs.delete(xhr);
+                };
+                xhr.open('POST', record.url, true);
+                applyCapturedHeaders(xhr, record.headers);
+                xhr.onload = () => {
+                    cleanup();
+                    let raw = xhr.response;
+                    if (typeof raw === 'string') {
+                        try { raw = JSON.parse(raw); } catch { raw = null; }
+                    }
+                    const result = extractSearchResult(xhr.status, raw);
+                    if (!result) {
+                        const message = raw?.message || raw?.data?.message || `HTTP ${xhr.status}`;
+                        reject(new Error(message));
+                        return;
+                    }
+                    resolve(result);
+                };
+                xhr.onerror = () => {
+                    cleanup();
+                    reject(new Error(isChinese() ? '网络错误' : 'Network error'));
+                };
+                xhr.ontimeout = () => {
+                    cleanup();
+                    reject(new Error(isChinese() ? '请求超时' : 'Request timed out'));
+                };
+                xhr.onabort = () => {
+                    cleanup();
+                    reject(new Error('aborted'));
+                };
+                xhr.timeout = SCAN_TIMEOUT;
+                if (scan?.seq === seq) scan.reqs.add(xhr);
+                const payload = { ...record.body, offset, size, deliveryStatusTypes: [0] };
+                xhr.send(JSON.stringify(payload));
+            });
+        }
+
+        function settleHeaderRefresh(ok, value) {
+            const request = headerRefreshRequest;
+            if (!request) return;
+            headerRefreshRequest = null;
+            window.clearTimeout(request.timer);
+            if (ok) request.resolve(value);
+            else request.reject(value instanceof Error ? value : new Error('header refresh failed'));
+        }
+
+        function refreshScanHeaders(seq) {
+            if (!scan || scan.seq !== seq) return Promise.reject(new Error('cancelled'));
+            if (headerRefreshPromise) return headerRefreshPromise;
+            headerRefreshPromise = new Promise((resolve, reject) => {
+                const button = [...document.querySelectorAll('button')].find(candidate =>
+                    filterRoot?.contains(candidate) &&
+                    !candidate.disabled &&
+                    /^(?:Search|查询)$/i.test(candidate.textContent.trim()));
+                if (!button) {
+                    reject(new Error('search button unavailable'));
+                    return;
+                }
+                const timer = window.setTimeout(() => {
+                    settleHeaderRefresh(false, new Error(isChinese() ? '刷新凭证超时' : 'Credential refresh timed out'));
+                }, 8000);
+                headerRefreshRequest = { seq, resolve, reject, timer };
+                internalSearchClick = true;
+                try {
+                    button.click();
+                } catch (error) {
+                    settleHeaderRefresh(false, error);
+                } finally {
+                    internalSearchClick = false;
+                }
+            }).finally(() => {
+                headerRefreshPromise = null;
+            });
+            return headerRefreshPromise;
+        }
+
+        async function requestScanPage(record, offset, size, seq) {
+            let lastError = null;
+            for (let attempt = 0; attempt < 4; attempt++) {
+                if (!scan || scan.seq !== seq) throw new Error('cancelled');
+                try {
+                    return await requestScanPageOnce(record, offset, size, seq);
+                } catch (error) {
+                    lastError = error;
+                    if (!scan || scan.seq !== seq || scan.error) throw error;
+                    if (attempt === 0) {
+                        await wait(250);
+                    } else if (attempt === 1) {
+                        try { await refreshScanHeaders(seq); } catch {}
+                        await wait(250);
+                    } else {
+                        await wait(400 * attempt);
+                    }
+                    if (scan) scan.pauseUntil = performance.now() + 150 * attempt;
+                }
+            }
+            throw lastError;
+        }
+
+        function disposeScanRequests(current) {
+            if (!current?.reqs) return;
+            for (const xhr of current.reqs) {
+                try { xhr.abort(); } catch {}
+            }
+            current.reqs.clear();
+        }
+
+        function cancelScan() {
+            scanSeq++;
+            if (scan) disposeScanRequests(scan);
+            scan = null;
+            panelWindowKey = '';
+            panelResetKey = '';
+            displayRows = [];
+        }
+
+        function finishBulkScan() {
+            if (!scan) return;
+            scan.loading = false;
+            scan.done = true;
+            bulkCache = { queryKey: scan.queryKey, rows: scan.rows, total: scan.total, fetchedAt: Date.now() };
+            observeStatuses(scan.rows.map(recordStatus));
+            panelWindowKey = '';
+            renderBulkPanel();
+        }
+
+        function runBulkWorkers(seq) {
+            const current = scan;
+            if (!current) return;
+            let nextIndex = 0;
+            const runOne = async () => {
+                while (scan?.seq === seq) {
+                    if (scan.pauseUntil > performance.now()) {
+                        await wait(scan.pauseUntil - performance.now());
+                        if (scan?.seq !== seq) return;
+                    }
+                    const index = nextIndex++;
+                    if (index >= current.offsets.length) return;
+                    const offset = current.offsets[index];
+                    const pageSize = Math.max(1, Math.min(SCAN_PAGE_SIZE, current.total - offset));
+                    try {
+                        const result = await requestScanPage(current.record, offset, pageSize, seq);
+                        if (!scan || scan.seq !== seq) return;
+                        current.addRows(result.rows);
+                        current.offsetsDone++;
+                        if (result.total && result.total < current.total) current.total = result.total;
+                        observeStatuses(result.rows.map(recordStatus));
+                        panelWindowKey = '';
+                        renderBulkPanel();
+                    } catch (error) {
+                        if (!scan || scan.seq !== seq) return;
+                        if (scan.error) return;
+                        scan.error = error?.message || (isChinese() ? '请求失败' : 'Request failed');
+                        scan.loading = false;
+                        disposeScanRequests(scan);
+                        panelWindowKey = '';
+                        renderBulkPanel();
+                        return;
+                    }
+                }
+            };
+            const count = Math.min(SCAN_CONCURRENCY, current.offsets.length);
+            const workers = [];
+            for (let i = 0; i < count; i++) workers.push(runOne());
+            Promise.allSettled(workers).then(() => {
+                if (!scan || scan.seq !== seq) return;
+                if (scan.error) return;
+                finishBulkScan();
+            });
+        }
+
+        function startBulkScan(record) {
+            if (!record || !selected.size) return;
+            settleHeaderRefresh(false, new Error('cancelled'));
+            if (scan) disposeScanRequests(scan);
+            const seq = ++scanSeq;
+            const page1 = Array.isArray(record.rows) ? record.rows : [];
+            const total = Math.min(Number(record.total) || page1.length, SCAN_MAX_TOTAL);
+            const rows = [];
+            const seen = new Set();
+            const addRows = list => {
+                for (const row of list || []) {
+                    const key = `${row.createdTimeStamp}|${row.messageID}|${row.sender}|${row.recipient}`;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    rows.push(row);
+                }
+            };
+            addRows(page1);
+            const offsets = [];
+            for (let offset = page1.length; offset < total; offset += SCAN_PAGE_SIZE) offsets.push(offset);
+            scan = {
+                seq,
+                queryKey: record.queryKey,
+                record,
+                total,
+                rows,
+                seen,
+                addRows,
+                offsets,
+                offsetsDone: 0,
+                reqs: new Set(),
+                loading: offsets.length > 0,
+                waitingSearch: false,
+                done: offsets.length === 0,
+                error: null,
+                pauseUntil: 0,
+            };
+            bulkCache = null;
+            observeStatuses(rows.map(recordStatus));
+            panelWindowKey = '';
+            ensureBulkPanel(true);
+            renderBulkPanel();
+            if (!offsets.length) {
+                finishBulkScan();
+                return;
+            }
+            runBulkWorkers(seq);
+        }
+
+        function markWaitingForSearch() {
+            settleHeaderRefresh(false, new Error('cancelled'));
+            if (scan) disposeScanRequests(scan);
+            const seq = ++scanSeq;
+            scan = {
+                seq,
+                queryKey: null,
+                record: null,
+                total: 0,
+                rows: [],
+                seen: new Set(),
+                addRows: () => {},
+                offsets: [],
+                offsetsDone: 0,
+                reqs: new Set(),
+                loading: true,
+                waitingSearch: true,
+                done: false,
+                error: null,
+            };
+            bulkCache = null;
+            panelWindowKey = '';
+            ensureBulkPanel(true);
+            renderBulkPanel();
+        }
+
+        function triggerNativeSearch() {
+            const button = [...document.querySelectorAll('button')].find(candidate =>
+                filterRoot?.contains(candidate) &&
+                !candidate.disabled &&
+                /^(?:Search|查询)$/i.test(candidate.textContent.trim()));
+            if (!button) return false;
+            internalSearchClick = true;
+            try {
+                button.click();
+            } finally {
+                internalSearchClick = false;
+            }
+            return true;
+        }
+
+        function startWaitingBulk() {
+            markWaitingForSearch();
+            triggerNativeSearch();
+        }
+
+        function retryBulkScan() {
+            if (!selected.size) return;
+            markWaitingForSearch();
+            if (!triggerNativeSearch() && lastSearch) startBulkScan(lastSearch);
+        }
+
+        function stopBulk() {
+            settleHeaderRefresh(false, new Error('cancelled'));
+            cancelScan();
+            ensureBulkPanel(false);
+            panelWindowKey = '';
+            panelResetKey = '';
+            displayRows = [];
+        }
+
+        function ensureBulkSource() {
+            if (!selected.size) {
+                stopBulk();
+                return;
+            }
+            if (scan) {
+                ensureBulkPanel(true);
+                renderBulkPanel();
+                return;
+            }
+            if (!lastSearch) {
+                startWaitingBulk();
+                return;
+            }
+            if (bulkCache && bulkCache.queryKey === lastSearch.queryKey) {
+                const seq = ++scanSeq;
+                scan = {
+                    seq,
+                    queryKey: lastSearch.queryKey,
+                    record: lastSearch,
+                    total: bulkCache.total,
+                    rows: bulkCache.rows,
+                    seen: new Set(),
+                    addRows: () => {},
+                    offsets: [],
+                    offsetsDone: 0,
+                    reqs: new Set(),
+                    loading: false,
+                    waitingSearch: false,
+                    done: true,
+                    error: null,
+                };
+                observeStatuses(scan.rows.map(recordStatus));
+                panelWindowKey = '';
+                ensureBulkPanel(true);
+                renderBulkPanel();
+                return;
+            }
+            startBulkScan(lastSearch);
+        }
+
+        function openBulkDetail(row) {
+            const nativeRows = [...document.querySelectorAll('tbody.ud__table-tbody tr[data-row-key]')];
+            if (!nativeRows.length) return;
+            detailNativeIndex = (detailNativeIndex + 1) % nativeRows.length;
+            const target = nativeRows[detailNativeIndex];
+            pendingDetailRow = row;
+            window.clearTimeout(detailClearTimer);
+            detailClearTimer = window.setTimeout(() => { pendingDetailRow = null; }, 1500);
+            const cell = target.querySelector('td:nth-child(3)') || target;
+            cell.click();
+        }
+
+        function installSearchCapture() {
+            const proto = pageWindow.XMLHttpRequest?.prototype;
+            if (!proto || proto.__feishuEmailStatusHook) return;
+            proto.__feishuEmailStatusHook = true;
+            const open = proto.open;
+            const setRequestHeader = proto.setRequestHeader;
+            const send = proto.send;
+            proto.open = function (method, url) {
+                this.__feishuEmailRequest = null;
+                if (!this.__feishuEmailInternal && onEmailLogPage()) {
+                    try {
+                        const parsed = new URL(url, document.baseURI);
+                        if (parsed.origin === location.origin && parsed.pathname.endsWith('/email/mail_log/search')) {
+                            this.__feishuEmailRequest = { type: 'search', method, url, headers: {} };
+                        } else if (parsed.origin === location.origin && parsed.pathname.endsWith('/email/mail_log/get_detail')) {
+                            this.__feishuEmailRequest = { type: 'detail', method, url, headers: {} };
+                        }
+                    } catch {}
+                }
+                return open.apply(this, arguments);
+            };
+            proto.setRequestHeader = function (name, value) {
+                const info = this.__feishuEmailRequest;
+                if (info) info.headers[name] = value;
+                return setRequestHeader.apply(this, arguments);
+            };
+            proto.send = function (body) {
+                const info = this.__feishuEmailRequest;
+                if (info?.type === 'detail' && pendingDetailRow) {
+                    const target = pendingDetailRow;
+                    pendingDetailRow = null;
+                    window.clearTimeout(detailClearTimer);
+                    body = JSON.stringify({
+                        messageID: String(target.messageID || '').trim(),
+                        sender: String(target.sender || '').trim(),
+                        recipient: String(target.recipient || '').trim(),
+                        subject: String(target.subject || '').trim(),
+                    });
+                }
+                if (info?.type === 'search' && typeof body === 'string') {
+                    let payload = null;
+                    try { payload = JSON.parse(body); } catch {}
+                    if (payload) {
+                        const record = {
+                            url: info.url,
+                            headers: { ...info.headers },
+                            body: payload,
+                            queryKey: queryKey(payload),
+                        };
+                        this.addEventListener('load', () => {
+                            if (!onEmailLogPage()) return;
+                            let raw = this.response;
+                            if (typeof raw === 'string') {
+                                try { raw = JSON.parse(raw); } catch { raw = null; }
+                            }
+                            const result = extractSearchResult(this.status, raw);
+                            if (headerRefreshRequest) {
+                                if (headerRefreshRequest.seq !== scan?.seq || !result) {
+                                    settleHeaderRefresh(false, new Error(raw?.message || raw?.data?.message || `HTTP ${this.status}`));
+                                    return;
+                                }
+                                scan.record.headers = { ...record.headers };
+                                scan.record.url = record.url;
+                                if (lastSearch && lastSearch.queryKey === scan.queryKey) {
+                                    lastSearch.headers = { ...record.headers };
+                                }
+                                settleHeaderRefresh(true, true);
+                                return;
+                            }
+                            if (!result) {
+                                if (selected.size > 0 && scan?.waitingSearch) {
+                                    scan.error = raw?.message || raw?.data?.message || `HTTP ${this.status}`;
+                                    scan.loading = false;
+                                    panelWindowKey = '';
+                                    renderBulkPanel();
+                                }
+                                return;
+                            }
+                            record.rows = result.rows;
+                            record.total = result.total;
+                            lastSearch = record;
+                            if (selected.size > 0) startBulkScan(record);
+                        });
+                        this.addEventListener('error', () => {
+                            if (!onEmailLogPage()) return;
+                            if (headerRefreshRequest) {
+                                settleHeaderRefresh(false, new Error(isChinese() ? '搜索请求失败' : 'Search request failed'));
+                                return;
+                            }
+                            if (selected.size > 0 && scan?.waitingSearch) {
+                                scan.error = isChinese() ? '搜索请求失败' : 'Search request failed';
+                                scan.loading = false;
+                                panelWindowKey = '';
+                                renderBulkPanel();
+                            }
+                        });
+                    }
+                }
+                return send.apply(this, arguments);
+            };
+        }
+
         function createRow(template, parent) {
             const row = template.cloneNode(true);
             row.setAttribute(rowAttr, '');
@@ -1435,100 +2266,56 @@
                         renderMenu(row);
                     }
                     syncControl(row);
-                    applyFilter();
+                    if (!selected.size) stopBulk();
+                    else ensureBulkSource();
                 });
             }
             parent.append(row);
             return row;
         }
 
-        function ensureEmptyRow(tbody, show) {
-            if (!tbody) return;
-            let empty = tbody.querySelector(`[${emptyAttr}]`);
-            if (!show) {
-                empty?.remove();
-                return;
-            }
-            if (!empty) {
-                empty = document.createElement('tr');
-                empty.setAttribute(emptyAttr, '');
-                const cell = document.createElement('td');
-                cell.colSpan = 6;
-                cell.className = 'feishu-email-status-empty-cell';
-                empty.append(cell);
-                tbody.append(empty);
-            }
-            const cell = empty.querySelector('td');
-            const text = isChinese()
-                ? '当前页没有符合状态筛选的记录，可翻页查看其他页。'
-                : 'No records on this page match the selected status. Try another page.';
-            if (cell && cell.textContent !== text) cell.textContent = text;
+        function resetBulk() {
+            selected.clear();
+            observed.clear();
+            lastSearch = null;
+            bulkCache = null;
+            settleHeaderRefresh(false, new Error('cancelled'));
+            cancelScan();
+            ensureBulkPanel(false);
+            closeMenu();
+            const row = host?.querySelector(`[${rowAttr}]`);
+            if (row) syncControl(row);
+            panelWindowKey = '';
+            panelResetKey = '';
+            displayRows = [];
         }
 
-        function findResultCount() {
-            return [...document.querySelectorAll('div,span')].find(element =>
-                element.children.length === 0 &&
-                /\d/.test(element.textContent || '') &&
-                /(?:results?\s*found|找到\s*\d+\s*条|\d+\s*条(?:结果|记录|数据))/i.test((element.textContent || '').trim()));
-        }
-
-        function updateCountNote(active, visible, total) {
-            const count = findResultCount();
-            const bar = count?.parentElement;
-            if (!bar) return;
-            let note = bar.querySelector(`[${noteAttr}]`);
-            if (!note) {
-                note = document.createElement('span');
-                note.setAttribute(noteAttr, '');
-                note.className = 'feishu-email-status-count';
-                count.after(note);
+        function teardown() {
+            selected.clear();
+            observed.clear();
+            lastSearch = null;
+            bulkCache = null;
+            settleHeaderRefresh(false, new Error('cancelled'));
+            cancelScan();
+            if (panelEl) {
+                panelEl.remove();
+                panelEl = null;
             }
-            note.hidden = !active;
-            const text = isChinese()
-                ? `· 当前页显示 ${visible} / ${total} 条`
-                : `· Showing ${visible} of ${total} on this page`;
-            if (active && note.textContent !== text) note.textContent = text;
-        }
-
-        function applyFilter() {
-            const rows = [...document.querySelectorAll('tbody.ud__table-tbody tr[data-row-key]')];
-            if (!rows.length) {
-                ensureEmptyRow(document.querySelector('tbody.ud__table-tbody'), false);
-                updateCountNote(false, 0, 0);
-                return;
+            for (const element of document.querySelectorAll(`[${nativeHiddenAttr}]`)) {
+                element.removeAttribute(nativeHiddenAttr);
             }
-            const active = selected.size > 0;
-            const wanted = new Set([...selected].map(normalize));
-            let visible = 0;
-            let discovered = false;
-            for (const row of rows) {
-                const status = rowStatus(row);
-                if (status && !observed.has(status)) {
-                    observed.add(status);
-                    discovered = true;
-                }
-                const show = !active || wanted.has(normalize(status));
-                row.toggleAttribute(hiddenRowAttr, !show);
-                if (show) visible++;
-            }
-            if (discovered) {
-                const row = host?.querySelector(`[${rowAttr}]`);
-                const button = row?.querySelector(`[${controlAttr}]`);
-                if (row && button?.getAttribute('aria-expanded') === 'true') renderMenu(row);
-                if (row) syncControl(row);
-            }
-            ensureEmptyRow(rows[0].parentElement, active && visible === 0);
-            updateCountNote(active, visible, rows.length);
+            host = null;
+            filterRoot = null;
+            panelWindowKey = '';
+            panelResetKey = '';
+            displayRows = [];
+            if (style.isConnected) style.remove();
         }
 
         function refresh() {
             frame = 0;
             if (!onEmailLogPage()) {
-                selected.clear();
-                observed.clear();
-                host = null;
-                filterRoot = null;
-                if (style.isConnected) style.remove();
+                teardown();
                 return;
             }
             if (!style.isConnected) document.head.append(style);
@@ -1548,7 +2335,16 @@
                 row = createRow(template, host);
             }
             syncControl(row);
-            applyFilter();
+            observeNativeStatuses();
+            if (selected.size > 0) {
+                if (!scan) ensureBulkSource();
+                else {
+                    ensureBulkPanel(true);
+                    renderBulkPanel();
+                }
+            } else {
+                ensureBulkPanel(false);
+            }
         }
 
         function schedule() {
@@ -1558,21 +2354,27 @@
         document.addEventListener('click', event => {
             if (!onEmailLogPage()) return;
             const target = event.target;
-            if (target && typeof target.closest === 'function' && !target.closest(`[${rowAttr}]`)) closeMenu();
-            const button = target && typeof target.closest === 'function' ? target.closest('button') : null;
-            if (button && filterRoot?.contains(button) && /^(?:Reset|重置)$/i.test(button.textContent.trim())) {
-                selected.clear();
-                closeMenu();
-                const row = host?.querySelector(`[${rowAttr}]`);
-                if (row) syncControl(row);
-                applyFilter();
-                schedule();
+            if (!target || typeof target.closest !== 'function') return;
+            if (!target.closest(`[${rowAttr}]`)) closeMenu();
+            const button = target.closest('button');
+            if (!button || !filterRoot?.contains(button)) return;
+            const label = button.textContent.trim();
+            if (/^(?:Reset|重置)$/i.test(label)) {
+                resetBulk();
+                return;
+            }
+            if (/^(?:Search|查询)$/i.test(label) && selected.size > 0 && !internalSearchClick) {
+                markWaitingForSearch();
             }
         }, true);
         document.addEventListener('keydown', event => {
             if (event.key === 'Escape') closeMenu();
         });
-        new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+        installSearchCapture();
+        new MutationObserver(records => {
+            if (panelEl && records.every(record => record.target === panelEl || panelEl.contains(record.target))) return;
+            schedule();
+        }).observe(document.body, { childList: true, subtree: true });
         window.addEventListener('popstate', schedule);
         window.addEventListener('pageshow', event => {
             if (event.persisted) schedule();
