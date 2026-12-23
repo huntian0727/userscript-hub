@@ -30,7 +30,7 @@
     {
       "id": "98tang-search-enhanced",
       "source": "userscripts/98tang-search-enhanced.user.js",
-      "channel": "正式版 · v1.9.8 修复搜索历史继续上次位置触发原站过期",
+      "channel": "正式版 · v1.9.9 支持过期搜索一键续期并继续补齐",
       "enabled": true
     },
     {

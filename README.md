@@ -14,7 +14,7 @@
 
 | 脚本 | 当前状态 |
 |---|---|
-| [98堂搜索加强版 v1.9.8](https://huntian0727.github.io/userscript-hub/userscripts/98tang-search-enhanced.user.js) | 修复搜索历史「继续上次位置」触发原站搜索过期，改为原地恢复本地缓存并增加过期页引导 |
+| [98堂搜索加强版 v1.9.9](https://huntian0727.github.io/userscript-hub/userscripts/98tang-search-enhanced.user.js) | 修复搜索历史「继续上次位置」触发原站搜索过期；补齐遇到过期时支持一键「续期并继续补齐」并保留已缓存结果 |
 | [98堂_资源一键快速下载(115) v1.15.15](https://huntian0727.github.io/userscript-hub/userscripts/98tang-115-download.user.js) | 修复并排或限高裁剪附件容器中 TXT 预览被遮挡问题，自动移出裁剪容器完整展开 |
 | [115批量解压 · 智能规则版 v2026.12.20.3](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 支持实时队列与目录同名核对；确认解压成功后自动删除源压缩包，兼容 115 改名、截断文件名和大目录稳定分页，失败或未确认时保留；工具栏支持回收站操作 |
 | [115 多画面播放器 · 随机探索 v2.0](https://huntian0727.github.io/userscript-hub/userscripts/115-multiview-random-v2.user.js) | 正式版，支持指定文件夹关键词搜索 |

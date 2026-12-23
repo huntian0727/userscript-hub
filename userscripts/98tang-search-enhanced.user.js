@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂搜索加强版
 // @namespace    etai2019
-// @version      1.9.8
+// @version      1.9.9
 // @description  98堂搜索筛选、搜索历史与断点续搜、已读标记、近7天热搜、方案收藏、合并分页与图片预览
 // @author       etai2019；优化修改 Codex
 // @license      GPL-3.0-only
@@ -503,7 +503,7 @@
         if (/connection timed out|error (?:code[:：]?\s*)?522/i.test(message)) return Object.assign(new Error('原站连接超时（522）'), { retryable: true });
         if (/验证码|安全验证|人机验证|checking your browser|just a moment|captcha/i.test(message)) return new Error('原站需要验证，请打开原站失败页处理后重试');
         if (/尚未登录|未登录|请.{0,6}登录|log ?in/i.test(message) || doc.querySelector('input[type=password]')) return new Error('原站需要登录，请打开原站失败页确认');
-        if (/搜索.{0,12}(?:过期|失效|不存在)/.test(message)) return new Error('原站搜索已过期，请重新搜索');
+        if (/搜索.{0,12}(?:过期|失效|不存在)/.test(message)) return Object.assign(new Error('原站搜索已过期，请重新搜索'), { searchExpired: true });
         if (/频繁|频率|间隔|过快|稍后再|too many|rate.?limit|try again.{0,12}later/i.test(message)) {
             let wait = 0;
             for (const match of message.matchAll(/(\d+(?:\.\d+)?)\s*(秒|分钟|小时|seconds?|minutes?|hours?)/gi)) {
@@ -1065,7 +1065,7 @@
         if (safeStartURL) loadedPages.add(safeStartURL);
         if (sameSearchSessionURL(sessionBaseURL, location.href)) loadedPages.add(location.href);
         clearTimeout(autoTimer); clearTimeout(manualTimer); clearTimeout(sessionSaveTimer);
-        pageError = ''; retryableFailure = false; retryAttempts = 0; pendingManual = false; autoBurst = 0; sessionReplaceCache = false;
+        pageError = ''; retryableFailure = false; searchExpiredError = false; retryAttempts = 0; pendingManual = false; autoBurst = 0; sessionReplaceCache = false;
         sessionHasUserActivity = true; sessionRestoring = false; sessionInitializing = false;
         rebuildToolbar(); applyFilters();
         requestAnimationFrame(() => {
@@ -1501,7 +1501,7 @@
         toolbarToggle.setAttribute('aria-expanded', String(expanded));
         if (!expanded && focusInside) toolbarToggle.focus();
     }
-    let pageLoading = false, pageError = '', autoBurst = 0, autoTimer, showAll = false;
+    let pageLoading = false, pageError = '', searchExpiredError = false, renewingSearch = false, autoBurst = 0, autoTimer, showAll = false;
     let retryableFailure = false, retryAttempts = 0, pendingManual = false, manualTimer, statusTimer, lockBusyUntil = 0;
     const RATE_STORE = `_98enhanced_page_rate_v1:${location.origin}`;
     function readRate() {
@@ -1572,10 +1572,14 @@
         const previous = button('上一页（筛选结果）', () => move(-1));
         const next = button('下一页（筛选结果）', () => move(1));
         const pause = button('暂停补齐', () => {
+            if (searchExpiredError && searchKeyword && !renewingSearch) {
+                void renewExpiredSearch();
+                return;
+            }
             if (pageError && mayRetry() && !fillPaused) fillPaused = true;
             else if (fillPaused || fillLimit || pageError) {
                 fillPaused = false; fillLimit = false; fillSessionPages = 0;
-                if (!mayRetry()) { pageError = ''; retryableFailure = false; retryAttempts = 0; }
+                if (!mayRetry()) { pageError = ''; retryableFailure = false; searchExpiredError = false; retryAttempts = 0; }
             } else fillPaused = true;
             clearTimeout(fillTimer); renderStatus(); scheduleFill();
         });
@@ -1616,20 +1620,20 @@
                 `；共扫描 ${scannedCount} 条，重复 ${duplicatesCount} 条`
             : `已加载 ${records.size} 条，显示 ${visible} 条，过滤 ${records.size - visible} 条`;
         pageStatus.hidden = settings.mergePages; loadButton.hidden = settings.mergePages;
-        pageStatus.textContent = pageLoading ? '正在加载下一页…' : pageError ||
+        pageStatus.textContent = renewingSearch ? '原站搜索已过期，正在自动续期并保留已缓存结果…' : pageLoading ? '正在加载下一页…' : pageError ||
             (!nextURL ? `已到底 · 已载入 ${currentPage} 页` : autoBurst >= 3 && settings.autoPage ? '已连续补充 3 页，可点击继续加载' : `已载入 ${currentPage} 页`);
         if (!settings.mergePages && wait && (pageError || pendingManual)) pageStatus.textContent += `；${cooling ? '冷却' : '等待'} ${wait} 秒${pendingManual ? '后加载' : '后可重试'}`;
-        loadButton.disabled = pageLoading || !nextURL;
-        loadButton.textContent = pendingManual ? '取消等待' : pageError ? '重试加载' : !nextURL ? '没有下一页' : '加载下一页';
+        loadButton.disabled = pageLoading || renewingSearch || !nextURL;
+        loadButton.textContent = renewingSearch ? '正在续期…' : pendingManual ? '取消等待' : searchExpiredError && searchKeyword ? '续期并加载' : pageError ? '重试加载' : !nextURL ? '没有下一页' : '加载下一页';
         resultPagers = resultPagers.filter(pager => pager.node.isConnected);
         for (const pager of resultPagers) {
             pager.node.hidden = !settings.mergePages;
-            pager.previous.disabled = resultPage <= 1 || pageLoading || filling;
-            pager.next.disabled = pageLoading || filling || matchingRecords.length < pageGoal() || (matchingRecords.length === pageGoal() && !nextURL);
-            pager.pause.disabled = !needsFill() && !pageLoading;
-            pager.pause.textContent = fillPaused || fillLimit ? '继续补齐' : pageError && mayRetry() ? '暂停重试' : pageError ? '继续补齐' : '暂停补齐';
+            pager.previous.disabled = resultPage <= 1 || pageLoading || filling || renewingSearch;
+            pager.next.disabled = pageLoading || filling || renewingSearch || matchingRecords.length < pageGoal() || (matchingRecords.length === pageGoal() && !nextURL);
+            pager.pause.disabled = renewingSearch || (!needsFill() && !pageLoading);
+            pager.pause.textContent = renewingSearch ? '正在续期…' : searchExpiredError && searchKeyword ? '续期并继续补齐' : fillPaused || fillLimit ? '继续补齐' : pageError && mayRetry() ? '暂停重试' : pageError ? '继续补齐' : '暂停补齐';
             const total = !nextURL ? ` / 共 ${Math.max(1, Math.ceil(matchingRecords.length / settings.resultsPerPage))} 页` : '';
-            const state = pageLoading ? '正在读取原站下一页…' : fillPaused ? '已暂停（当前请求完成后停止）' : pageError ? `${pageError}${wait ? `；冷却 ${wait} 秒` : ''}${mayRetry() ? `；等待后自动重试（${retryAttempts + 1}/2）` : retryableFailure ? '；自动重试已达上限，请检查原站后继续' : '；请打开原站失败页确认'}` : fillLimit
+            const state = renewingSearch ? '正在重新获取原站搜索编号（保留已缓存结果）…' : pageLoading ? '正在读取原站下一页…' : fillPaused ? '已暂停（当前请求完成后停止）' : pageError ? `${pageError}${wait ? `；冷却 ${wait} 秒` : ''}${searchExpiredError && searchKeyword ? '；点击“续期并继续补齐”可保留已缓存结果继续加载' : mayRetry() ? `；等待后自动重试（${retryAttempts + 1}/2）` : retryableFailure ? '；自动重试已达上限，请检查原站后继续' : '；请打开原站失败页确认'}` : fillLimit
                 ? `本轮已读取 ${fillSessionPages} 页，点击继续补齐` : !nextURL ? '已到底，不足时按实际条数显示' : needsFill() ? (wait ? nextWait : '正在补齐本页…') : '本页已满';
             const remaining = Math.max(0, settings.resultsPerPage - visible);
             const gap = remaining > 0 && nextURL ? ` · 还差 ${remaining} 条` : '';
@@ -2005,9 +2009,52 @@
             pendingManual = false; loadNextPage(false, false, true);
         }, Math.min(pageWait(), 1000));
     }
+    async function renewExpiredSearch() {
+        if (pageLoading || renewingSearch || !searchKeyword) return;
+        renewingSearch = true;
+        clearTimeout(fillTimer);
+        renderStatus();
+        try {
+            let targetPage = currentPage + 1;
+            if (nextURL) {
+                const parsed = Number(new URL(nextURL, searchStartURL || location.href).searchParams.get('page'));
+                if (Number.isInteger(parsed) && parsed > 0) targetPage = parsed;
+            }
+            await waitForSearchInterval();
+            const hash = await getFormHash(false);
+            noteSearchAttempt();
+            const data = new URLSearchParams({ formhash: hash, srchtxt: searchKeyword, searchsubmit: 'yes' }).toString();
+            const response = await request(location.origin + '/search.php?mod=forum', {
+                method: 'POST', data, headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            });
+            const freshURL = searchURL(searchDestination(response), location.origin + '/search.php?mod=forum');
+            if (!freshURL) throw new Error('续期未返回有效搜索地址');
+            const target = new URL(freshURL);
+            target.searchParams.set('page', String(targetPage));
+            searchStartURL = freshURL;
+            nextURL = target.href;
+            loadedPages.clear();
+            loadedPages.add(freshURL);
+            pageError = ''; retryableFailure = false; searchExpiredError = false; retryAttempts = 0;
+            fillPaused = false; fillLimit = false; fillSessionPages = 0;
+            scheduleSearchSessionSave(true);
+            renewingSearch = false;
+            renderStatus();
+            if (settings.mergePages) scheduleFill();
+            else void loadNextPage(false, false, true);
+            return;
+        } catch (error) {
+            cachedHash = null;
+            searchExpiredError = true;
+            pageError = '续期搜索失败：' + (error?.message || '未知错误');
+        } finally {
+            renewingSearch = false;
+            renderStatus();
+        }
+    }
     async function loadNextPage(automatic = false, forMerge = false, queued = false) {
         if (settings.mergePages && !forMerge) return;
-        if (pageLoading || !nextURL || (automatic && (pageError || autoBurst >= 3))) return;
+        if (pageLoading || renewingSearch || !nextURL || (automatic && (pageError || autoBurst >= 3))) return;
         if (!forMerge && !automatic && !queued && !pendingManual) setToolbarExpanded(false);
         if (!forMerge && !automatic && !queued && pendingManual) { pendingManual = false; clearTimeout(manualTimer); renderStatus(); return; }
         if (pageWait() > 0) {
@@ -2026,7 +2073,7 @@
             const requestAt = Date.now();
             console.info(`[98搜索] 开始读取原站第 ${new URL(url).searchParams.get('page') || 1} 页；${new Date(requestAt).toISOString()}；最小间隔 ${settings.pageIntervalMs}ms`);
             if (pageError) retryAttempts++;
-            pageError = ''; retryableFailure = false;
+            pageError = ''; retryableFailure = false; searchExpiredError = false;
             try {
             const response = await request(url, { timeout: 45000, overrideMimeType: `text/html; charset=${document.characterSet || 'UTF-8'}` });
             const base = searchURL(response.finalUrl || url, url);
@@ -2061,7 +2108,7 @@
             retryAttempts = 0; finishSourceRequest(null);
             console.info(`[98搜索] 原站分页成功；耗时 ${Date.now() - requestAt}ms；下一次至少等待 ${Math.ceil(pageWait() / 1000)} 秒`);
             } catch (error) {
-                pageError = error.message; retryableFailure = error.retryable === true;
+                pageError = error.message; retryableFailure = error.retryable === true; searchExpiredError = error.searchExpired === true;
                 finishSourceRequest(error);
                 console.info(`[98搜索] 原站分页失败：${error.message}；耗时 ${Date.now() - requestAt}ms；等待 ${Math.ceil(pageWait() / 1000)} 秒`);
             }
@@ -2257,7 +2304,11 @@
         toolbar = el('section', { class: 's98 s98-toolbar', 'aria-label': '搜索增强' }); root.before(toolbar);
         footer = el('div', { class: 's98 s98-footer' });
         pageStatus = el('div', { class: 's98-status', role: 'status' });
-        loadButton = button('加载下一页', () => { noteSearchSessionActivity(true); loadNextPage(); }); footer.append(pageStatus, loadButton, createResultPager()); root.after(footer);
+        loadButton = button('加载下一页', () => {
+            noteSearchSessionActivity(true);
+            if (searchExpiredError && searchKeyword && !renewingSearch) { void renewExpiredSearch(); return; }
+            loadNextPage();
+        }); footer.append(pageStatus, loadButton, createResultPager()); root.after(footer);
         nextURL = nextLink(document, location.href); rebuildToolbar(); applyFilters();
         searchSessionInitPromise = initializeSearchSession({ restoreToken: restoreMatches ? restoreCandidate : null, pendingSearch });
         if (!boardCatalog.complete || Date.now() - boardCatalog.updatedAt > BOARD_CACHE_AGE) refreshBoardCatalog();
