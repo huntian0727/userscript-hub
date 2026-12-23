@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.14
+// @version      1.15.15
 // @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -96,6 +96,7 @@
     record.box = null
     record.slot?.remove()
     record.slot = null
+    record.escapeAnchor = null
     record.state = 'closed'
     record.button.textContent = '[预览内容]'
     record.button.title = '预览TXT附件内容'
@@ -398,18 +399,80 @@
     findLinksAndCreateButtons()
   }
 
+  const txtPreviewPostBoundary = '.t_f, .pcb, .postmessage, [id^="post_"]'
+  const txtPreviewBaseSlotStyle = 'position:static!important;float:none!important;clear:both!important;height:auto!important;min-height:0!important;max-height:none!important;min-width:0!important;overflow:visible!important;box-sizing:border-box!important;flex:0 0 100%!important;grid-column:1 / -1!important;'
+
+  function findTxtPreviewClippingContainer(element) {
+    if (typeof getComputedStyle !== 'function' || !element?.isConnected) return null
+    const boxRect = element.getBoundingClientRect()
+    if (!boxRect || (boxRect.height === 0 && boxRect.width === 0)) return null
+    let current = element.parentElement
+    while (current && current !== document.body && current !== document.documentElement) {
+      if (current.matches?.(txtPreviewPostBoundary)) break
+      const style = getComputedStyle(current)
+      const overflowY = style?.overflowY || ''
+      if (/^(?:hidden|clip)$/i.test(overflowY)) {
+        const rect = current.getBoundingClientRect()
+        const clippedVertically = (rect.height > 0 && boxRect.bottom > rect.bottom + 1) ||
+          current.scrollHeight > current.clientHeight + 2
+        const clippedHorizontally = rect.width > 0 && boxRect.right > rect.right + 1
+        if (clippedVertically || clippedHorizontally) return current
+      }
+      current = current.parentElement
+    }
+    return null
+  }
+
+  function resolveTxtPreviewEscapeAnchor(clipper) {
+    let anchor = clipper
+    while (anchor.parentElement && anchor.parentElement !== document.body && anchor.parentElement !== document.documentElement) {
+      const parent = anchor.parentElement
+      if (parent.matches?.(txtPreviewPostBoundary)) break
+      if (parent.tagName === 'IGNORE_JS_OP') {
+        anchor = parent
+        continue
+      }
+      if (typeof getComputedStyle === 'function' && getComputedStyle(parent).float && getComputedStyle(parent).float !== 'none') {
+        anchor = parent
+        continue
+      }
+      break
+    }
+    return anchor
+  }
+
   function placeTxtAttachmentPreview(record) {
     if (!record.box || !record.controls.isConnected) return
+    const display = isVisibleAttachmentPreview(record.link) ? 'block' : 'none'
+    if (record.escapeAnchor) {
+      if (record.escapeAnchor.isConnected && record.escapeAnchor.contains(record.link) && record.slot?.isConnected) {
+        if (record.escapeAnchor.nextElementSibling !== record.slot) record.escapeAnchor.after(record.slot)
+        if (record.slot.style.getPropertyValue('display') !== display) record.slot.style.setProperty('display', display, 'important')
+        if (record.box.parentElement !== record.slot) record.slot.appendChild(record.box)
+        if (display === 'block') {
+          const clipper = findTxtPreviewClippingContainer(record.box)
+          if (clipper) {
+            const nextAnchor = resolveTxtPreviewEscapeAnchor(clipper)
+            if (nextAnchor !== record.escapeAnchor && nextAnchor.parentElement) {
+              record.escapeAnchor = nextAnchor
+              nextAnchor.after(record.slot)
+            }
+          }
+        }
+        return
+      }
+      record.escapeAnchor = null
+    }
     const attachment = record.link.closest('dd')
     if (attachment) {
       // 单独的dd承接预览，不进入原附件限高/裁剪的文件名行，也不改动原附件样式。
-      if (!record.slot) {
+      if (!record.slot || record.slot.tagName !== 'DD') {
+        record.slot?.remove()
         record.slot = document.createElement('dd')
         record.slot.className = 'tm115-txt-slot'
-        record.slot.style.cssText = 'position:static!important;float:none!important;clear:both!important;height:auto!important;min-height:0!important;max-height:none!important;width:auto!important;min-width:0!important;overflow:visible!important;margin:0!important;padding:0!important;'
+        record.slot.style.cssText = txtPreviewBaseSlotStyle + 'width:auto!important;margin:0!important;padding:0!important;'
       }
       if (attachment.nextElementSibling !== record.slot) attachment.after(record.slot)
-      const display = isVisibleAttachmentPreview(record.link) ? 'block' : 'none'
       if (record.slot.style.getPropertyValue('display') !== display) record.slot.style.setProperty('display', display, 'important')
       if (record.box.parentElement !== record.slot) record.slot.appendChild(record.box)
     } else {
@@ -417,6 +480,23 @@
       record.slot = null
       const anchor = record.controls.closest('p, .attnm, .attachment-item, .attachitem') || record.controls
       if (anchor.nextElementSibling !== record.box) anchor.after(record.box)
+    }
+    if (display !== 'block') return
+    for (let step = 0; step < 8; step++) {
+      const clipper = findTxtPreviewClippingContainer(record.box)
+      if (!clipper) break
+      const escapeAnchor = resolveTxtPreviewEscapeAnchor(clipper)
+      if (!escapeAnchor.parentElement) break
+      if (!record.slot || record.slot.tagName !== 'DIV') {
+        record.slot?.remove()
+        record.slot = document.createElement('div')
+        record.slot.className = 'tm115-txt-slot'
+        record.slot.style.cssText = txtPreviewBaseSlotStyle + 'width:100%!important;margin:8px 0!important;padding:0!important;'
+      }
+      record.escapeAnchor = escapeAnchor
+      if (record.box.parentElement !== record.slot) record.slot.appendChild(record.box)
+      escapeAnchor.after(record.slot)
+      record.slot.style.setProperty('display', display, 'important')
     }
   }
 
