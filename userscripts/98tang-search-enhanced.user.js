@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂搜索加强版
 // @namespace    etai2019
-// @version      1.9.7
+// @version      1.9.8
 // @description  98堂搜索筛选、搜索历史与断点续搜、已读标记、近7天热搜、方案收藏、合并分页与图片预览
 // @author       etai2019；优化修改 Codex
 // @license      GPL-3.0-only
@@ -1055,12 +1055,17 @@
         persist();
         resultPage = Math.max(1, Number.isFinite(session.resultPage) ? Math.floor(session.resultPage) : 1);
         currentPage = Math.max(1, Number.isFinite(session.currentPage) ? Math.floor(session.currentPage) : 1);
-        nextURL = session.nextURL ? searchURL(session.nextURL, location.href) : null;
+        const sessionBaseURL = session.initialURL || location.href;
+        nextURL = session.nextURL ? searchURL(session.nextURL, sessionBaseURL) : null;
         loadedPages.clear();
         for (const url of Array.isArray(session.loadedPages) ? session.loadedPages : []) {
-            const safe = searchURL(url, location.href); if (safe) loadedPages.add(safe);
+            const safe = searchURL(url, sessionBaseURL); if (safe) loadedPages.add(safe);
         }
-        loadedPages.add(location.href);
+        const safeStartURL = searchURL(sessionBaseURL, location.href);
+        if (safeStartURL) loadedPages.add(safeStartURL);
+        if (sameSearchSessionURL(sessionBaseURL, location.href)) loadedPages.add(location.href);
+        clearTimeout(autoTimer); clearTimeout(manualTimer); clearTimeout(sessionSaveTimer);
+        pageError = ''; retryableFailure = false; retryAttempts = 0; pendingManual = false; autoBurst = 0; sessionReplaceCache = false;
         sessionHasUserActivity = true; sessionRestoring = false; sessionInitializing = false;
         rebuildToolbar(); applyFilters();
         requestAnimationFrame(() => {
@@ -2088,7 +2093,8 @@
         const resume = button('继续上次位置', async () => {
             resume.disabled = true;
             status.textContent = '正在恢复本地搜索缓存…';
-            if (sameSearchSessionURL(session.initialURL, location.href)) {
+            // 已在搜索结果页时直接从本地缓存原地恢复，避免跳转已过期的原站 searchid 导致报错。
+            if (sameSearchSessionURL(session.initialURL, location.href) || searchRoot?.isConnected) {
                 try { await restoreSearchSession(session); modal.close(); }
                 catch (error) { status.textContent = error?.message || '恢复失败，请重试或重新开始搜索。'; resume.disabled = false; }
                 return;
@@ -2165,10 +2171,33 @@
         }
         modal.box.append(group);
     }
+    function renderExpiredRestoreFallback(restoreCandidate) {
+        if (!restoreCandidate || document.getElementById('s98-expired-restore')) return;
+        const msgBox = document.querySelector('#messagetext, .alert_error, .alert_info');
+        const message = (msgBox?.textContent || '').trim().replace(/\s+/g, ' ');
+        if (!/搜索.{0,12}(?:过期|失效|不存在)/.test(message)) return;
+        clearPendingRestore();
+        const box = el('section', { id: 's98-expired-restore', class: 's98', role: 'status', style: 'margin:12px 0;padding:10px;border:1px solid #db8b34;border-radius:6px' });
+        const status = el('p', { class: 's98-status' }, '原站历史搜索「' + restoreCandidate.keyword + '」已过期，可重新开始搜索：');
+        const actions = el('div', { class: 's98-row' });
+        const restart = button('重新开始搜索', () => {
+            void searchSelected(restoreCandidate.keyword, box, restart, { forceNew: true });
+        });
+        actions.append(restart, button('搜索历史', openSearchHistory, { class: 's98-history-button' }));
+        box.append(status, actions);
+        (msgBox || document.body).after(box);
+    }
     function setupSearch() {
         if (!/\/search\.php$/.test(location.pathname)) return true;
         const root = resultRoot(document);
-        if (!root) return false; // 搜索首页、登录页、验证页不注入结果控件。
+        if (!root) {
+            const restoreCandidate = readPendingRestore();
+            if (restoreCandidate && sameSearchSessionURL(restoreCandidate.initialURL, location.href)) {
+                renderExpiredRestoreFallback(restoreCandidate);
+                return true;
+            }
+            return false; // 搜索首页、登录页、验证页不注入结果控件。
+        }
         const items = resultItems(root);
         if (!items.length) return false;
         // 在首次修改原站 DOM 之前验证模板机制，避免失败后原生事件和列表节点丢失。
