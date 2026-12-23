@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.32.2
-// @description  按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置。
+// @version      0.32.3
+// @description  按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置；我的筛选正确显示单选/多选选项名称。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -27,7 +27,7 @@
     const FEEDBACK_FORM_URL = 'https://baili-pharm.feishu.cn/share/base/form/shrcncyDA1FxSkGkFMUfbES2N6b';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.32.2';
+        : '0.32.3';
 
     const SETTINGS_KEY = 'fbe_settings_v1'; // Keep the legacy backup field and leave the old installation untouched.
     const BASE_PREFERENCES_KEY = 'fbe_base_preferences_v2';
@@ -1281,8 +1281,57 @@
         return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
     }
 
-    function describeFilterConditionValue(cond, joiner = '、') {
+    // 单选 / 多选字段的筛选条件里存的是选项 ID（如 optXXXX），展示时需要映射回选项名称；
+    // 快照本身仍保留原始 ID，确保套用时能正确还原筛选条件。
+    function getFilterOptionLabelMap(fieldMeta) {
+        const map = new Map();
+        if (!fieldMeta || typeof fieldMeta !== 'object') return map;
+        const property = fieldMeta.property || fieldMeta._property || {};
+        const optionLists = [property.options, fieldMeta.options];
+        for (const options of optionLists) {
+            if (!Array.isArray(options)) continue;
+            for (const opt of options) {
+                if (!opt || typeof opt !== 'object') continue;
+                const id = cleanText(opt.id ?? opt.optionId ?? opt.option_id ?? '');
+                const name = cleanText(opt.name ?? opt.text ?? opt.label ?? opt.title ?? '');
+                if (id && name) map.set(id, name);
+            }
+        }
+        return map;
+    }
+
+    function resolveFilterOptionLabel(value, optionMap) {
+        if (value == null) return '';
+        if (typeof value === 'string') {
+            const key = value.trim();
+            return optionMap.get(key) || key;
+        }
+        if (typeof value === 'number') {
+            const key = String(value);
+            return optionMap.get(key) || key;
+        }
+        if (typeof value === 'object') {
+            for (const key of ['text', 'name', 'title']) {
+                if (typeof value[key] === 'string') {
+                    const text = cleanText(value[key]);
+                    return optionMap.get(text) || text;
+                }
+            }
+            const idCandidates = [value.id, value.optionId, value.option_id, value.value];
+            for (const candidate of idCandidates) {
+                if (candidate == null) continue;
+                const key = cleanText(candidate);
+                if (key && optionMap.has(key)) return optionMap.get(key);
+            }
+            if (value.value != null) return cleanText(value.value);
+            return '';
+        }
+        return cleanText(value);
+    }
+
+    function describeFilterConditionValue(cond, joiner = '、', fieldMeta = null) {
         const rawValue = cond?.value;
+        const optionMap = getFilterOptionLabelMap(fieldMeta);
         const keyword = Array.isArray(rawValue) ? cleanText(rawValue[0]) : cleanText(rawValue);
         const label = DATE_KEYWORD_LABELS[keyword];
         if (label) {
@@ -1295,14 +1344,18 @@
         if (Array.isArray(rawValue)) {
             return rawValue.map(v => {
                 if (v == null) return '';
-                if (typeof v === 'object') return cleanText(v.text ?? v.name ?? v.value ?? JSON.stringify(v));
-                return cleanText(v);
+                if (typeof v === 'object') {
+                    const resolved = resolveFilterOptionLabel(v, optionMap);
+                    if (resolved) return resolved;
+                    try { return JSON.stringify(v); } catch { return ''; }
+                }
+                return resolveFilterOptionLabel(v, optionMap);
             }).filter(Boolean).join(joiner);
         }
         if (rawValue && typeof rawValue === 'object') {
-            return cleanText(rawValue.text ?? rawValue.name ?? rawValue.value ?? '');
+            return resolveFilterOptionLabel(rawValue, optionMap);
         }
-        if (rawValue != null) return cleanText(rawValue);
+        if (rawValue != null) return resolveFilterOptionLabel(rawValue, optionMap);
         return '';
     }
 
@@ -1324,13 +1377,16 @@
         };
     }
 
-    function filterConditionLines(conditions, fieldNameById = {}) {
+    function filterConditionLines(conditions, fieldNameById = {}, fieldMetaById = null) {
         const parts = [];
         for (const cond of Array.isArray(conditions) ? conditions : []) {
             if (!cond || typeof cond !== 'object') continue;
             const fieldName = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '');
             const opLabel = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
-            const valueText = describeFilterConditionValue(cond, ',');
+            const fieldMeta = fieldMetaById && typeof fieldMetaById === 'object'
+                ? fieldMetaById[cond.fieldId] || null
+                : null;
+            const valueText = describeFilterConditionValue(cond, ',', fieldMeta);
             const piece = [fieldName, opLabel, valueText].filter(Boolean).join(' ');
             if (piece) parts.push(piece);
         }
@@ -1338,13 +1394,16 @@
     }
 
     // Structured condition parts for rendering: field / operator / value are styled separately.
-    function filterConditionParts(conditions, fieldNameById = {}, deletedFieldIds = null) {
+    function filterConditionParts(conditions, fieldNameById = {}, deletedFieldIds = null, fieldMetaById = null) {
         const parts = [];
         for (const cond of Array.isArray(conditions) ? conditions : []) {
             if (!cond || typeof cond !== 'object') continue;
             const field = cleanText(fieldNameById?.[cond.fieldId] || cond.fieldId || '');
             const operator = FILTER_OPERATOR_LABELS[cond.operator] || cleanText(cond.operator || '');
-            const value = describeFilterConditionValue(cond, '、');
+            const fieldMeta = fieldMetaById && typeof fieldMetaById === 'object'
+                ? fieldMetaById[cond.fieldId] || null
+                : null;
+            const value = describeFilterConditionValue(cond, '、', fieldMeta);
             if (!field && !operator && !value) continue;
             parts.push({
                 fieldId: cleanText(cond.fieldId || ''),
@@ -1357,8 +1416,8 @@
         return parts;
     }
 
-    function summarizeFilterSnapshot(conditions, fieldNameById = {}) {
-        const summary = filterConditionLines(conditions, fieldNameById).join(' · ');
+    function summarizeFilterSnapshot(conditions, fieldNameById = {}, fieldMetaById = null) {
+        const summary = filterConditionLines(conditions, fieldNameById, fieldMetaById).join(' · ');
         if (!summary) return '筛选快照';
         return summary.length > 60 ? `${summary.slice(0, 57)}…` : summary;
     }
@@ -5241,7 +5300,7 @@
             return { ok: false, message: '当前视图没有筛选条件，请先在「筛选」面板中设置条件再保存' };
         }
         const fieldNames = getFieldNameMap(snap.fields);
-        let name = summarizeFilterSnapshot(filterInfo.conditions, fieldNames);
+        let name = summarizeFilterSnapshot(filterInfo.conditions, fieldNames, snap.fields);
         // 记录保存时的字段名，字段被删除后仍能显示原名并标记「已删除」。
         const conditionFieldNames = {};
         for (const cond of filterInfo.conditions) {
@@ -5261,7 +5320,7 @@
             const existing = filterSnapshots[existingIndex];
             const updated = {
                 ...existing,
-                name: existing.name || name,
+                name: name || existing.name,
                 tableKey: tableKey || existing.tableKey || '',
                 tableId: tableId || existing.tableId || '',
                 tableName: tableName || existing.tableName || '',
@@ -6028,7 +6087,7 @@
                 names[fieldId] = storedNames[fieldId] || fieldId;
                 if (hasFieldMap) deletedIds.add(fieldId);
             }
-            return [item.id, filterConditionParts(conditions, names, deletedIds)];
+            return [item.id, filterConditionParts(conditions, names, deletedIds, snap?.fields || null)];
         }));
         const currentViewCacheKey = getFilterCacheViewKey(snap);
         const hasPendingCacheRetry = Boolean(currentViewCacheKey && filterCache[currentViewCacheKey] && filterCacheRestoreLastError);

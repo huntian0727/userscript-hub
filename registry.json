@@ -104,7 +104,7 @@
       "displayName": "飞书多维表格增强助手",
       "description": "按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置。",
       "source": "userscripts/feishu-bitable-enhance.user.js",
-      "channel": "正式发布 · v0.32.2",
+      "channel": "正式发布 · v0.32.3",
       "enabled": true,
       "endpointBaseUrl": "http://10.11.0.40:8123"
     }
