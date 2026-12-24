@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         飞书多维表格增强助手
 // @namespace    feishu-bitable-enhance.local
-// @version      0.32.3
-// @description  按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置；我的筛选正确显示单选/多选选项名称。
+// @version      0.32.9
+// @description  按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置；新增「切页默认个人保存」开关（默认关闭），弹窗勾选需二次确认。
 // @author       huntian0727 (based on Austin.Young)
 // @match        https://*.feishu.cn/base/*
 // @match        https://*.feishu.cn/wiki/*
@@ -27,7 +27,7 @@
     const FEEDBACK_FORM_URL = 'https://baili-pharm.feishu.cn/share/base/form/shrcncyDA1FxSkGkFMUfbES2N6b';
     const LOCAL_VERSION = typeof GM_info !== 'undefined' && GM_info?.script?.version
         ? String(GM_info.script.version)
-        : '0.32.3';
+        : '0.32.9';
 
     const SETTINGS_KEY = 'fbe_settings_v1'; // Keep the legacy backup field and leave the old installation untouched.
     const BASE_PREFERENCES_KEY = 'fbe_base_preferences_v2';
@@ -57,6 +57,7 @@
     const DEFAULT_SETTINGS = Object.freeze({
         disableMentionNotify: true,
         viewGuard: true,
+        autoSavePersonalViewOnLeave: false,
         fieldConfigOnlyVisible: true,
         pluginFavorites: true,
         textHoverPreview: true,
@@ -88,7 +89,14 @@
         {
             key: 'viewGuard',
             label: '公共视图防乱改',
-            hint: '仅在点击「保存」保存公共视图修改时弹窗提醒确认',
+            hint: '拦截公共视图保存确认；在「视图设置未保存」弹窗中隐藏「不保存」，提供绿色「个人保存」与红色「全局保存」',
+            category: 'view',
+            group: 'view-manage',
+        },
+        {
+            key: 'autoSavePersonalViewOnLeave',
+            label: '切页默认个人保存',
+            hint: '切换页面遇到「视图设置未保存」时，自动保存为个人视图并放行切换，不再弹窗提醒（默认关闭）',
             category: 'view',
             group: 'view-manage',
         },
@@ -984,17 +992,57 @@
                         .replace(/(?:Save View|Save Changes|Save)/gi, '')
                         .replace(/^(?:Configured|Adjusted|Changed)\s*[:：]\s*/i, '')
                 ) || '视图配置调整';
-                return {
-                    summary,
-                    clickable,
-                    bar,
-                    isFilter: /筛选|Filter/i.test(barText),
-                };
-            }
-            bar = bar.parentElement;
-            up += 1;
+            return {
+                summary,
+                clickable,
+                bar,
+                isFilter: /筛选|Filter/i.test(barText),
+            };
         }
-        return null;
+        bar = bar.parentElement;
+        up += 1;
+    }
+    return null;
+}
+
+    const UNSAVED_VIEW_DIALOG_ATTR = 'data-fbe-unsaved-view-dialog';
+    const UNSAVED_DISCARD_HIDDEN_ATTR = 'data-fbe-unsaved-discard-hidden';
+    const UNSAVED_SAVE_DANGER_ATTR = 'data-fbe-unsaved-save-danger';
+    const UNSAVED_AUTO_HANDLED_ATTR = 'data-fbe-unsaved-auto-handled';
+    const UNSAVED_AUTO_HIDING_ATTR = 'data-fbe-unsaved-auto-hiding';
+    const UNSAVED_VIEW_SAVE_TITLE = '保存后会同步覆盖当前公共视图并影响全员，请慎重操作';
+
+    function isUnsavedViewSettingsDialog(dialogEl) {
+        if (!dialogEl || dialogEl.nodeType !== 1) return false;
+        if (dialogEl.id === UI_ROOT_ID || dialogEl.id === MODAL_OVERLAY_ID) return false;
+        if (dialogEl.closest?.(`#${UI_ROOT_ID}, #${MODAL_OVERLAY_ID}, [data-fbe-ui="1"]`)) return false;
+        const text = cleanText(dialogEl.textContent || '');
+        if (!text || text.length > 600) return false;
+        const hasTitle = /(视图设置未保存|Unsaved\s+view\s+settings|View\s+settings\s+not\s+saved)/i.test(text);
+        const hasBody = /(未保存的视图设置|存在未保存的视图|是否保存|unsaved\s+view\s+settings)/i.test(text);
+        if (!hasTitle || !hasBody) return false;
+        const { saveBtn } = findUnsavedViewDialogButtons(dialogEl);
+        return Boolean(saveBtn);
+    }
+
+    function findUnsavedViewDialogButtons(dialogEl) {
+        if (!dialogEl || typeof dialogEl.querySelectorAll !== 'function') {
+            return { discardBtn: null, saveBtn: null };
+        }
+        let discardBtn = null;
+        let saveBtn = null;
+        const buttons = dialogEl.querySelectorAll('button, [role="button"]');
+        for (const btn of buttons) {
+            if (!btn || btn.closest?.('[data-fbe-ui="1"]')) continue;
+            const label = cleanText(btn.textContent || '');
+            if (!discardBtn && /^(不保存|Don['’]t\s*save|Discard)$/i.test(label)) {
+                discardBtn = btn;
+            } else if (!saveBtn && (btn.hasAttribute?.(UNSAVED_SAVE_DANGER_ATTR) || /^(保存|全局保存|保存视图|保存更改|保存修改|Save)$/i.test(label))) {
+                saveBtn = btn;
+            }
+            if (discardBtn && saveBtn) break;
+        }
+        return { discardBtn, saveBtn };
     }
 
     // -------------------------------------------------------------------------
@@ -3295,6 +3343,10 @@
             findFieldConfigPanels,
             matchFieldConfigToolbarClick,
             classifyViewSaveClick,
+            isUnsavedViewSettingsDialog,
+            findUnsavedViewDialogButtons,
+            enhanceUnsavedViewSettingsDialog,
+            teardownUnsavedViewDialogEnhancements,
             getCurrentViewKey,
             normalizePluginFavorites,
             togglePluginFavorite,
@@ -7749,6 +7801,162 @@
                 gap: 8px !important;
             }
 
+            /* Unsaved view settings native dialog guard */
+            [${UNSAVED_DISCARD_HIDDEN_ATTR}="1"] {
+                display: none !important;
+            }
+            [${UNSAVED_AUTO_HIDING_ATTR}="1"] {
+                opacity: 0 !important;
+                pointer-events: none !important;
+            }
+            [data-fbe-unsaved-footer="1"] {
+                display: flex !important;
+                flex-direction: row !important;
+                align-items: center !important;
+                justify-content: flex-end !important;
+                gap: 16px !important;
+                margin-top: 16px !important;
+            }
+            [${UNSAVED_SAVE_DANGER_ATTR}="1"],
+            [${UNSAVED_SAVE_DANGER_ATTR}="1"].ud__button--filled {
+                order: 2 !important;
+                margin: 0 !important;
+                height: 32px !important;
+                min-width: 92px !important;
+                padding: 0 16px !important;
+                border-radius: 6px !important;
+                background: #f54a45 !important;
+                background-color: #f54a45 !important;
+                border: 1px solid #f54a45 !important;
+                color: #ffffff !important;
+                font-size: 14px !important;
+                font-weight: 500 !important;
+                line-height: 1 !important;
+                box-sizing: border-box !important;
+            }
+            [${UNSAVED_SAVE_DANGER_ATTR}="1"]:hover,
+            [${UNSAVED_SAVE_DANGER_ATTR}="1"].ud__button--filled:hover {
+                background: #e03e39 !important;
+                background-color: #e03e39 !important;
+                border-color: #e03e39 !important;
+                color: #ffffff !important;
+            }
+            [${UNSAVED_SAVE_DANGER_ATTR}="1"]:active,
+            [${UNSAVED_SAVE_DANGER_ATTR}="1"].ud__button--filled:active {
+                background: #cf332f !important;
+                background-color: #cf332f !important;
+                border-color: #cf332f !important;
+                color: #ffffff !important;
+            }
+            .fbe-unsaved-personal-save-btn {
+                order: 1 !important;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                height: 32px;
+                min-width: 92px;
+                padding: 0 16px;
+                margin: 0;
+                border-radius: 6px;
+                border: 1px solid #2ea121;
+                background: #2ea121;
+                color: #ffffff;
+                font: 500 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                box-sizing: border-box;
+                cursor: pointer;
+                transition: background 0.15s ease, border-color 0.15s ease;
+            }
+            .fbe-unsaved-personal-save-btn:hover {
+                border-color: #25871a;
+                background: #25871a;
+            }
+            .fbe-unsaved-personal-save-btn:active {
+                border-color: #1f7316;
+                background: #1f7316;
+            }
+            .fbe-unsaved-view-warning {
+                margin: 14px 0 0;
+                padding: 11px 14px;
+                border-radius: 8px;
+                border: 1px solid #dee0e3;
+                background: #f5f6f7;
+                color: #1f2329;
+                text-align: left !important;
+                font: 12.5px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+            .fbe-unsaved-view-warning > div {
+                text-align: left !important;
+            }
+            .fbe-unsaved-view-warning strong {
+                font-weight: 600;
+            }
+            .fbe-unsaved-view-warning .is-personal {
+                color: #25871a;
+            }
+            .fbe-unsaved-view-warning .is-global {
+                color: #cb2634;
+            }
+            .fbe-unsaved-view-warning .fbe-unsaved-view-tip {
+                margin-top: 2px;
+                padding-top: 6px;
+                border-top: 1px dashed #dee0e3;
+                color: #646a73;
+                font-size: 12px;
+            }
+            body[theme-mode="dark"] .fbe-unsaved-view-warning,
+            [data-theme="dark"] .fbe-unsaved-view-warning {
+                border-color: rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.06);
+                color: #e5e6eb;
+            }
+            body[theme-mode="dark"] .fbe-unsaved-view-warning .is-personal,
+            [data-theme="dark"] .fbe-unsaved-view-warning .is-personal {
+                color: #62d256;
+            }
+            body[theme-mode="dark"] .fbe-unsaved-view-warning .is-global,
+            [data-theme="dark"] .fbe-unsaved-view-warning .is-global {
+                color: #ff8c87;
+            }
+            body[theme-mode="dark"] .fbe-unsaved-view-warning .fbe-unsaved-view-tip,
+            [data-theme="dark"] .fbe-unsaved-view-warning .fbe-unsaved-view-tip {
+                border-top-color: rgba(255, 255, 255, 0.12);
+                color: #a6abb3;
+            }
+            .fbe-unsaved-auto-check {
+                display: flex;
+                align-items: center;
+                gap: 7px;
+                margin: 10px 0 0;
+                padding: 0 2px;
+                color: #646a73;
+                font: 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                text-align: left !important;
+                cursor: pointer;
+                user-select: none;
+            }
+            .fbe-unsaved-auto-check input[type="checkbox"] {
+                width: 14px;
+                height: 14px;
+                margin: 0;
+                accent-color: #2ea121;
+                cursor: pointer;
+                flex-shrink: 0;
+            }
+            .fbe-unsaved-auto-check:hover {
+                color: #1f2329;
+            }
+            body[theme-mode="dark"] .fbe-unsaved-auto-check,
+            [data-theme="dark"] .fbe-unsaved-auto-check {
+                color: #a6abb3;
+            }
+            body[theme-mode="dark"] .fbe-unsaved-auto-check:hover,
+            [data-theme="dark"] .fbe-unsaved-auto-check:hover {
+                color: #e5e6eb;
+            }
+
             /* Field type selection assistant inside Add Field popover (#3) */
             .fbe-field-type-helper {
                 margin: 0 12px 6px;
@@ -9579,7 +9787,7 @@
         }
     }
 
-    function showModalDialog({ title, body, bodyHtml = '', danger = false, buttons = [] }) {
+    function showModalDialog({ title, body, bodyHtml = '', danger = false, buttons = [], onDismiss = null }) {
         closeActiveModal();
         ensureStyles();
 
@@ -9615,6 +9823,7 @@
                 event.preventDefault();
                 event.stopPropagation();
                 close();
+                if (typeof onDismiss === 'function') onDismiss();
             }
         };
 
@@ -9635,7 +9844,10 @@
         }
 
         overlay.addEventListener('click', (event) => {
-            if (event.target === overlay) close();
+            if (event.target === overlay) {
+                close();
+                if (typeof onDismiss === 'function') onDismiss();
+            }
         });
 
         card.append(titleEl, bodyEl, actions);
@@ -9667,6 +9879,264 @@
                 if (bypassSaveTarget === clickable) bypassSaveTarget = null;
             }, 50);
         }
+    }
+
+    function findNativeDialogCloseButton(dialogEl) {
+        if (!dialogEl || typeof dialogEl.querySelector !== 'function') return null;
+        return dialogEl.querySelector(
+            '.ud__dialog-close-btn, .ud__modal-close, .ud__dialog__close, button[aria-label="Close"], button[aria-label="关闭"]'
+        );
+    }
+
+    function performPersonalSaveAndProceed(dialogEl, fallbackDiscardBtn, { auto = false } = {}) {
+        if (!dialogEl) return false;
+        if (auto && dialogEl.hasAttribute(UNSAVED_AUTO_HANDLED_ATTR)) return false;
+        let res = null;
+        try {
+            res = captureCurrentWorkStateSnapshot();
+        } catch (err) {
+            if (!auto) showFbeToast(`个人保存失败：${err?.message || err}`);
+            else showFbeToast(`自动保存个人视图失败：${err?.message || err}，请手动选择保存方式`);
+            return false;
+        }
+        if (!res?.ok) {
+            if (!auto) showFbeToast(res?.message || '个人保存失败，请稍后重试');
+            else showFbeToast(`自动保存个人视图失败：${res?.message || '请手动选择保存方式'}`);
+            return false;
+        }
+        if (auto) {
+            dialogEl.setAttribute(UNSAVED_AUTO_HANDLED_ATTR, '1');
+            dialogEl.setAttribute(UNSAVED_AUTO_HIDING_ATTR, '1');
+        }
+        showFbeToast(auto ? '已自动保存个人视图（仅自己可见），已放行切换' : '已个人保存当前视图（仅自己可见），正在切换页面');
+        workStateUIHandles?.render?.();
+        const triggerLeave = () => {
+            const liveDiscardBtn = findUnsavedViewDialogButtons(dialogEl).discardBtn || fallbackDiscardBtn;
+            if (liveDiscardBtn && typeof liveDiscardBtn.click === 'function') {
+                liveDiscardBtn.click();
+            } else {
+                findNativeDialogCloseButton(dialogEl)?.click?.();
+            }
+        };
+        if (auto) {
+            setTimeout(() => {
+                if (dialogEl.isConnected !== false) triggerLeave();
+            }, 30);
+        } else {
+            triggerLeave();
+        }
+        return true;
+    }
+
+    function showEnableAutoSaveConfirmModal(dialogEl, discardBtn, checkbox) {
+        showModalDialog({
+            title: '开启「切页默认个人保存」',
+            body: '开启后，每次切换页面遇到「视图设置未保存」时，系统将自动把当前视图保存为个人快照并放行切换，不再弹出此提示。\n\n如需关闭该功能，请点击右下角「小助手」→「视图」→「视图与保护」，将「切页默认个人保存」关闭。',
+            danger: false,
+            onDismiss: () => {
+                if (checkbox) checkbox.checked = false;
+            },
+            buttons: [
+                {
+                    label: '取消',
+                    variant: 'secondary',
+                    onClick: () => {
+                        if (checkbox) checkbox.checked = false;
+                    },
+                },
+                {
+                    label: '确认开启',
+                    variant: 'primary',
+                    autoFocus: true,
+                    onClick: () => {
+                        if (checkbox) checkbox.checked = true;
+                        updateSettings({ autoSavePersonalViewOnLeave: true });
+                        showFbeToast('已开启「切页默认个人保存」，如需关闭请到配置页面「视图与保护」');
+                        if (!dialogEl.hasAttribute(UNSAVED_AUTO_HANDLED_ATTR)) {
+                            performPersonalSaveAndProceed(dialogEl, discardBtn, { auto: true });
+                        }
+                    },
+                },
+            ],
+        });
+    }
+
+    function isAutoSavePersonalViewEnabled() {
+        try {
+            return Boolean(settings && settings.autoSavePersonalViewOnLeave === true);
+        } catch {
+            return false;
+        }
+    }
+
+    function enhanceUnsavedViewSettingsDialog(dialogEl) {
+        if (!isUnsavedViewSettingsDialog(dialogEl)) return false;
+        const { discardBtn, saveBtn } = findUnsavedViewDialogButtons(dialogEl);
+        if (!saveBtn) return false;
+
+        if (isAutoSavePersonalViewEnabled() && !dialogEl.hasAttribute(UNSAVED_AUTO_HANDLED_ATTR)) {
+            const handled = performPersonalSaveAndProceed(dialogEl, discardBtn, { auto: true });
+            if (handled) return true;
+        }
+
+        dialogEl.setAttribute(UNSAVED_VIEW_DIALOG_ATTR, '1');
+
+        if (discardBtn && !discardBtn.hasAttribute(UNSAVED_DISCARD_HIDDEN_ATTR)) {
+            if (discardBtn.hasAttribute('tabindex')) {
+                discardBtn.dataset.fbeOrigTabindex = discardBtn.getAttribute('tabindex') || '';
+            }
+            discardBtn.setAttribute(UNSAVED_DISCARD_HIDDEN_ATTR, '1');
+            discardBtn.setAttribute('aria-hidden', 'true');
+            discardBtn.setAttribute('tabindex', '-1');
+        }
+
+        if (!saveBtn.hasAttribute(UNSAVED_SAVE_DANGER_ATTR)) {
+            saveBtn.dataset.fbeUnsavedTitleSet = '1';
+            saveBtn.dataset.fbeOrigTitle = saveBtn.hasAttribute('title') ? (saveBtn.getAttribute('title') || '') : '__FBE_NO_TITLE__';
+            saveBtn.dataset.fbeOrigText = saveBtn.textContent || '';
+            saveBtn.setAttribute(UNSAVED_SAVE_DANGER_ATTR, '1');
+            saveBtn.setAttribute('title', UNSAVED_VIEW_SAVE_TITLE);
+            saveBtn.textContent = '全局保存';
+        }
+
+        const btnParent = saveBtn.parentElement;
+        if (btnParent) {
+            btnParent.setAttribute('data-fbe-unsaved-footer', '1');
+        }
+        if (btnParent && !btnParent.querySelector?.('.fbe-unsaved-personal-save-btn')) {
+            const personalBtn = document.createElement('button');
+            personalBtn.type = 'button';
+            personalBtn.className = 'fbe-unsaved-personal-save-btn';
+            personalBtn.setAttribute('data-fbe-ui', '1');
+            personalBtn.textContent = '个人保存';
+            personalBtn.title = '先将当前视图保存到本机「视图设置」快照，再按「不保存」切走（不影响其他协作者）';
+            personalBtn.addEventListener?.('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                performPersonalSaveAndProceed(dialogEl, discardBtn, { auto: false });
+            });
+            btnParent.insertBefore(personalBtn, saveBtn);
+        }
+
+        if (!dialogEl.querySelector('.fbe-unsaved-view-warning')) {
+            const warning = document.createElement('div');
+            warning.className = 'fbe-unsaved-view-warning';
+            warning.setAttribute('data-fbe-ui', '1');
+            warning.setAttribute('role', 'alert');
+
+            const personalLine = document.createElement('div');
+            const personalLabel = document.createElement('strong');
+            personalLabel.className = 'is-personal';
+            personalLabel.textContent = '个人保存：';
+            const personalDesc = document.createTextNode ? document.createTextNode('仅保存到本机「视图设置」快照，自己随时恢复，不影响其他协作者。') : null;
+            personalLine.append(personalLabel);
+            if (personalDesc) personalLine.append(personalDesc);
+            else personalLine.textContent = '个人保存：仅保存到本机「视图设置」快照，自己随时恢复，不影响其他协作者。';
+
+            const globalLine = document.createElement('div');
+            const globalLabel = document.createElement('strong');
+            globalLabel.className = 'is-global';
+            globalLabel.textContent = '全局保存：';
+            const globalDesc = document.createTextNode ? document.createTextNode('点击「全局保存」将覆盖当前公共视图并同步给所有协作者，影响全员，请慎重操作。') : null;
+            globalLine.append(globalLabel);
+            if (globalDesc) globalLine.append(globalDesc);
+            else globalLine.textContent = '全局保存：点击「全局保存」将覆盖当前公共视图并同步给所有协作者，影响全员，请慎重操作。';
+
+            const tipLine = document.createElement('div');
+            tipLine.className = 'fbe-unsaved-view-tip';
+            tipLine.textContent = '如不想改动公共视图，请点击左侧绿色「个人保存」，或直接关闭此弹窗。';
+
+            warning.append(personalLine, globalLine, tipLine);
+
+            const autoCheckWrap = document.createElement('label');
+            autoCheckWrap.className = 'fbe-unsaved-auto-check';
+            autoCheckWrap.setAttribute('data-fbe-ui', '1');
+            const autoCheckbox = document.createElement('input');
+            autoCheckbox.type = 'checkbox';
+            autoCheckbox.className = 'fbe-unsaved-auto-check-input';
+            autoCheckbox.checked = isAutoSavePersonalViewEnabled();
+            autoCheckbox.addEventListener?.('change', () => {
+                if (autoCheckbox.checked) {
+                    autoCheckbox.checked = false;
+                    showEnableAutoSaveConfirmModal(dialogEl, discardBtn, autoCheckbox);
+                } else {
+                    updateSettings({ autoSavePersonalViewOnLeave: false });
+                }
+            });
+            const autoLabel = document.createElement('span');
+            autoLabel.textContent = '默认保存个人视图（下次切页自动保存并放行，不再弹窗）';
+            autoCheckWrap.append(autoCheckbox, autoLabel);
+
+            const footer = saveBtn.closest?.('.ud__dialog-footer, .ud__modal-footer, [class*="footer"]') || saveBtn.parentElement;
+            if (footer && footer.parentElement && dialogEl.contains(footer.parentElement)) {
+                footer.parentElement.insertBefore(warning, footer);
+                footer.parentElement.insertBefore(autoCheckWrap, footer);
+            } else {
+                dialogEl.append(warning, autoCheckWrap);
+            }
+        }
+        return true;
+    }
+
+    function teardownUnsavedViewDialogEnhancements() {
+        document.querySelectorAll('.fbe-unsaved-view-warning, .fbe-unsaved-auto-check, .fbe-unsaved-personal-save-btn').forEach(el => el.remove());
+        document.querySelectorAll(`[${UNSAVED_AUTO_HANDLED_ATTR}="1"]`).forEach(el => {
+            el.removeAttribute(UNSAVED_AUTO_HANDLED_ATTR);
+        });
+        document.querySelectorAll(`[${UNSAVED_AUTO_HIDING_ATTR}="1"]`).forEach(el => {
+            el.removeAttribute(UNSAVED_AUTO_HIDING_ATTR);
+        });
+        document.querySelectorAll('[data-fbe-unsaved-footer="1"]').forEach(el => {
+            el.removeAttribute('data-fbe-unsaved-footer');
+        });
+        document.querySelectorAll(`[${UNSAVED_DISCARD_HIDDEN_ATTR}="1"]`).forEach(el => {
+            el.removeAttribute(UNSAVED_DISCARD_HIDDEN_ATTR);
+            el.removeAttribute('aria-hidden');
+            if (el.dataset.fbeOrigTabindex !== undefined) {
+                el.setAttribute('tabindex', el.dataset.fbeOrigTabindex);
+                delete el.dataset.fbeOrigTabindex;
+            } else {
+                el.removeAttribute('tabindex');
+            }
+        });
+        document.querySelectorAll(`[${UNSAVED_SAVE_DANGER_ATTR}="1"]`).forEach(el => {
+            el.removeAttribute(UNSAVED_SAVE_DANGER_ATTR);
+            if (el.dataset.fbeUnsavedTitleSet === '1') {
+                const orig = el.dataset.fbeOrigTitle;
+                if (orig === '__FBE_NO_TITLE__') el.removeAttribute('title');
+                else if (orig !== undefined) el.setAttribute('title', orig);
+                if (el.dataset.fbeOrigText !== undefined) {
+                    el.textContent = el.dataset.fbeOrigText;
+                    delete el.dataset.fbeOrigText;
+                }
+                delete el.dataset.fbeUnsavedTitleSet;
+                delete el.dataset.fbeOrigTitle;
+            }
+        });
+        document.querySelectorAll(`[${UNSAVED_VIEW_DIALOG_ATTR}="1"]`).forEach(el => {
+            el.removeAttribute(UNSAVED_VIEW_DIALOG_ATTR);
+        });
+    }
+
+    function scanAndEnhanceUnsavedViewDialogs() {
+        if (!settings.viewGuard || !document.body) return 0;
+        const dialogs = document.querySelectorAll('.ud__dialog, .ud__modal, [role="dialog"], [role="alertdialog"]');
+        let count = 0;
+        for (const dialog of dialogs) {
+            if (isFbeUiElement(dialog) || !isElementVisible(dialog)) continue;
+            if (enhanceUnsavedViewSettingsDialog(dialog)) count += 1;
+        }
+        return count;
+    }
+
+    let unsavedViewDialogScanScheduled = false;
+    function scheduleUnsavedViewDialogScan() {
+        if (!settings.viewGuard || unsavedViewDialogScanScheduled) return;
+        unsavedViewDialogScanScheduled = true;
+        requestAnimationFrame(() => {
+            unsavedViewDialogScanScheduled = false;
+            scanAndEnhanceUnsavedViewDialogs();
+        });
     }
 
     function showViewSaveConfirmModal(info) {
@@ -10076,7 +10546,8 @@
         impactScanScheduled = true;
         requestAnimationFrame(() => {
             impactScanScheduled = false;
-            scanAndInjectImpactHints();
+            scanAndEnhanceUnsavedViewDialogs();
+        scanAndInjectImpactHints();
         });
     }
 
@@ -13640,6 +14111,7 @@
         const BRAND_SPARKLE_SVG = '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 1.6l1.7 5.2 5.2 1.7-5.2 1.7L10 15.4l-1.7-5.2-5.2-1.7 5.2-1.7z"/><path d="M15.8 12.6l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" opacity=".82"/></svg>';
         const FEATURE_ICON_SVGS = {
             viewGuard: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.2l5.8 2.2v4.3c0 3.7-2.5 6.4-5.8 7.2-3.3-.8-5.8-3.5-5.8-7.2V4.4z"/><path d="M6.6 9.1l1.7 1.7 3.3-3.4"/></svg>',
+            autoSavePersonalViewOnLeave: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 3.4h8.6l2.6 2.6v8.6a1.4 1.4 0 0 1-1.4 1.4H4.8a1.4 1.4 0 0 1-1.4-1.4z"/><path d="M6.2 3.4v3.4h4.8V3.4"/><path d="M6.5 11.8l1.8 1.8 3.4-3.4"/></svg>',
             filterSnapshots: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 3.8h12.4l-4.8 5.4v4.2l-2.8 1.5V9.2z"/></svg>',
             filterOnlyVisibleFields: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9s2.7-4.5 7-4.5S16 9 16 9s-2.7 4.5-7 4.5S2 9 2 9z"/><circle cx="9" cy="9" r="2.1"/></svg>',
             textHoverPreview: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="3.4" width="12.8" height="11.2" rx="2.2"/><path d="M5.6 7h6.8M5.6 10.6h4.2"/></svg>',
@@ -14811,6 +15283,9 @@
         }
         if (!settings.viewGuard) {
             closeActiveModal();
+            teardownUnsavedViewDialogEnhancements();
+        } else {
+            scheduleUnsavedViewDialogScan();
         }
         if (!settings.fieldConfigOnlyVisible) {
             teardownAllFieldConfigPanels();
@@ -14925,6 +15400,13 @@
                     if (settings.filterOnlyVisibleFields) {
                         scheduleFilterFieldPickerScan();
                     }
+                    if (settings.viewGuard) {
+                        if (node.matches?.('.ud__dialog, .ud__modal, [role="dialog"], [role="alertdialog"]') || node.querySelector?.('.ud__dialog, .ud__modal, [role="dialog"], [role="alertdialog"]')) {
+                            scanAndEnhanceUnsavedViewDialogs();
+                        } else {
+                            scheduleUnsavedViewDialogScan();
+                        }
+                    }
                     if (settings.impactScopeHints) {
                         scheduleImpactHintsScan();
                     }
@@ -14968,6 +15450,7 @@
         scanAndInjectFilterSnapshotPanel();
         applyPersonalFilterCollapse();
         scanFilterVisibleFieldControls();
+        scanAndEnhanceUnsavedViewDialogs();
         scanAndInjectImpactHints();
         scanAndInjectFieldTypeHelper();
         scanRecordDetailDrawer();
