@@ -781,14 +781,46 @@ test("115 只落地部分文件时即使文件名被改名也保留原包", asyn
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 0);
 });
 
-test("原压缩包移入回收站失败时保留原包并提示，不报告为删除成功", async () => {
-    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, {rejectArchiveDelete: true});
+test("原压缩包移入回收站失败时保留原包并提示，不报告为删除成功，继续整理可重试删除", async () => {
+    const options = {rejectArchiveDelete: true};
+    const batch = startScript("电影.zip", {"": [file("电影.mp4")]}, options);
     await batch.click(true);
     assert.deepEqual(batch.alerts, []);
     assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
     assert.equal(batch.cloud.get("root").some(item => item.archive), true);
-    assert.match(batch.progress.at(-1), /已解压，原包保留/);
+    assert.match(batch.progress.at(-1), /已解压，原包保留.*删除被拒绝.*继续整理/);
+    assert.match(batch.progress.at(-1), /1 个待整理/);
+    assert.doesNotMatch(batch.progress.at(-1), /1 个完成/);
     assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 1);
+    assert.equal(batch.storage.size, 1);
+
+    options.rejectArchiveDelete = false;
+    await batch.clickResumeButton();
+    assert.deepEqual(batch.alerts, []);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/rb/delete")).length, 2);
+    assert.equal(batch.storage.size, 0);
+});
+
+test("单视频清理临时目录后删除原包失败时，继续整理不再检查已清理目录", async () => {
+    const options = {rejectArchiveDelete: true};
+    const batch = startScript("电影.zip", {"": [file("异名.mp4"), file("说明.xlsx")]}, options);
+    await batch.click(true);
+    assert.deepEqual(batch.alerts, []);
+    assert.deepEqual(batch.tree(), {"电影.mp4": "file"});
+    assert.equal(batch.cloud.get("root").some(item => item.archive), true);
+    assert.match(batch.progress.at(-1), /已解压，原包保留.*删除被拒绝.*继续整理/);
+    assert.equal(batch.storage.size, 1);
+    const categoryCallsBefore = batch.calls.filter(call => call.url.endsWith("/category/get")).length;
+
+    options.rejectArchiveDelete = false;
+    await batch.clickResumeButton();
+    assert.deepEqual(batch.alerts, []);
+    assert.equal(batch.cloud.get("root").some(item => item.archive), false);
+    assert.equal(batch.taskEvents.filter(([stage]) => stage === "submitted").length, 1);
+    assert.equal(batch.calls.filter(call => call.url.endsWith("/category/get")).length, categoryCallsBefore);
+    assert.equal(batch.storage.size, 0);
 });
 
 const failures = [
@@ -1119,7 +1151,9 @@ test("临时目录里另有文件夹时保留该目录，即使视频已经成�
     await batch.click(true);
     assert.deepEqual(batch.alerts, []);
     assert.deepEqual(batch.tree(), {"电影.mp4": "file", "解压临时-test": {"其他目录": {}}});
-    assert.match(batch.progress.at(-1), /临时目录待清理/);
+    assert.match(batch.progress.at(-1), /临时目录待清理.*临时目录非空（文件 0，文件夹 1）.*继续整理/);
+    assert.match(batch.progress.at(-1), /1 个待整理/);
+    assert.equal(batch.storage.size, 1);
     assert.ok(!batch.calls.some(call => call.url.endsWith("/rb/delete")));
 });
 

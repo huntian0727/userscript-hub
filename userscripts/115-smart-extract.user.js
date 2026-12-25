@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         115批量解压 · 智能规则版
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.20.3
+// @version      2026.12.26.1
 // @description  按内容解压和命名，支持逐一解压勾选的压缩包和中断后继续整理；确认解压结果落地后自动删除源压缩包，兼容 115 改名和截断文件名，工具栏可清空或打开回收站，安全密钥本地保存。
 // @author       apwep
 // @match        https://115.com/*
@@ -919,9 +919,9 @@
             if (!verified) {
                 throw new Error("尚未确认目标目录中的解压结果，原压缩包已保留，可稍后点「继续整理」");
             }
-            const status = await finishArchive(archive, 100);
-            writeStagingJob(archive, null);
-            return status;
+            const result = await finishArchive(archive, 100);
+            if (result.completed) writeStagingJob(archive, null);
+            return result;
         }
         return finishStagedJob(archive, job, onProgress);
     }
@@ -956,15 +956,28 @@
             }
         }
 
-        const cleaned = await waitForVisibleResult(() => removeEmptyOutputFolder(cid, job.targetCid), {attempts: 3});
-        if (!cleaned) {
-            console.warn("解压结果已移回，无法清理临时目录", job.folderName);
-            writeStagingJob(archive, null);
-            return "已解压，临时目录待清理，原包保留";
+        if (!job.cleaned) {
+            let cleanupReason = "";
+            const cleaned = await waitForVisibleResult(
+                () => removeEmptyOutputFolder(cid, job.targetCid, reason => { cleanupReason = reason; }),
+                {attempts: 3}
+            );
+            if (!cleaned) {
+                console.warn("解压结果已移回，无法清理临时目录", job.folderName, cleanupReason);
+                return {
+                    status: "已解压，临时目录待清理，原包保留",
+                    completed: false,
+                    resume: true,
+                    errorMessage: (cleanupReason || "暂时无法确认临时目录为空或清理失败") +
+                        "，目标目录「" + job.folderName + "」与原压缩包已保留，可稍后点「继续整理」"
+                };
+            }
+            job.cleaned = true;
+            writeStagingJob(archive, job);
         }
-        const status = await finishArchive(archive, 100);
-        writeStagingJob(archive, null);
-        return status;
+        const result = await finishArchive(archive, 100);
+        if (result.completed) writeStagingJob(archive, null);
+        return result;
     }
 
     async function extractArchive(archive, onProgress, prepare) {
@@ -1038,27 +1051,47 @@
     }
 
     async function finishArchive(archive, status) {
-        if (!archive.fid) return "已解压，原包保留";
+        if (!archive.fid) {
+            return {
+                status: "已解压，原包保留",
+                completed: false,
+                resume: true,
+                errorMessage: "无法读取源压缩包的文件编号，原压缩包已保留"
+            };
+        }
         try {
             requireSuccess(await deleteFiles(archive.cid, [archive.fid]), "无法将原压缩包移入回收站");
         } catch (error) {
             console.warn(archive.file_name, error);
-            return "已解压，原包保留";
+            const reason = error?.message || "无法将原压缩包移入回收站";
+            return {
+                status: "已解压，原包保留",
+                completed: false,
+                resume: true,
+                errorMessage: reason + "，原压缩包已保留，可稍后点「继续整理」重试删除"
+            };
         }
-        return status;
+        return {status, completed: true};
     }
 
-    async function removeEmptyOutputFolder(parent, cid) {
+    async function removeEmptyOutputFolder(parent, cid, onReason) {
         try {
             const response = await request115("检查临时目录是否为空", "//webapi.115.com/category/get", {aid: 1, cid});
             const count = response.count ?? response.data?.count;
             const folderCount = response.folder_count ?? response.data?.folder_count;
-            if (response.state === false || response.state === 0 ||
-                ![0, "0"].includes(count) || ![0, "0"].includes(folderCount)) return false;
+            if (response.state === false || response.state === 0) {
+                onReason?.(response.message || response.error || "无法检查临时目录是否为空");
+                return false;
+            }
+            if (![0, "0"].includes(count) || ![0, "0"].includes(folderCount)) {
+                onReason?.("临时目录非空（文件 " + (count ?? "未知") + "，文件夹 " + (folderCount ?? "未知") + "）");
+                return false;
+            }
             requireSuccess(await deleteFiles(parent, [cid]), "无法清理空的解压目录");
             return true;
         } catch (error) {
             console.warn("空目录检查或清理失败", error);
+            onReason?.(error?.message || "空目录检查或清理失败");
             return false;
         }
     }
@@ -1081,7 +1114,8 @@
             else if (item.completed) completed++;
             else if (item.status === "失败") failed++;
             else if (item.status === "已跳过") skipped++;
-            else if (item.status === "已解压，待整理") needsWork++;
+            else if (item.status === "已解压，待整理" || item.status === "已解压，原包保留" ||
+                item.status === "已解压，临时目录待清理，原包保留") needsWork++;
         }
         const active = unziplist.get(activePickCode);
         const activeLabel = typeof active?.status === "number" ? "解压 " + active.status + "%" : "1 个处理中";
@@ -1266,11 +1300,19 @@
                         }, prepare);
                     };
                     const locks = window.navigator?.locks;
-                    item.status = locks ? await locks.request(stagingJobPrefix + pickCode, {ifAvailable: true}, lock => {
+                    const result = locks ? await locks.request(stagingJobPrefix + pickCode, {ifAvailable: true}, lock => {
                         if (!lock) throw new Error("另一个标签页正在处理这个压缩包");
                         return runExtraction();
                     }) : await runExtraction();
-                    item.completed = true;
+                    if (result && typeof result === "object") {
+                        item.status = result.status;
+                        item.completed = Boolean(result.completed);
+                        if (result.errorMessage) item.errorMessage = result.errorMessage;
+                        if (result.resume && readStagingJob(archive)) item.resumeLabel = "继续整理";
+                    } else {
+                        item.status = result;
+                        item.completed = true;
+                    }
                 } catch (error) {
                     if (error.name === "AbortError") {
                         item.status = "已跳过";
