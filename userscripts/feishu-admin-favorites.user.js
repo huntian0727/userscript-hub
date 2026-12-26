@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         飞书管理后台 · 我的常用
 // @namespace    feishu-admin-favorites.local
-// @version      0.20.3
+// @version      0.20.4
 // @description  飞书后台辅助工具，支持 AI 额度查询、用量日志与策略日志筛选、邮件日志详情快速预览与全量状态筛选、技能管理与插件管理四级菜单嵌入豆包开放平台页面、一键检查更新、常用入口、侧栏管理、GitHub 自动同步及开发者后台的自动版本发布。
 // @match        https://baili-pharm.feishu.cn/admin*
 // @match        https://admin.doubao.com/*
@@ -6153,8 +6153,18 @@
     const menuRow = `[${menuPathAttribute}]`;
     const hiddenAttribute = 'data-feishu-favorites-hidden-menu';
     const checkboxClass = 'feishu-favorites-hide-checkbox';
+    const sidebarToggleBarClass = 'feishu-favorites-sidebar-toggle-bar';
+    const sidebarToggleClass = 'feishu-favorites-sidebar-toggle';
+    const sidebarEyeIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.3-4.5 6.5-4.5S14.5 8 14.5 8s-2.3 4.5-6.5 4.5S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></svg>';
+    const sidebarEyeOffIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2l12 12"/><path d="M6.6 6.6A2 2 0 0 0 9.4 9.4"/><path d="M4.2 4.3C2.6 5.4 1.5 8 1.5 8s2.3 4.5 6.5 4.5c1.3 0 2.4-.3 3.4-.9"/><path d="M9.7 3.7C9.2 3.6 8.6 3.5 8 3.5c4.2 0 6.5 4.5 6.5 4.5s-.6 1.2-1.8 2.4"/></svg>';
     let menuChanges = null;
     let sidebar = null;
+    let sidebarToggleBar = null;
+    let sidebarToggleButton = null;
+    let sidebarToggleIcon = null;
+    let sidebarToggleLabel = null;
+    let sidebarResizeObserver = null;
+    let observedSidebarForResize = null;
     let hiddenNodes = new Set();
     const menuCheckboxes = new Map();
     let managing = false;
@@ -6431,6 +6441,69 @@
         checkbox.title = `隐藏 ${name}`;
     }
 
+    function toggleMenuFiltering() {
+        GM_setValue(menuFilterKey, !menuFilteringIsEnabled());
+        status.textContent = '';
+        refreshSidebar();
+        scheduleChangeAutoSync();
+    }
+
+    function updateSidebarToggleCollapse() {
+        if (!sidebar || !sidebarToggleBar) return;
+        const width = sidebar.getBoundingClientRect?.().width ?? sidebar.clientWidth ?? 0;
+        const collapsed = width > 0 && width < 120;
+        if (collapsed) sidebarToggleBar.setAttribute('data-collapsed', 'true');
+        else sidebarToggleBar.removeAttribute('data-collapsed');
+    }
+
+    function ensureSidebarToggle(selectionCount, filtering) {
+        if (!sidebar) return;
+        if (!sidebarToggleBar) {
+            sidebarToggleBar = document.createElement('div');
+            sidebarToggleBar.className = sidebarToggleBarClass;
+            sidebarToggleBar.setAttribute('data-feishu-favorites-sidebar-toggle', '1');
+            sidebarToggleButton = document.createElement('button');
+            sidebarToggleButton.type = 'button';
+            sidebarToggleButton.className = sidebarToggleClass;
+            sidebarToggleButton.setAttribute('role', 'switch');
+            sidebarToggleIcon = document.createElement('span');
+            sidebarToggleIcon.className = `${sidebarToggleClass}-icon`;
+            sidebarToggleLabel = document.createElement('span');
+            sidebarToggleLabel.className = `${sidebarToggleClass}-label`;
+            const track = document.createElement('span');
+            track.className = `${sidebarToggleClass}-track`;
+            track.setAttribute('aria-hidden', 'true');
+            sidebarToggleButton.append(sidebarToggleIcon, sidebarToggleLabel, track);
+            sidebarToggleButton.addEventListener('click', event => {
+                event.stopPropagation();
+                toggleMenuFiltering();
+            });
+            sidebarToggleBar.append(sidebarToggleButton);
+        }
+        if (sidebarToggleBar.parentElement !== sidebar) sidebar.append(sidebarToggleBar);
+        if (typeof ResizeObserver === 'function' && observedSidebarForResize !== sidebar) {
+            sidebarResizeObserver?.disconnect();
+            sidebarResizeObserver = new ResizeObserver(() => updateSidebarToggleCollapse());
+            sidebarResizeObserver.observe(sidebar);
+            observedSidebarForResize = sidebar;
+        }
+        sidebarToggleBar.hidden = selectionCount === 0;
+        sidebarToggleButton.setAttribute('aria-checked', String(filtering));
+        const labelText = filtering ? '精简侧栏' : '完整侧栏';
+        if (sidebarToggleLabel.textContent !== labelText) sidebarToggleLabel.textContent = labelText;
+        const nextIcon = filtering ? sidebarEyeOffIcon : sidebarEyeIcon;
+        if (sidebarToggleIcon.dataset.state !== (filtering ? 'on' : 'off')) {
+            sidebarToggleIcon.dataset.state = filtering ? 'on' : 'off';
+            sidebarToggleIcon.innerHTML = nextIcon;
+        }
+        const tip = filtering
+            ? `精简侧栏 · 已隐藏 ${selectionCount} 条规则，点击显示完整侧栏`
+            : `完整侧栏 · 保留 ${selectionCount} 条规则，点击恢复精简侧栏`;
+        sidebarToggleButton.title = tip;
+        sidebarToggleButton.setAttribute('aria-label', tip);
+        updateSidebarToggleCollapse();
+    }
+
     function refreshSidebar() {
         sidebar = document.getElementById(sidebarId);
         const rows = sidebar?.querySelectorAll(menuRow) ?? [];
@@ -6479,6 +6552,7 @@
         filterDetail.textContent = filtering
             ? `已启用 · ${selection.size} 条隐藏规则`
             : `显示完整侧栏 · 保留 ${selection.size} 条规则`;
+        ensureSidebarToggle(selection.size, filtering);
         if (menuChanges) {
             const help = rows.length
                 ? '在左侧勾选要隐藏的菜单。可以展开分组，单独勾选子菜单。'
@@ -6511,13 +6585,48 @@
             display: inline-block; flex: 0 0 15px; inline-size: 15px; block-size: 15px;
             margin: 0 0 0 auto; cursor: pointer; accent-color: #245bdb; align-self: center;
         }
+        #${sidebarId} .${sidebarToggleBarClass} {
+            position: sticky; bottom: 0; left: 0; right: 0; z-index: 20; flex: 0 0 auto;
+            padding: 8px 12px; background: #fff; border-top: 1px solid rgba(31, 35, 41, 0.08);
+            box-sizing: border-box;
+        }
+        #${sidebarId} .${sidebarToggleBarClass}[hidden] { display: none !important; }
+        #${sidebarId} .${sidebarToggleClass} {
+            display: flex; align-items: center; gap: 8px; width: 100%; height: 32px;
+            padding: 0 8px; border: 0; border-radius: 6px; background: transparent;
+            color: #4e5969; font: inherit; font-size: 12px; font-weight: 500; line-height: 1;
+            cursor: pointer; box-sizing: border-box; transition: background-color 0.15s ease, color 0.15s ease;
+        }
+        #${sidebarId} .${sidebarToggleClass}:hover { background: rgba(31, 35, 41, 0.06); color: #1f2329; }
+        #${sidebarId} .${sidebarToggleClass}:focus-visible { outline: 2px solid #245bdb; outline-offset: -2px; }
+        #${sidebarId} .${sidebarToggleClass}-icon { display: inline-flex; flex: 0 0 16px; width: 16px; height: 16px; }
+        #${sidebarId} .${sidebarToggleClass}-icon svg { width: 16px; height: 16px; display: block; }
+        #${sidebarId} .${sidebarToggleClass}-label { flex: 1 1 auto; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #${sidebarId} .${sidebarToggleClass}-track {
+            position: relative; flex: 0 0 28px; width: 28px; height: 16px; border-radius: 999px;
+            background: #d0d3d6; transition: background-color 0.15s ease;
+        }
+        #${sidebarId} .${sidebarToggleClass}-track::after {
+            content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+            border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+            transition: transform 0.15s ease;
+        }
+        #${sidebarId} .${sidebarToggleClass}[aria-checked="true"] .${sidebarToggleClass}-track { background: #245bdb; }
+        #${sidebarId} .${sidebarToggleClass}[aria-checked="true"] .${sidebarToggleClass}-track::after { transform: translateX(12px); }
+        #${sidebarId} .${sidebarToggleBarClass}[data-collapsed="true"] { padding: 8px 4px; }
+        #${sidebarId} .${sidebarToggleBarClass}[data-collapsed="true"] .${sidebarToggleClass} { justify-content: center; padding: 0; }
+        #${sidebarId} .${sidebarToggleBarClass}[data-collapsed="true"] .${sidebarToggleClass}-label,
+        #${sidebarId} .${sidebarToggleBarClass}[data-collapsed="true"] .${sidebarToggleClass}-track { display: none; }
     `;
     document.head.append(sidebarStyle);
     refreshSidebar();
 
     new MutationObserver(records => {
         if (sidebar !== document.getElementById(sidebarId) ||
-            records.some(record => sidebar?.contains(record.target))) refreshSidebar();
+            records.some(record =>
+                sidebar?.contains(record.target) &&
+                !(sidebarToggleBar && (record.target === sidebarToggleBar || sidebarToggleBar.contains(record.target)))
+            )) refreshSidebar();
     }).observe(document.getElementById('app') ?? document.body, {
         subtree: true,
         childList: true,
@@ -6532,12 +6641,7 @@
         showMenuEditing(true);
         root.querySelector('.save-menus').focus();
     });
-    filterSwitch.addEventListener('click', () => {
-        GM_setValue(menuFilterKey, !menuFilteringIsEnabled());
-        status.textContent = '';
-        refreshSidebar();
-        scheduleChangeAutoSync();
-    });
+    filterSwitch.addEventListener('click', toggleMenuFiltering);
     root.querySelector('.cancel-menus').addEventListener('click', () => finishMenuEditing());
     root.querySelector('.save-menus').addEventListener('click', () => {
         GM_setValue(menuKey, [...selectedMenus()]);
