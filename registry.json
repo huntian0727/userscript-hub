@@ -100,6 +100,14 @@
       "enabled": true
     },
     {
+      "id": "feishu-admin-verification-helper",
+      "displayName": "飞书管理后台邮箱验证码助手",
+      "description": "飞书管理后台二次验证邮箱验证码自动获取与填写（纯飞书收件箱直读，按需后台静默打开邮箱取码并自动关闭，不会自动提交）。支持完整日期/相对时间解析，防止旧邮件或首批无精确时间邮件误填。",
+      "source": "userscripts/feishu-admin-verification-helper.user.js",
+      "channel": "正式发布 · v2.2.0",
+      "enabled": true
+    },
+    {
       "id": "feishu-bitable-enhance",
       "displayName": "飞书多维表格增强助手",
       "description": "按整份多维表独立设置增强助手，所有子表与视图共用开关。支持新表默认设置，停用保留个人配置。",
