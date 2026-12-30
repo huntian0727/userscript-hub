@@ -15,7 +15,7 @@
 | 脚本 | 当前状态 |
 |---|---|
 | [98堂搜索加强版 v1.9.9](https://huntian0727.github.io/userscript-hub/userscripts/98tang-search-enhanced.user.js) | 修复搜索历史「继续上次位置」触发原站搜索过期；补齐遇到过期时支持一键「续期并继续补齐」并保留已缓存结果 |
-| [98堂_资源一键快速下载(115) v1.15.17](https://huntian0727.github.io/userscript-hub/userscripts/98tang-115-download.user.js) | 下载成功与重命名后自动刷新 115 目录；整合统一「设置」面板（含下载时同时复制主题开关） |
+| [98堂_资源一键快速下载(115) v1.15.18](https://huntian0727.github.io/userscript-hub/userscripts/98tang-115-download.user.js) | 下载成功 3000ms 后与重命名后优先点击面包屑当前目录（如「云下载」）刷新（兼容同源 iframe） |
 | [115批量解压 · 智能规则版 v2026.12.26.1](https://huntian0727.github.io/userscript-hub/userscripts/115-smart-extract.user.js) | 支持实时队列与目录同名核对；确认解压成功后自动删除源压缩包，原包保留或临时目录待清理时显示具体原因并支持「继续整理」重试 |
 | [115 多画面播放器 · 随机探索 v2.0](https://huntian0727.github.io/userscript-hub/userscripts/115-multiview-random-v2.user.js) | 正式版，支持指定文件夹关键词搜索 |
 | [视频宇宙 v0.1.0 历史快照](history/115-video-universe/0.1.0.user.js) | 2D 首个试点，独立归档供回滚 |

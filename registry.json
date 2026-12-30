@@ -36,7 +36,7 @@
     {
       "id": "98tang-115-download",
       "source": "userscripts/98tang-115-download.user.js",
-      "channel": "正式版 · v1.15.17 下载与重命名后自动刷新115目录",
+      "channel": "正式版 · v1.15.18 改用面包屑当前目录刷新，下载延迟 3000ms",
       "enabled": true
     },
     {

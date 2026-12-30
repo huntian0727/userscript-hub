@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.17
+// @version      1.15.18
 // @description  一键115下载、复制主题、统一设置（含下载时同时复制主题、115目录与主题规则）、下载与重命名后自动刷新115目录、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
@@ -1102,8 +1102,10 @@
   }
 
   const webFolderRefreshKey = 'webFolderRefreshV1'
+  const downloadRefreshDelayMs = 3000
   const copyTopicOnDownloadKey = 'copyTopicOnDownload'
   const pending115Renames = new Set()
+  const localRefreshState = { lastAt: 0, lastNonce: '' }
   let folderRefreshTimer = null
 
   function emit115FolderRefresh(folderId, userId = '') {
@@ -1120,23 +1122,60 @@
     } catch (_) {}
   }
 
+  function getSharedRefreshState() {
+    let host = window
+    try {
+      const candidate = typeof unsafeWindow !== 'undefined' ? (unsafeWindow.top || unsafeWindow) : window.top
+      if (candidate) host = candidate
+    } catch (_) {}
+    try {
+      if (!host.__tm115RefreshState) host.__tm115RefreshState = { lastAt: 0, lastNonce: '' }
+      return host.__tm115RefreshState
+    } catch (_) {
+      return localRefreshState
+    }
+  }
+
+  function getReachable115Docs() {
+    const docs = []
+    const add = (doc) => { if (doc && !docs.includes(doc)) docs.push(doc) }
+    add(document)
+    for (const frame of document.querySelectorAll('iframe')) {
+      try { add(frame.contentDocument) } catch (_) {}
+    }
+    try {
+      if (window.top && window.top !== window) add(window.top.document)
+    } catch (_) {}
+    return docs
+  }
+
   function getCurrent115FolderId() {
-    const row = document.querySelector('.list-contents li[file_type], #js_data_list li[file_type], li[file_type="1"][cid], li[file_type="0"][p_id]')
-    if (row) {
+    const docs = getReachable115Docs()
+    for (const doc of docs) {
+      const row = doc.querySelector('.list-contents li[file_type], #js_data_list li[file_type], li[file_type="1"][cid], li[file_type="0"][p_id]')
+      if (!row) continue
       const cid = row.getAttribute('file_type') === '0'
         ? row.getAttribute('p_id')
         : row.getAttribute('cid')
       if (isWebId(String(cid ?? '').trim())) return String(cid).trim()
     }
-    const crumbs = document.querySelectorAll('.file-path a')
-    for (let i = crumbs.length - 1; i >= 0; i--) {
-      const link = crumbs[i]
-      const attrCid = String(link.getAttribute('cid') ?? link.getAttribute('cate_id') ?? '').trim()
-      if (isWebId(attrCid)) return attrCid
-      const match = String(link.getAttribute('href') || '').match(/[?&]cid=(\d+)/)
-      if (match && isWebId(match[1])) return match[1]
+    for (const doc of docs) {
+      const crumbs = doc.querySelectorAll('.file-path a')
+      for (let i = crumbs.length - 1; i >= 0; i--) {
+        const link = crumbs[i]
+        const attrCid = String(link.getAttribute('cid') ?? link.getAttribute('cate_id') ?? '').trim()
+        if (isWebId(attrCid)) return attrCid
+        const match = String(link.getAttribute('href') || '').match(/[?&]cid=(\d+)/)
+        if (match && isWebId(match[1])) return match[1]
+      }
     }
-    const windows = window.top !== window ? [window, window.top] : [window]
+    const windows = []
+    const addWin = (win) => { if (win && !windows.includes(win)) windows.push(win) }
+    addWin(window)
+    for (const frame of document.querySelectorAll('iframe')) {
+      try { addWin(frame.contentWindow) } catch (_) {}
+    }
+    try { if (window.top && window.top !== window) addWin(window.top) } catch (_) {}
     for (const win of windows) {
       try {
         const cid = new URLSearchParams(win.location.search).get('cid')
@@ -1152,16 +1191,33 @@
     return ''
   }
 
-  function hasChildFileListFrame() {
-    if (document.querySelector('.list-contents, .list-thumb, #js_data_list, .file-opr, .file-opt')) return false
-    for (const frame of document.querySelectorAll('iframe')) {
-      try {
-        if (frame.contentDocument?.querySelector('.list-contents, .list-thumb, #js_data_list, .file-opr, .file-opt')) {
-          return true
+  function find115BreadcrumbRefreshTarget() {
+    const breadcrumbSelectors = [
+      '#js_top_header_file_path_box .top-file-path > .file-path',
+      '.list-topheader .top-file-path > .file-path',
+      '.file-path',
+    ]
+    for (const doc of getReachable115Docs()) {
+      for (const selector of breadcrumbSelectors) {
+        for (const container of doc.querySelectorAll(selector)) {
+          if (!container.getClientRects?.().length) continue
+          const candidates = [...container.querySelectorAll('a, button, span, em')]
+            .filter((node) => {
+              if (node.closest(addonOwnUI)) return false
+              if (!node.getClientRects?.().length) return false
+              const text = (node.textContent || '').trim()
+              if (!text || /^[>›\/\\»|·]+$/.test(text)) return false
+              if (node.querySelector('a, button')) return false
+              return true
+            })
+          if (!candidates.length) continue
+          const last = candidates[candidates.length - 1]
+          const interactive = last.closest('a, button')
+          return interactive && container.contains(interactive) ? interactive : last
         }
-      } catch (_) {}
+      }
     }
-    return false
+    return null
   }
 
   function find115RefreshButton() {
@@ -1173,24 +1229,32 @@
       'a[title="刷新"]',
       'button[title="刷新"]',
     ]
-    for (const selector of selectors) {
-      for (const node of document.querySelectorAll(selector)) {
-        if (node.closest(addonOwnUI)) continue
-        if (node.getClientRects?.().length > 0) return node
+    for (const doc of getReachable115Docs()) {
+      for (const selector of selectors) {
+        for (const node of doc.querySelectorAll(selector)) {
+          if (node.closest(addonOwnUI)) continue
+          if (node.getClientRects?.().length > 0) return node
+        }
       }
     }
     return null
   }
 
   function refresh115DirectoryList() {
-    if (hasChildFileListFrame()) return 'delegated'
+    const breadcrumb = find115BreadcrumbRefreshTarget()
+    if (breadcrumb) {
+      breadcrumb.click()
+      return 'breadcrumb'
+    }
     const button = find115RefreshButton()
     if (button) {
       button.click()
       return 'button'
     }
-    const unzipDialog = document.querySelector('.unzip-dialog')
-    if (unzipDialog?.getClientRects?.().length > 0) return 'deferred'
+    for (const doc of getReachable115Docs()) {
+      const unzipDialog = doc.querySelector('.unzip-dialog')
+      if (unzipDialog?.getClientRects?.().length > 0) return 'deferred'
+    }
     try {
       location.reload()
       return 'reload'
@@ -1199,15 +1263,21 @@
     }
   }
 
-  function schedule115DirectoryRefresh(delayMs = 350, expectedFolderId = '') {
+  function schedule115DirectoryRefresh(delayMs = 350, expectedFolderId = '', nonce = '') {
     clearTimeout(folderRefreshTimer)
     folderRefreshTimer = setTimeout(() => {
       folderRefreshTimer = null
       if (pending115Renames.size > 0) {
-        schedule115DirectoryRefresh(delayMs, expectedFolderId)
+        schedule115DirectoryRefresh(350, expectedFolderId, nonce)
         return
       }
       if (expectedFolderId && getCurrent115FolderId() !== expectedFolderId) return
+      if (nonce) {
+        const state = getSharedRefreshState()
+        if (state.lastNonce === nonce) return
+        state.lastNonce = nonce
+        state.lastAt = Date.now()
+      }
       refresh115DirectoryList()
     }, delayMs)
   }
@@ -1227,9 +1297,8 @@
       if (!isWebId(targetFolderId)) return
       const at = Number(newValue.at || 0)
       if (!Number.isFinite(at) || Math.abs(Date.now() - at) > 60000) return
-      if (hasChildFileListFrame()) return
       if (getCurrent115FolderId() !== targetFolderId) return
-      schedule115DirectoryRefresh(800, targetFolderId)
+      schedule115DirectoryRefresh(downloadRefreshDelayMs, targetFolderId, String(newValue.nonce || ''))
     })
   }
 
