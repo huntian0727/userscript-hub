@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.16
-// @description  一键115下载、复制主题、统一设置（含下载时同时复制主题、115目录与主题规则）、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
+// @version      1.15.17
+// @description  一键115下载、复制主题、统一设置（含下载时同时复制主题、115目录与主题规则）、下载与重命名后自动刷新115目录、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
 // @include      https://www.sehuatang.*
@@ -26,6 +26,7 @@
 // @include      https://ds5hk.*
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_notification
 // @grant        GM_cookie
@@ -1100,7 +1101,137 @@
     skipped: '其他区域正在提交', unsent: '未提交'
   }
 
+  const webFolderRefreshKey = 'webFolderRefreshV1'
   const copyTopicOnDownloadKey = 'copyTopicOnDownload'
+  const pending115Renames = new Set()
+  let folderRefreshTimer = null
+
+  function emit115FolderRefresh(folderId, userId = '') {
+    const id = String(folderId ?? '').trim()
+    if (!isWebId(id)) return
+    try {
+      GM_setValue(webFolderRefreshKey, {
+        folderId: id,
+        userId: String(userId ?? '').trim(),
+        reason: 'download',
+        at: Date.now(),
+        nonce: Math.random().toString(36).slice(2),
+      })
+    } catch (_) {}
+  }
+
+  function getCurrent115FolderId() {
+    const row = document.querySelector('.list-contents li[file_type], #js_data_list li[file_type], li[file_type="1"][cid], li[file_type="0"][p_id]')
+    if (row) {
+      const cid = row.getAttribute('file_type') === '0'
+        ? row.getAttribute('p_id')
+        : row.getAttribute('cid')
+      if (isWebId(String(cid ?? '').trim())) return String(cid).trim()
+    }
+    const crumbs = document.querySelectorAll('.file-path a')
+    for (let i = crumbs.length - 1; i >= 0; i--) {
+      const link = crumbs[i]
+      const attrCid = String(link.getAttribute('cid') ?? link.getAttribute('cate_id') ?? '').trim()
+      if (isWebId(attrCid)) return attrCid
+      const match = String(link.getAttribute('href') || '').match(/[?&]cid=(\d+)/)
+      if (match && isWebId(match[1])) return match[1]
+    }
+    const windows = window.top !== window ? [window, window.top] : [window]
+    for (const win of windows) {
+      try {
+        const cid = new URLSearchParams(win.location.search).get('cid')
+        if (cid !== null && isWebId(cid.trim())) return cid.trim()
+      } catch (_) {}
+    }
+    for (const win of windows) {
+      try {
+        const params = new URLSearchParams(win.location.search)
+        if (params.get('mode') === 'wangpan' || params.get('ct') === 'file') return '0'
+      } catch (_) {}
+    }
+    return ''
+  }
+
+  function hasChildFileListFrame() {
+    if (document.querySelector('.list-contents, .list-thumb, #js_data_list, .file-opr, .file-opt')) return false
+    for (const frame of document.querySelectorAll('iframe')) {
+      try {
+        if (frame.contentDocument?.querySelector('.list-contents, .list-thumb, #js_data_list, .file-opr, .file-opt')) {
+          return true
+        }
+      } catch (_) {}
+    }
+    return false
+  }
+
+  function find115RefreshButton() {
+    const selectors = [
+      '[menu="refresh"]',
+      '[rel="refresh"]',
+      '[data-type="refresh"]',
+      '.btn-refresh',
+      'a[title="刷新"]',
+      'button[title="刷新"]',
+    ]
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll(selector)) {
+        if (node.closest(addonOwnUI)) continue
+        if (node.getClientRects?.().length > 0) return node
+      }
+    }
+    return null
+  }
+
+  function refresh115DirectoryList() {
+    if (hasChildFileListFrame()) return 'delegated'
+    const button = find115RefreshButton()
+    if (button) {
+      button.click()
+      return 'button'
+    }
+    const unzipDialog = document.querySelector('.unzip-dialog')
+    if (unzipDialog?.getClientRects?.().length > 0) return 'deferred'
+    try {
+      location.reload()
+      return 'reload'
+    } catch (_) {
+      return 'failed'
+    }
+  }
+
+  function schedule115DirectoryRefresh(delayMs = 350, expectedFolderId = '') {
+    clearTimeout(folderRefreshTimer)
+    folderRefreshTimer = setTimeout(() => {
+      folderRefreshTimer = null
+      if (pending115Renames.size > 0) {
+        schedule115DirectoryRefresh(delayMs, expectedFolderId)
+        return
+      }
+      if (expectedFolderId && getCurrent115FolderId() !== expectedFolderId) return
+      refresh115DirectoryList()
+    }, delayMs)
+  }
+
+  function init115FolderAutoRefresh() {
+    if (!document.body || /^\/s(?:\/|$)/.test(location.pathname) ||
+        new URLSearchParams(location.search).get('ct') === 'share') return
+    window.addEventListener('pagehide', () => {
+      clearTimeout(folderRefreshTimer)
+      folderRefreshTimer = null
+    })
+    if (typeof GM_addValueChangeListener !== 'function') return
+    GM_addValueChangeListener(webFolderRefreshKey, (_key, _oldValue, newValue, remote) => {
+      if (remote === false) return
+      if (!newValue || typeof newValue !== 'object' || newValue.reason !== 'download') return
+      const targetFolderId = String(newValue.folderId ?? '').trim()
+      if (!isWebId(targetFolderId)) return
+      const at = Number(newValue.at || 0)
+      if (!Number.isFinite(at) || Math.abs(Date.now() - at) > 60000) return
+      if (hasChildFileListFrame()) return
+      if (getCurrent115FolderId() !== targetFolderId) return
+      schedule115DirectoryRefresh(800, targetFolderId)
+    })
+  }
 
   function shouldCopyTopicOnDownload() {
     return GM_getValue(copyTopicOnDownloadKey, false) === true
@@ -1202,6 +1333,7 @@
         if (batchError) lines.push(batchError)
       }
       customNotify(lines)
+      if ((counts.get('accepted') || 0) > 0) emit115FolderRefresh(batch.folderId, batch.userId)
       clearTimeout(linkScanTimer)
       linkScanTimer = setTimeout(findLinksAndCreateButtons, 180)
     }
@@ -2343,7 +2475,7 @@
     const barSelector = '.file-opr, .file-opt'
     const rowSelector = '[file_type="1"][file_id], [file_type="0"][cate_id]'
     const buttonClass = 'tm115-clipboard-rename'
-    const pending = new Set()
+    const pending = pending115Renames
     const boundButtons = new WeakSet()
     const readItem = (bar) => {
       const row = bar?.closest(rowSelector)
@@ -2423,7 +2555,8 @@
         const latest = bar.isConnected && readItem(bar)
         const updated = latest?.row === item.row && latest.id === item.id && latest.folder === item.folder &&
           latest.name === item.name && reflectName(latest, name)
-        customNotify(updated ? '重命名成功' : '重命名成功，列表如未更新可刷新查看')
+        customNotify(updated ? '重命名成功，正在刷新目录' : '重命名成功，正在刷新目录查看')
+        schedule115DirectoryRefresh(350)
       } catch (error) {
         customNotify('重命名失败：' + (error?.message || '请稍后重试'))
       } finally {
@@ -2489,6 +2622,7 @@
   if (/(^|\.)115\.com$/i.test(location.hostname)) {
     init115PasswordPool()
     init115ClipboardRename()
+    init115FolderAutoRefresh()
   } else {
     findLinksAndCreateButtons()
     startAttachmentObserver()
