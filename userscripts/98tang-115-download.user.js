@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.15
-// @description  一键115下载、复制主题、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
+// @version      1.15.16
+// @description  一键115下载、复制主题、统一设置（含下载时同时复制主题、115目录与主题规则）、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
 // @include      https://www.sehuatang.*
@@ -48,7 +48,7 @@
   let requireCookieNames = ['UID', 'CID', 'SEID']
 
   // 每个代码框/附件预览独立绑定链接，普通正文中的链接单独作为本楼补充入口。
-  const addonOwnUI = '#tm-115-global-actions, .tm-115-download-actions, .tm-115-post-actions, .tm115-txt-controls, .search_dw, #tm-115-settings, #tm-115-toast, #tm-115-title-settings'
+  const addonOwnUI = '#tm-115-global-actions, .tm-115-download-actions, .tm-115-post-actions, .tm115-txt-controls, .search_dw, #tm-115-settings, #tm-115-toast, #tm-115-settings-dialog, #tm-115-title-settings'
   const codeContainerSelector = '.blockcode, pre, code'
   const downloadScopes = new Map()
   const pendingWebLinks = new Set()
@@ -1100,22 +1100,38 @@
     skipped: '其他区域正在提交', unsent: '未提交'
   }
 
+  const copyTopicOnDownloadKey = 'copyTopicOnDownload'
+
+  function shouldCopyTopicOnDownload() {
+    return GM_getValue(copyTopicOnDownloadKey, false) === true
+  }
+
+  async function copyTopicForDownload() {
+    try {
+      await GM_setClipboard(getForumTopicTitle(), 'text')
+      return { ok: true, text: '已同时复制主题' }
+    } catch (error) {
+      return { ok: false, text: '复制主题失败：' + (error?.message || error) }
+    }
+  }
+
   function handleWebBatchDownload(button, linkSource) {
     const toolbar = button.closest('.tm-115-download-actions')
     if (!toolbar || button.disabled || toolbar.dataset.busy === 'true') return
     const links = linkSource()
     if (!links.length) { customNotify('当前区域没有识别到可下载的 ED2K 或磁力链接'); return }
     const target = readWebDownloadTarget()
-    if (!target.folderId) { customNotify('请先在“115目录设置”中填写目标目录 ID'); return }
+    if (!target.folderId) { customNotify('请先在“设置 → 115目录设置”中填写目标目录 ID'); return }
     const batch = {
       folderId: target.folderId, userId: '',
       savePath: links.length > 1 ? getForumTopicTitle() : '',
       entries: links.map((link) => ({ link, key: canonicalLinkKey(link) })),
     }
-    void runWebDownloadBatch(toolbar, batch, batch.entries)
+    const copyPromise = shouldCopyTopicOnDownload() ? copyTopicForDownload() : null
+    void runWebDownloadBatch(toolbar, batch, batch.entries, copyPromise)
   }
 
-  async function runWebDownloadBatch(toolbar, batch, entries) {
+  async function runWebDownloadBatch(toolbar, batch, entries, copyPromise = null) {
     if (!entries.length || toolbar.dataset.busy === 'true') return
     toolbar.dataset.busy = 'true'
     const buttons = [...toolbar.querySelectorAll(':scope > button')]
@@ -1166,9 +1182,11 @@
       const counts = new Map()
       for (const { status } of batch.entries) counts.set(status, (counts.get(status) || 0) + 1)
       const allExists = batch.entries.length > 0 && batch.entries.every(({ status }) => status === 'exists')
+      const copyResult = copyPromise ? await copyPromise : null
       let lines
       if (allExists) {
         lines = [{ text: '此任务已存在', color: '#c62828' }]
+        if (copyResult) lines.push(copyResult.text)
       } else {
         const summary = [...counts].map(([status, count]) => `${webOutcomeLabels[status] || webOutcomeLabels.unsent} ${count} 条`).join(' · ')
         lines = [
@@ -1180,6 +1198,7 @@
             return `${index + 1}. ${webLinkName(entry.link, index)}：${label}${entry.detail ? ' · ' + entry.detail : ''}`
           }),
         ]
+        if (copyResult) lines.push(copyResult.text)
         if (batchError) lines.push(batchError)
       }
       customNotify(lines)
@@ -1655,109 +1674,222 @@
     buttonContainer.id = 'tm-115-settings'
     buttonContainer.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:1000;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:calc(100vw - 32px);box-sizing:border-box;'
     document.body.appendChild(buttonContainer)
-    ;['主题规则', '115目录设置'].forEach((type) => {
-      const button = type === '主题规则' ? createStyledButton(type, '#1677ff', '#4096ff') : createStyledButton(type)
-      // 长宽各缩至约57.7%，使按钮占用面积约为原来的三分之一。
-      button.style.zoom = String(Math.sqrt(1 / 3))
-      button.addEventListener('click', () => handleSetting(type))
-      buttonContainer.appendChild(button)
-    })
+    const settingsButton = createStyledButton('设置', '#1677ff', '#4096ff')
+    settingsButton.type = 'button'
+    settingsButton.title = '打开下载、115目录与主题规则设置'
+    // 长宽各缩至约57.7%，使按钮占用面积约为原来的三分之一。
+    settingsButton.style.zoom = String(Math.sqrt(1 / 3))
+    settingsButton.addEventListener('click', showSettingsDialog)
+    buttonContainer.appendChild(settingsButton)
   }
 
-  async function handleSetting(type) {
-    if (type === '主题规则') { showTopicRuleSettings(); return }
-    if (type !== '115目录设置') return
-    const inputValue = prompt('请输入115保存目录的数字 ID（0 表示根目录）', readWebDownloadTarget().folderId)
-    if (inputValue === null) return
-    const folderId = inputValue.trim()
-    if (!isWebId(folderId)) { customNotify('目录设置失败：请输入有效的数字目录 ID'); return }
-    const button = [...document.querySelectorAll('#tm-115-settings button')].find((item) => item.textContent === type)
-    if (button) button.disabled = true
-    try {
-      const userId = await fetchWebUserId()
-      await validateWebFolder(folderId, userId)
-      GM_setValue(webTargetStorageKey, { folderId, userId })
-      customNotify('115保存目录已验证并保存')
-    } catch (error) {
-      customNotify('目录设置失败：' + (error.message || error))
-    } finally {
-      if (button) button.disabled = false
-    }
-  }
-
-  function showTopicRuleSettings() {
-    if (document.getElementById('tm-115-title-settings')) return
+  function showSettingsDialog() {
+    if (document.getElementById('tm-115-settings-dialog')) return
     const overlay = document.createElement('div')
-    overlay.id = 'tm-115-title-settings'
+    overlay.id = 'tm-115-settings-dialog'
     overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;'
     const panel = document.createElement('div')
     panel.setAttribute('role', 'dialog')
     panel.setAttribute('aria-modal', 'true')
-    panel.setAttribute('aria-labelledby', 'tm-115-title-settings-heading')
-    panel.style.cssText = 'width:560px;max-width:100%;max-height:90vh;overflow:auto;box-sizing:border-box;background:#fff;color:#222;padding:22px;border-radius:10px;font:15px/1.6 Arial,"Microsoft YaHei",sans-serif;box-shadow:0 8px 32px rgba(0,0,0,.3);'
+    panel.setAttribute('aria-labelledby', 'tm-115-settings-heading')
+    panel.style.cssText = 'width:600px;max-width:100%;max-height:90vh;overflow:auto;box-sizing:border-box;background:#fff;color:#222;padding:22px;border-radius:10px;font:15px/1.6 Arial,"Microsoft YaHei",sans-serif;box-shadow:0 8px 32px rgba(0,0,0,.3);'
     overlay.appendChild(panel)
+
     const heading = document.createElement('h2')
-    heading.id = 'tm-115-title-settings-heading'
-    heading.textContent = '主题提取规则'
-    heading.style.cssText = 'font-size:20px;margin:0 0 12px;color:#222;'
+    heading.id = 'tm-115-settings-heading'
+    heading.textContent = '设置'
+    heading.style.cssText = 'font-size:20px;margin:0 0 6px;color:#222;'
     panel.appendChild(heading)
-    const description = document.createElement('p')
-    description.textContent = '只检查标题两端连续的括号标签，包含任意关键词才删除整段；中间标签保留。支持常见中英文括号，不区分英文大小写。'
-    description.style.cssText = 'margin:0 0 12px;color:#555;'
-    panel.appendChild(description)
-    const addField = (labelText, id, rows, value, readOnly = false) => {
+
+    const subtitle = document.createElement('p')
+    subtitle.textContent = '下载行为、115目录与主题规则集中在这里，后续设置也会继续放在此面板。'
+    subtitle.style.cssText = 'margin:0 0 14px;font-size:13px;color:#666;'
+    panel.appendChild(subtitle)
+
+    const sectionsContainer = document.createElement('div')
+    sectionsContainer.style.cssText = 'display:flex;flex-direction:column;gap:14px;'
+    panel.appendChild(sectionsContainer)
+
+    // 统一分区容器，后续新增设置项可直接追加到对应分类或新建分区。
+    const addSection = (id, titleText, descText = '') => {
+      const section = document.createElement('section')
+      section.id = id
+      section.style.cssText = 'padding:14px 16px;border:1px solid #e5e7eb;border-radius:8px;background:#f8fafc;color:#222;'
+      const title = document.createElement('h3')
+      title.textContent = titleText
+      title.style.cssText = 'font-size:15px;font-weight:600;margin:0 0 8px;color:#1f2937;'
+      section.appendChild(title)
+      if (descText) {
+        const desc = document.createElement('p')
+        desc.textContent = descText
+        desc.style.cssText = 'margin:0 0 10px;font-size:13px;color:#555;'
+        section.appendChild(desc)
+      }
+      sectionsContainer.appendChild(section)
+      return section
+    }
+
+    // 1. 下载设置
+    const downloadSection = addSection('tm-115-settings-download', '下载设置')
+    const copyRow = document.createElement('label')
+    copyRow.htmlFor = 'tm-115-copy-on-download'
+    copyRow.style.cssText = 'display:flex;align-items:flex-start;gap:8px;cursor:pointer;color:#222;font-size:14px;'
+    const copyCheckbox = document.createElement('input')
+    copyCheckbox.type = 'checkbox'
+    copyCheckbox.id = 'tm-115-copy-on-download'
+    copyCheckbox.checked = shouldCopyTopicOnDownload()
+    copyCheckbox.style.cssText = 'margin-top:4px;width:16px;height:16px;flex-shrink:0;cursor:pointer;'
+    const copyTextWrap = document.createElement('span')
+    const copyTitle = document.createElement('span')
+    copyTitle.textContent = '点击「一键115下载」时同时复制主题'
+    copyTitle.style.cssText = 'display:block;font-weight:500;color:#222;'
+    const copyHint = document.createElement('span')
+    copyHint.textContent = '开启后，点击下载会同时复制按下方「主题规则」处理后的帖子主题；复制失败仅提示，不中断下载提交。'
+    copyHint.style.cssText = 'display:block;font-size:12px;color:#666;margin-top:2px;'
+    copyTextWrap.append(copyTitle, copyHint)
+    copyRow.append(copyCheckbox, copyTextWrap)
+    downloadSection.appendChild(copyRow)
+
+    // 2. 115目录设置
+    const folderSection = addSection(
+      'tm-115-settings-folder',
+      '115目录设置',
+      '请输入 115 保存目录的数字 ID（0 表示根目录），修改后需点击「验证并保存目录」。'
+    )
+    let savedFolderId = readWebDownloadTarget().folderId
+    const folderRow = document.createElement('div')
+    folderRow.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;'
+    const folderInput = document.createElement('input')
+    folderInput.type = 'text'
+    folderInput.id = 'tm-115-folder-id'
+    folderInput.inputMode = 'numeric'
+    folderInput.placeholder = '例如 0 表示根目录'
+    folderInput.value = savedFolderId
+    folderInput.style.cssText = 'flex:1 1 180px;min-width:140px;box-sizing:border-box;padding:8px 10px;border:1px solid #bbb;border-radius:5px;background:#fff;color:#222;font:14px/1.4 Arial,"Microsoft YaHei",sans-serif;'
+    const folderSaveButton = createStyledButton('验证并保存目录', '#e53935', '#f44336')
+    folderSaveButton.type = 'button'
+    folderSaveButton.id = 'tm-115-folder-save'
+    folderSaveButton.style.cssText += 'margin:0;padding:8px 12px;font-size:14px;flex-shrink:0;'
+    folderRow.append(folderInput, folderSaveButton)
+    const folderStatus = document.createElement('p')
+    folderStatus.id = 'tm-115-folder-status'
+    folderStatus.style.cssText = 'margin:8px 0 0;font-size:13px;color:#555;'
+    const setFolderStatus = (text, color = '#555') => {
+      folderStatus.textContent = text
+      folderStatus.style.color = color
+    }
+    const refreshFolderHint = () => {
+      const current = folderInput.value.trim()
+      if (current !== savedFolderId) {
+        setFolderStatus('目录 ID 已修改，尚未验证保存，请点击「验证并保存目录」。', '#b45309')
+      } else {
+        setFolderStatus(savedFolderId ? `当前已保存目录 ID：${savedFolderId}` : '尚未设置保存目录 ID。', '#555')
+      }
+    }
+    refreshFolderHint()
+    folderInput.addEventListener('input', refreshFolderHint)
+    folderSaveButton.addEventListener('click', async () => {
+      const folderId = folderInput.value.trim()
+      if (!isWebId(folderId)) {
+        setFolderStatus('目录设置失败：请输入有效的数字目录 ID。', '#c62828')
+        customNotify('目录设置失败：请输入有效的数字目录 ID')
+        return
+      }
+      folderSaveButton.disabled = true
+      setFolderStatus('正在验证 115 账号与目标目录…', '#1677ff')
+      try {
+        const userId = await fetchWebUserId()
+        await validateWebFolder(folderId, userId)
+        GM_setValue(webTargetStorageKey, { folderId, userId })
+        savedFolderId = folderId
+        if (folderInput.isConnected) folderInput.value = folderId
+        setFolderStatus(`115保存目录已验证并保存（ID：${folderId}）。`, '#2e7d32')
+        customNotify('115保存目录已验证并保存')
+      } catch (error) {
+        const message = '目录设置失败：' + (error?.message || error)
+        setFolderStatus(message, '#c62828')
+        customNotify(message)
+      } finally {
+        if (folderSaveButton.isConnected) folderSaveButton.disabled = false
+      }
+    })
+    folderSection.append(folderRow, folderStatus)
+
+    // 3. 主题规则
+    const topicSection = addSection(
+      'tm-115-settings-topic',
+      '主题规则',
+      '只检查标题两端连续的括号标签，包含任意关键词才删除整段；中间标签保留。支持常见中英文括号，不区分英文大小写。'
+    )
+    const addField = (parent, labelText, id, rows, value, readOnly = false) => {
       const label = document.createElement('label')
       label.htmlFor = id
       label.textContent = labelText
-      label.style.cssText = 'display:block;margin:12px 0 4px;color:#222;'
+      label.style.cssText = 'display:block;margin:10px 0 4px;font-size:13px;color:#222;'
       const field = document.createElement('textarea')
       field.id = id
       field.rows = rows
       field.value = value
       field.readOnly = readOnly
       field.style.cssText = 'display:block;box-sizing:border-box;width:100%;padding:8px;border:1px solid #bbb;border-radius:5px;background:#fff;color:#222;font:14px/1.5 Arial,"Microsoft YaHei",sans-serif;resize:vertical;'
-      panel.append(label, field)
+      parent.append(label, field)
       return field
     }
-    const keywords = addField('删除关键词（每行一个；留空则不删除标签）', 'tm-115-topic-keywords', 5, getTopicKeywords())
-    const sample = addField('原始标题（可以修改，测试其他标题）', 'tm-115-topic-sample', 3, getRawForumTopicTitle())
-    const preview = addField('处理结果（与复制主题、创建文件夹一致）', 'tm-115-topic-preview', 3, '', true)
+    const keywords = addField(topicSection, '删除关键词（每行一个；留空则不删除标签）', 'tm-115-topic-keywords', 4, getTopicKeywords())
+    const sample = addField(topicSection, '原始标题（可以修改，测试其他标题）', 'tm-115-topic-sample', 2, getRawForumTopicTitle())
+    const preview = addField(topicSection, '处理结果（与复制主题、创建文件夹一致）', 'tm-115-topic-preview', 2, '', true)
     const updatePreview = () => { preview.value = formatForumTopicTitle(sample.value, keywords.value) }
     keywords.addEventListener('input', updatePreview)
     sample.addEventListener('input', updatePreview)
     updatePreview()
-    const actions = document.createElement('div')
-    actions.style.cssText = 'margin-top:16px;display:flex;flex-wrap:wrap;gap:8px;'
-    const save = createStyledButton('保存', '#1677ff', '#4096ff')
+    const topicActions = document.createElement('div')
+    topicActions.style.cssText = 'margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;'
     const reset = createStyledButton('恢复默认', '#666', '#888')
+    reset.type = 'button'
+    reset.style.cssText += 'margin:0;padding:6px 12px;font-size:13px;'
+    reset.addEventListener('click', () => { keywords.value = defaultTopicKeywords; updatePreview() })
+    topicActions.appendChild(reset)
+    topicSection.appendChild(topicActions)
+
+    const actions = document.createElement('div')
+    actions.style.cssText = 'margin-top:16px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;'
+    const save = createStyledButton('保存', '#1677ff', '#4096ff')
+    save.type = 'button'
     const cancel = createStyledButton('取消', '#666', '#888')
+    cancel.type = 'button'
     const previousFocus = document.activeElement
     const close = () => { overlay.remove(); previousFocus?.focus() }
     save.addEventListener('click', () => {
       try {
         const normalized = [...new Set(keywords.value.split(/\r?\n/).map((word) => word.trim()).filter(Boolean))].join('\n')
+        const dirtyFolder = folderInput.value.trim() !== savedFolderId
+        GM_setValue(copyTopicOnDownloadKey, Boolean(copyCheckbox.checked))
         GM_setValue('topicBracketKeywords', normalized)
         close()
-        customNotify('主题规则已保存，复制主题和创建文件夹立即生效')
-      } catch (error) { customNotify('保存主题规则失败：' + (error?.message || error)) }
+        customNotify(
+          dirtyFolder
+            ? '设置已保存，立即生效；目录 ID 尚未验证保存，如需生效请点击「验证并保存目录」'
+            : '设置已保存，立即生效'
+        )
+      } catch (error) { customNotify('保存设置失败：' + (error?.message || error)) }
     })
-    reset.addEventListener('click', () => { keywords.value = defaultTopicKeywords; updatePreview() })
     cancel.addEventListener('click', close)
     overlay.addEventListener('click', (event) => { if (event.target === overlay) close() })
     panel.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') { event.preventDefault(); close() }
       if (event.key === 'Tab') {
-        const controls = [...panel.querySelectorAll('textarea, button')]
-        const target = event.shiftKey ? controls.at(-1) : controls[0]
+        const controls = [...panel.querySelectorAll('input, textarea, select, button')].filter((el) => !el.disabled)
+        if (!controls.length) return
         if ((event.shiftKey && document.activeElement === controls[0]) || (!event.shiftKey && document.activeElement === controls.at(-1))) {
-          event.preventDefault(); target.focus()
+          event.preventDefault()
+          ;(event.shiftKey ? controls.at(-1) : controls[0]).focus()
         }
       }
     })
-    actions.append(save, reset, cancel)
+    actions.append(save, cancel)
     panel.appendChild(actions)
     document.body.appendChild(overlay)
-    keywords.focus()
+    copyCheckbox.focus()
   }
 
   function showCookie() {
