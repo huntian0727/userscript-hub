@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         98堂_资源一键快速下载(115)
 // @namespace    http://tampermonkey.net/
-// @version      1.15.18
-// @description  一键115下载、复制主题、统一设置（含下载时同时复制主题、115目录与主题规则）、下载与重命名后自动刷新115目录、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
+// @version      1.15.19
+// @description  一键115下载、复制主题、统一设置（含下载时同时复制主题、115目录与主题规则）、下载与重命名后自动刷新115目录、新建BT种子任务默认清空勾选并按大小降序、进帖自动预览TXT附件、识别帖子解压密码、查看下载定位、115剪贴板重命名与云解压密码池；兼容98助手及蚂蚁定位脚本
 // @author       yelc668
 // @match        *://*.115.com/*
 // @include      https://www.sehuatang.*
@@ -2688,10 +2688,237 @@
     }).observe(document.body, { childList: true, subtree: true })
   }
 
+  function init115BtTorrentDefaults() {
+    if (!document.body || /^\/s(?:\/|$)/.test(location.pathname) ||
+        new URLSearchParams(location.search).get('ct') === 'share') return
+
+    const sizePattern = /^(\d[\d,]*(?:\.\d+)?)\s*(PB|PiB|TB|TiB|GB|GiB|MB|MiB|KB|KiB|Bytes|B)$/i
+    const sizeUnits = {
+      b: 1, bytes: 1,
+      kb: 1024, kib: 1024,
+      mb: 1024 ** 2, mib: 1024 ** 2,
+      gb: 1024 ** 3, gib: 1024 ** 3,
+      tb: 1024 ** 4, tib: 1024 ** 4,
+      pb: 1024 ** 5, pib: 1024 ** 5,
+    }
+    const selectedCountPattern = /已经?选择\s*(\d+)\s*\/\s*(\d+)/
+    const dialogSelector = '.dialog-box, [role="dialog"], [class*="dialog" i], [class*="popup" i], [class*="modal" i], [class*="layer" i]'
+    const activeDialogs = new Set()
+    const processedRowSets = new WeakMap()
+    let processing = false
+
+    const isVisible = (el) => Boolean(el?.isConnected && el.getClientRects?.().length > 0)
+
+    function parseFileSizeBytes(text) {
+      const match = String(text || '').trim().match(sizePattern)
+      if (!match) return -1
+      const num = Number(match[1].replace(/,/g, ''))
+      const factor = sizeUnits[match[2].toLowerCase()]
+      return Number.isFinite(num) && factor ? num * factor : -1
+    }
+
+    function readRowSizeBytes(row) {
+      for (const attr of ['data-size', 'size', 'file_size']) {
+        const raw = row.getAttribute?.(attr)
+        if (raw !== null && raw !== undefined && /^\d+(?:\.\d+)?$/.test(String(raw).trim())) {
+          const val = Number(raw)
+          if (Number.isFinite(val)) return val
+        }
+      }
+      const candidates = [...row.querySelectorAll('td, span, div, em, p, i')]
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const node = candidates[i]
+        if (node.children.length > 0) continue
+        const bytes = parseFileSizeBytes(node.textContent)
+        if (bytes >= 0) return bytes
+      }
+      return -1
+    }
+
+    function findBtTorrentDialogs() {
+      const found = new Set()
+      const addFromTitle = (titleNode) => {
+        if (!isVisible(titleNode)) return
+        let current = titleNode.parentElement
+        while (current && current !== document.body && current !== document.documentElement) {
+          if (current.closest(addonOwnUI)) return
+          const text = current.textContent || ''
+          if ((text.includes('全选') && text.includes('反选')) || text.includes('开始下载')) {
+            found.add(current)
+            return
+          }
+          current = current.parentElement
+        }
+      }
+      const seenTitles = new Set()
+      for (const container of document.querySelectorAll(dialogSelector)) {
+        if (!isVisible(container) || container.closest(addonOwnUI)) continue
+        if (!(container.textContent || '').includes('新建BT种子任务')) continue
+        for (const node of container.querySelectorAll('h1, h2, h3, h4, div, span, p, strong')) {
+          if (node.children.length > 0 || seenTitles.has(node)) continue
+          if ((node.textContent || '').trim() === '新建BT种子任务') {
+            seenTitles.add(node)
+            addFromTitle(node)
+            break
+          }
+        }
+      }
+      return [...found]
+    }
+
+    function findFileRows(dialog) {
+      const sizeLeaves = [...dialog.querySelectorAll('td, span, div, em, p, i')].filter((node) => {
+        if (node.children.length > 0 || node.closest(addonOwnUI) || !isVisible(node)) return false
+        return parseFileSizeBytes(node.textContent) >= 0
+      })
+      const byParent = new Map()
+      const rowSet = new Set()
+      for (const leaf of sizeLeaves) {
+        const row = leaf.closest('li, tr, [role="row"], [data-file-id], [file_id], .file-item, .bt-file-item') ||
+          leaf.parentElement
+        if (!row || row === dialog || !dialog.contains(row) || rowSet.has(row)) continue
+        const rowText = row.textContent || ''
+        if (/总计|已经?选择|共\s*\d+\s*个文件/.test(rowText)) continue
+        if (readRowSizeBytes(row) < 0) continue
+        rowSet.add(row)
+        const parent = row.parentElement
+        if (!parent || parent === dialog) continue
+        if (!byParent.has(parent)) byParent.set(parent, [])
+        byParent.get(parent).push(row)
+      }
+      let bestParent = null
+      let bestRows = []
+      for (const [parent, rows] of byParent) {
+        if (rows.length > bestRows.length) {
+          bestParent = parent
+          bestRows = rows
+        }
+      }
+      if (!bestParent) return { container: null, rows: [] }
+      // 只保留当前容器下的直接子行，避免嵌套容器重复计数。
+      const ordered = [...bestParent.children].filter((child) => rowSet.has(child))
+      return { container: bestParent, rows: ordered }
+    }
+
+    function findActionControl(dialog, label) {
+      const nodes = [...dialog.querySelectorAll('a, button, span, label, em')]
+      for (const node of nodes) {
+        if (node.closest(addonOwnUI) || !isVisible(node)) continue
+        if ((node.textContent || '').trim() !== label) continue
+        if (node.querySelector('a, button')) continue
+        return node.closest('a, button') || node
+      }
+      return null
+    }
+
+    function readSelectedCount(dialog) {
+      const match = (dialog.textContent || '').match(selectedCountPattern)
+      if (!match) return null
+      return { selected: Number(match[1]), total: Number(match[2]) }
+    }
+
+    function clearSelection(dialog, rows) {
+      const initial = readSelectedCount(dialog)
+      if (initial && initial.selected === 0) return
+      const selectAll = findActionControl(dialog, '全选')
+      const invert = findActionControl(dialog, '反选')
+      if (invert && initial && initial.total > 0 && initial.selected === initial.total) {
+        invert.click()
+        const after = readSelectedCount(dialog)
+        if (!after || after.selected === 0) return
+      } else if (selectAll && invert) {
+        selectAll.click()
+        const afterAll = readSelectedCount(dialog)
+        if (afterAll && afterAll.selected === 0) return
+        if (!afterAll || afterAll.selected === afterAll.total) {
+          invert.click()
+          const afterInvert = readSelectedCount(dialog)
+          if (!afterInvert || afterInvert.selected === 0) return
+        }
+      }
+      for (const row of rows) {
+        const nativeBox = row.querySelector('input[type="checkbox"]')
+        if (nativeBox) {
+          if (nativeBox.checked) nativeBox.click()
+          continue
+        }
+        const customBox = row.querySelector('[role="checkbox"][aria-checked="true"], .checkbox.checked, .checkbox-checked, .is-checked, .selected')
+        if (customBox) customBox.click()
+      }
+    }
+
+    function sortRowsBySizeDesc(container, rows) {
+      if (!container || rows.length < 2) return
+      const items = rows.map((row, index) => ({ row, index, bytes: readRowSizeBytes(row) }))
+      let sortedAlready = true
+      for (let i = 1; i < items.length; i++) {
+        if (items[i].bytes > items[i - 1].bytes) {
+          sortedAlready = false
+          break
+        }
+      }
+      if (!sortedAlready) {
+        const sorted = [...items].sort((a, b) => (b.bytes - a.bytes) || (a.index - b.index))
+        const anchor = rows[rows.length - 1].nextSibling
+        for (const item of sorted) {
+          container.insertBefore(item.row, anchor)
+        }
+      }
+      try { container.scrollTop = 0 } catch (_) {}
+      let scroller = container.parentElement
+      while (scroller && scroller !== document.body) {
+        if (scroller.scrollHeight > scroller.clientHeight + 2) {
+          try { scroller.scrollTop = 0 } catch (_) {}
+          break
+        }
+        scroller = scroller.parentElement
+      }
+    }
+
+    function processDialog(dialog) {
+      const { container, rows } = findFileRows(dialog)
+      if (!container || rows.length === 0) return
+      activeDialogs.add(dialog)
+      const previous = processedRowSets.get(dialog)
+      if (previous && rows.every((row) => previous.has(row))) return
+      // 按行节点引用去重：用户手动勾选不会再次清空；弹窗复用并加载新种子时自动重新初始化。
+      processedRowSets.set(dialog, new Set(rows))
+      processing = true
+      try {
+        clearSelection(dialog, rows)
+        sortRowsBySizeDesc(container, rows)
+      } finally {
+        processing = false
+      }
+    }
+
+    function scan() {
+      if (processing || !document.body) return
+      for (const dialog of activeDialogs) {
+        if (!isVisible(dialog)) {
+          activeDialogs.delete(dialog)
+          processedRowSets.delete(dialog)
+        }
+      }
+      for (const dialog of findBtTorrentDialogs()) {
+        processDialog(dialog)
+      }
+    }
+
+    let scheduled = false
+    new MutationObserver(() => {
+      if (processing || scheduled) return
+      scheduled = true
+      queueMicrotask(() => { scheduled = false; scan() })
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden'] })
+    scan()
+  }
+
   if (/(^|\.)115\.com$/i.test(location.hostname)) {
     init115PasswordPool()
     init115ClipboardRename()
     init115FolderAutoRefresh()
+    init115BtTorrentDefaults()
   } else {
     findLinksAndCreateButtons()
     startAttachmentObserver()

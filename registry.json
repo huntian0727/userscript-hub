@@ -36,7 +36,7 @@
     {
       "id": "98tang-115-download",
       "source": "userscripts/98tang-115-download.user.js",
-      "channel": "正式版 · v1.15.18 改用面包屑当前目录刷新，下载延迟 3000ms",
+      "channel": "正式版 · v1.15.19 新建BT种子任务默认清空勾选并按大小降序",
       "enabled": true
     },
     {
